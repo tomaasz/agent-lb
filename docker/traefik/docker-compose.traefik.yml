@@ -1,0 +1,61 @@
+# Traefik v3 TLS overlay for agent-lb
+# Usage:
+#   export AGENT_LB_DOMAIN=agent-lb.example.com
+#   export ACME_EMAIL=ops@example.com
+#   docker compose -f docker/docker-compose.yml -f docker/traefik/docker-compose.traefik.yml up -d
+#
+# Traefik streams HTTP/1.1 SSE responses (flushInterval: -1) and upgrades
+# WebSocket connections automatically when configured with standard http routers.
+
+services:
+  traefik:
+    image: traefik:v3.3
+    container_name: agent-lb-traefik
+    restart: unless-stopped
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.transport.respondingTimeouts.readTimeout=600s"
+      - "--entrypoints.websecure.transport.respondingTimeouts.writeTimeout=600s"
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Set ACME_EMAIL}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-letsencrypt:/letsencrypt
+    networks:
+      - agent-lb-proxy
+
+  agent-lb:
+    ports: !reset []
+    environment:
+      - NODE_ENV=production
+      - AGENT_LB_BIND=0.0.0.0
+      - AGENT_LB_PORT=3456
+      - AGENT_LB_CONFIG=/data/agent-lb.json
+      - AGENT_LB_ALLOWED_HOSTS=${AGENT_LB_DOMAIN:?Set AGENT_LB_DOMAIN}
+      - AGENT_LB_PUBLIC_URL=https://${AGENT_LB_DOMAIN:?Set AGENT_LB_DOMAIN}
+      - AGENT_LB_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
+    networks:
+      - agent-lb-proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.agent-lb.rule=Host(`${AGENT_LB_DOMAIN:?Set AGENT_LB_DOMAIN}`)"
+      - "traefik.http.routers.agent-lb.entrypoints=websecure"
+      - "traefik.http.routers.agent-lb.tls.certresolver=letsencrypt"
+      - "traefik.http.services.agent-lb.loadbalancer.server.port=3456"
+      - "traefik.http.services.agent-lb.loadbalancer.responseforwarding.flushinterval=-1ms"
+
+volumes:
+  traefik-letsencrypt:
+
+networks:
+  agent-lb-proxy:
+    driver: bridge

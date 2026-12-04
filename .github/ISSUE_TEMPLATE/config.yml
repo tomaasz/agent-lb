@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/tomaasz/agent-lb/security/advisories/new
+    about: Privately report security vulnerabilities without creating a public issue.
+  - name: Self-Hosting Guide
+    url: https://github.com/tomaasz/agent-lb/blob/main/docs/self-hosting.md
+    about: Docker Compose, systemd, Caddy/Nginx/Traefik TLS setup, and troubleshooting.

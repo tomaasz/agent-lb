@@ -1,0 +1,33 @@
+# Caddy TLS reverse-proxy template for agent-lb
+# Replace `agent-lb.example.com` with your real DNS name and point A/AAAA records here.
+# Ensure `AGENT_LB_ALLOWED_HOSTS=agent-lb.example.com` and
+# `AGENT_LB_PUBLIC_URL=https://agent-lb.example.com` are set on agent-lb.
+
+agent-lb.example.com {
+	# Intentionally omit response compression (`encode`) so SSE token streams
+	# are flushed chunk-by-chunk without buffering.
+
+	# Preserve agent-lb's strict SHA-256 Content-Security-Policy (do NOT override CSP here).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+	}
+
+	reverse_proxy agent-lb:3456 {
+		# Disable response buffering so SSE streams (/v1/messages, /v1/responses,
+		# /agent-lb/api/inspector/stream) flush tokens immediately.
+		flush_interval -1
+
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-For {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+
+		transport http {
+			read_timeout 600s
+			write_timeout 600s
+			dial_timeout 10s
+		}
+	}
+}

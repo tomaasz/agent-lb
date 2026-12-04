@@ -1,0 +1,64 @@
+{
+  "name": "agent-lb",
+  "version": "2.7.0",
+  "description": "Universal Multi-Account Load Balancer, Quota Rotator & Web Dashboard for Claude Code & OpenAI Codex",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "agent-lb": "src/index.js",
+    "agentlb": "src/index.js",
+    "claude-lb": "src/index.js"
+  },
+  "files": [
+    "src/",
+    "setup/",
+    "clients/*.py",
+    "clients/README.md",
+    "docker/",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "start": "node src/index.js",
+    "bench": "node scripts/bench.mjs",
+    "test": "node --import ./test/support/isolate-config.js --test --test-timeout=120000",
+    "test:coverage": "node scripts/check-coverage.mjs",
+    "test:trimmed": "node --import ./test/support/isolate-config.js --test --test-timeout=120000 2>&1 | (ttok -t 4000 2>/dev/null || cat)",
+    "lint": "eslint . --max-warnings=0",
+    "typecheck": "node scripts/check-js-types.mjs",
+    "audit:tokens": "ccaudit --warn-threshold 1500 --fail-on-warn CLAUDE.md AGENTS.md GEMINI.md AI_TEAM.md PROJECT_CONTEXT.md"
+  },
+  "keywords": [
+    "claude",
+    "anthropic",
+    "claude-code",
+    "codex",
+    "openai",
+    "chatgpt",
+    "proxy",
+    "load-balancer",
+    "multi-account",
+    "quota",
+    "rate-limiting",
+    "dashboard",
+    "cli"
+  ],
+  "author": "Tomasz",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tomaasz/agent-lb.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tomaasz/agent-lb/issues"
+  },
+  "homepage": "https://github.com/tomaasz/agent-lb#readme",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.0.0",
+    "globals": "^14.0.0"
+  }
+}

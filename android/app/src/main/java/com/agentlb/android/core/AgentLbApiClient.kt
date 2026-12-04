@@ -1,0 +1,434 @@
+package com.agentlb.android.core
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+class AgentLbApiException(
+    val httpStatus: Int,
+    override val message: String,
+) : IOException(message)
+
+class AgentLbApiClient(
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+) {
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+    }
+
+    suspend fun verifyConnection(config: ServerConfig): StatusResponse =
+        fetchStatus(config)
+
+    suspend fun fetchStatus(config: ServerConfig): StatusResponse {
+        val body = executeGet(config, "/api/status?compact=1")
+        return json.decodeFromString(body)
+    }
+
+    suspend fun fetchAgyAccounts(config: ServerConfig): AgyAccountsResponse {
+        val body = executeGet(config, "/agent-lb/api/agy/accounts")
+        return json.decodeFromString(body)
+    }
+
+    suspend fun fetchAlerts(config: ServerConfig): AlertsResponse {
+        val body = executeGet(config, "/api/alerts")
+        return json.decodeFromString(body)
+    }
+
+    suspend fun fetchInspectorRequests(
+        config: ServerConfig,
+        limit: Int = 80,
+        failoverOnly: Boolean = false,
+        statusClass: String? = null,
+        provider: String? = null,
+    ): InspectorResponse {
+        val path = buildInspectorRequestsPath(
+            limit = limit,
+            failoverOnly = failoverOnly,
+            statusClass = statusClass,
+            provider = provider,
+        )
+        val body = executeGet(config, path)
+        return json.decodeFromString(body)
+    }
+
+    suspend fun togglePoolAccount(
+        config: ServerConfig,
+        accountIdOrName: String,
+        disabled: Boolean,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(accountIdOrName))
+            put("disabled", JsonPrimitive(disabled))
+        }
+        return postJson(config, "/api/accounts/toggle", payload)
+    }
+
+    suspend fun setPoolAccountPriority(
+        config: ServerConfig,
+        accountIdOrName: String,
+        priority: Int,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("account", JsonPrimitive(accountIdOrName))
+            put("priority", JsonPrimitive(priority))
+        }
+        return postJson(config, "/api/accounts/priority", payload)
+    }
+
+    suspend fun resetCircuitBreaker(
+        config: ServerConfig,
+        accountIdOrName: String,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("action", JsonPrimitive("reset-cb"))
+            put(
+                "accounts",
+                buildJsonArray {
+                    add(JsonPrimitive(accountIdOrName))
+                },
+            )
+        }
+        return postJson(config, "/api/accounts/bulk", payload)
+    }
+
+    suspend fun probePoolAccount(
+        config: ServerConfig,
+        accountName: String,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("account", JsonPrimitive(accountName))
+        }
+        return postJson(config, "/api/accounts/probe-single", payload)
+    }
+
+    suspend fun runFleetHealthCheck(
+        config: ServerConfig,
+        force: Boolean = true,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("force", JsonPrimitive(force))
+        }
+        return postJson(config, "/api/health-check/run", payload)
+    }
+
+    suspend fun setDrain(config: ServerConfig, enable: Boolean): BasicActionResponse {
+        val path = if (enable) "/api/drain" else "/api/drain/cancel"
+        return postJson(config, path, buildJsonObject {})
+    }
+
+    suspend fun restartServer(config: ServerConfig): BasicActionResponse =
+        postJson(config, "/api/restart", buildJsonObject {})
+
+    suspend fun sendTestChat(
+        config: ServerConfig,
+        request: TestChatRequest,
+    ): TestChatResponse {
+        val raw = executePost(config, "/api/test/chat", json.encodeToString(request), timeoutSeconds = 90)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun agyCheckAccount(config: ServerConfig, id: String?): BasicActionResponse {
+        val payload = buildJsonObject {
+            if (id != null) put("id", JsonPrimitive(id))
+        }
+        return postJson(config, "/agent-lb/api/agy/accounts/check", payload, timeoutSeconds = 60)
+    }
+
+    suspend fun agyRefreshSubscription(config: ServerConfig, id: String): BasicActionResponse {
+        val payload = buildJsonObject { put("id", JsonPrimitive(id)) }
+        return postJson(config, "/agent-lb/api/agy/accounts/subscription", payload, timeoutSeconds = 45)
+    }
+
+    suspend fun agyTestAccount(config: ServerConfig, id: String): BasicActionResponse {
+        val payload = buildJsonObject { put("id", JsonPrimitive(id)) }
+        return postJson(config, "/agent-lb/api/agy/accounts/test", payload, timeoutSeconds = 90)
+    }
+
+    suspend fun agySetEnabled(config: ServerConfig, id: String, enabled: Boolean): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(id))
+            put("enabled", JsonPrimitive(enabled))
+        }
+        return postJson(config, "/agent-lb/api/agy/accounts/enable", payload)
+    }
+
+    suspend fun agyPin(config: ServerConfig, id: String?): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("id", if (id != null) JsonPrimitive(id) else JsonNull)
+        }
+        return postJson(config, "/agent-lb/api/agy/accounts/pin", payload)
+    }
+
+    suspend fun agyClearQuota(config: ServerConfig, id: String): BasicActionResponse {
+        val payload = buildJsonObject { put("id", JsonPrimitive(id)) }
+        return postJson(config, "/agent-lb/api/agy/accounts/clear-quota", payload)
+    }
+
+    suspend fun agyClearHealth(config: ServerConfig, id: String): BasicActionResponse {
+        val payload = buildJsonObject { put("id", JsonPrimitive(id)) }
+        return postJson(config, "/agent-lb/api/agy/accounts/clear-health", payload)
+    }
+
+    suspend fun agyLoginStart(config: ServerConfig): AgyLoginStartResponse {
+        val raw = executePost(config, "/agent-lb/api/agy/login/start", "{}", timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun agyLoginSubmit(
+        config: ServerConfig,
+        loginId: String,
+        code: String,
+    ): AgyLoginSubmitResponse {
+        val payload = buildJsonObject {
+            put("loginId", JsonPrimitive(loginId))
+            put("code", JsonPrimitive(code.trim()))
+        }
+        val raw = executePost(config, "/agent-lb/api/agy/login/submit", payload.toString(), timeoutSeconds = 45)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun agyLoginCancel(config: ServerConfig, loginId: String): BasicActionResponse {
+        val payload = buildJsonObject { put("loginId", JsonPrimitive(loginId)) }
+        return postJson(config, "/agent-lb/api/agy/login/cancel", payload)
+    }
+
+    suspend fun startPoolOAuth(config: ServerConfig, provider: String): PoolOAuthStartResponse {
+        val cleanProvider = if (provider == "codex") "codex" else "anthropic"
+        val raw = executeGet(config, "/agent-lb/oauth/start?provider=$cleanProvider")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun completePoolOAuth(
+        config: ServerConfig,
+        code: String,
+        state: String,
+        name: String,
+        priority: Int,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("code", JsonPrimitive(code.trim()))
+            put("state", JsonPrimitive(state.trim()))
+            put("name", JsonPrimitive(name.trim()))
+            put("priority", JsonPrimitive(priority))
+        }
+        return postJson(config, "/agent-lb/oauth/complete", payload, timeoutSeconds = 45)
+    }
+
+    suspend fun exportAnalyticsReport(
+        config: ServerConfig,
+        format: String,
+        window: String,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanFormat = if (format.equals("json", ignoreCase = true)) "json" else "csv"
+        val cleanWindow = if (window == "7d") "7d" else "24h"
+        val accept = if (cleanFormat == "json") "application/json" else "text/csv"
+        val url = buildUrl(config.baseUrl, "/agent-lb/api/analytics/export?format=$cleanFormat&window=$cleanWindow")
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", accept)
+            .header("x-api-key", config.apiKey.trim())
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { res ->
+            val body = res.body ?: throw AgentLbApiException(res.code, "Pusta odpowiedź z serwera")
+            val maxBytes = 4L * 1024L * 1024L
+            val declaredLen = body.contentLength()
+            if (declaredLen > maxBytes) {
+                throw AgentLbApiException(413, "Raport przekracza limit rozmiaru (4 MB)")
+            }
+            val bytes = body.byteStream().use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) {
+                        throw AgentLbApiException(413, "Raport przekracza limit rozmiaru (4 MB)")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+            val text = bytes.toString(Charsets.UTF_8)
+            if (!res.isSuccessful) {
+                val parsedErr = runCatching {
+                    json.decodeFromString<BasicActionResponse>(text).error
+                }.getOrNull()
+                val msg = parsedErr?.takeIf { it.isNotBlank() } ?: "HTTP ${res.code}"
+                throw AgentLbApiException(res.code, msg)
+            }
+            text
+        }
+    }
+
+    private suspend fun postJson(
+        config: ServerConfig,
+        path: String,
+        payload: JsonObject,
+        timeoutSeconds: Long = 30,
+    ): BasicActionResponse {
+        val raw = executePost(config, path, payload.toString(), timeoutSeconds)
+        return runCatching { json.decodeFromString<BasicActionResponse>(raw) }
+            .getOrElse { BasicActionResponse(ok = true, message = raw.take(200)) }
+    }
+
+    private suspend fun executeGet(config: ServerConfig, path: String): String =
+        withContext(Dispatchers.IO) {
+            val url = buildUrl(config.baseUrl, path)
+            val req = Request.Builder()
+                .url(url)
+                .header("Accept", "application/json")
+                .header("x-api-key", config.apiKey.trim())
+                .get()
+                .build()
+            executeRequest(httpClient, req)
+        }
+
+    private suspend fun executePost(
+        config: ServerConfig,
+        path: String,
+        jsonBody: String,
+        timeoutSeconds: Long = 30,
+    ): String = withContext(Dispatchers.IO) {
+        val url = buildUrl(config.baseUrl, path)
+        val client = if (timeoutSeconds != 30L) {
+            httpClient.newBuilder()
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds + 10, TimeUnit.SECONDS)
+                .build()
+        } else {
+            httpClient
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("x-api-key", config.apiKey.trim())
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        executeRequest(client, req)
+    }
+
+    private fun executeRequest(client: OkHttpClient, req: Request): String {
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val parsedErr = runCatching {
+                    json.decodeFromString<BasicActionResponse>(body).error
+                }.getOrNull()
+                val msg = parsedErr?.takeIf { it.isNotBlank() }
+                    ?: when (res.code) {
+                        401, 403 -> "Błąd autoryzacji (HTTP ${res.code}) — sprawdź klucz API"
+                        else -> "HTTP ${res.code}${if (body.isNotBlank()) ": ${body.take(180)}" else ""}"
+                    }
+                throw AgentLbApiException(res.code, msg)
+            }
+            return body
+        }
+    }
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun normalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            require(trimmed.isNotEmpty()) { "Podaj adres URL serwera Agent LB" }
+            val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            return withScheme
+                .removeSuffix("/dashboard")
+                .removeSuffix("/agent-lb")
+                .removeSuffix("/agentlb")
+                .trimEnd('/')
+        }
+
+        fun buildUrl(baseUrl: String, path: String): String {
+            val normalized = normalizeBaseUrl(baseUrl)
+            val cleanPath = if (path.startsWith("/")) path else "/$path"
+            return "$normalized$cleanPath"
+        }
+
+        fun buildInspectorRequestsPath(
+            limit: Int = 80,
+            failoverOnly: Boolean = false,
+            statusClass: String? = null,
+            provider: String? = null,
+        ): String {
+            val clampedLimit = limit.coerceIn(1, 200)
+            val params = mutableListOf("limit=$clampedLimit")
+            if (failoverOnly) params += "failoverOnly=1"
+            val cleanStatusClass = statusClass?.trim()?.lowercase()
+            if (cleanStatusClass != null && cleanStatusClass in setOf("2xx", "3xx", "4xx", "5xx")) {
+                params += "statusClass=$cleanStatusClass"
+            }
+            val cleanProvider = provider?.trim()?.lowercase()
+            if (cleanProvider != null && cleanProvider in setOf("anthropic", "codex", "agy")) {
+                params += "provider=$cleanProvider"
+            }
+            return "/api/inspector/requests?${params.joinToString("&")}"
+        }
+
+        fun isSafeGoogleOAuthUrl(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank() || rawUrl.length > 4096) return false
+            if (rawUrl.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '\\' }) return false
+            return runCatching {
+                val uri = java.net.URI(rawUrl)
+                uri.scheme.equals("https", ignoreCase = true) &&
+                    uri.host.equals("accounts.google.com", ignoreCase = true) &&
+                    uri.userInfo == null &&
+                    (uri.port == -1 || uri.port == 443) &&
+                    (uri.path?.startsWith("/o/oauth2/") == true)
+            }.getOrDefault(false)
+        }
+
+        fun isSafeProviderOAuthUrl(rawUrl: String?, provider: String): Boolean {
+            if (rawUrl.isNullOrBlank() || rawUrl.length > 4096) return false
+            if (rawUrl.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '\\' }) return false
+            return runCatching {
+                val uri = java.net.URI(rawUrl)
+                if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+                if (uri.userInfo != null) return@runCatching false
+                if (uri.port != -1 && uri.port != 443) return@runCatching false
+                val host = uri.host?.lowercase() ?: return@runCatching false
+                val path = uri.path ?: return@runCatching false
+                if (path.contains("..")) return@runCatching false
+                val isAuthorizePath = path == "/oauth/authorize" || path == "/oauth/authorize/"
+                if (!isAuthorizePath) return@runCatching false
+                if (provider == "codex") {
+                    host == "auth.openai.com"
+                } else {
+                    host == "claude.ai" || host == "console.anthropic.com"
+                }
+            }.getOrDefault(false)
+        }
+
+        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(40, TimeUnit.SECONDS)
+            .build()
+    }
+}

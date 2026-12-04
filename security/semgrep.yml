@@ -1,0 +1,106 @@
+rules:
+  - id: setup-network-check-no-shell
+    languages: [javascript]
+    severity: ERROR
+    message: Connection checks must pass credentials as execFileSync arguments, never through a shell.
+    patterns:
+      - pattern-inside: |
+          async function checkConnection(...) { ... }
+      - pattern: execSync(...)
+
+  - id: no-child-process-exec-sync
+    languages: [javascript]
+    severity: ERROR
+    message: Use execFileSync with an argument array instead of shell-invoking execSync.
+    pattern-either:
+      - pattern: execSync(...)
+      - pattern: $CP.execSync(...)
+
+  - id: no-child-process-exec-import
+    languages: [javascript]
+    severity: ERROR
+    message: Do not import, require, or invoke child_process.exec/execSync; use execFile/execFileSync with argument arrays.
+    pattern-regex: '(?:import\s*\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*["''](?:node:)?child_process["'']|(?:const|let|var)\s*\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*=\s*(?:await\s+import|require)\s*\(\s*["''](?:node:)?child_process["'']\s*\)|(?:require|\bimport)\s*\(\s*["''](?:node:)?child_process["'']\s*\)\s*\)?\s*\.\s*exec(?:Sync)?\s*\()'
+
+  - id: no-child-process-namespace-exec
+    languages: [javascript]
+    severity: ERROR
+    message: Do not invoke child_process.exec() through a namespace/default import; use execFile/execFileSync with argument arrays.
+    pattern-regex: '(?:import\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*["''](?:node:)?child_process["'']|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:await\s+import|require)\s*\(\s*["''](?:node:)?child_process["'']\s*\))[\s\S]*?\b(?:\1|\2)\s*\.\s*exec\s*\('
+
+  - id: no-shell-true-subprocess
+    languages: [javascript]
+    severity: ERROR
+    message: "Avoid literal shell: true in child_process calls; pass argument arrays without a shell."
+    pattern-regex: '\b(?:execFile|execFileSync|spawn|spawnSync)\s*\([^;{}]*\{[^}]*\bshell\s*:\s*true\b'
+
+  - id: no-dynamic-code-eval
+    languages: [javascript]
+    severity: ERROR
+    message: Avoid dynamic code evaluation via eval() or new Function().
+    pattern-regex: '(?:^|[^.\w$])(?:eval\s*\(|new\s+Function\s*\()'
+
+  - id: no-unsafe-dom-html-sinks
+    languages: [javascript]
+    severity: ERROR
+    message: Avoid unsafe DOM HTML sinks (document.write, outerHTML, insertAdjacentHTML); use textContent or DOM APIs.
+    pattern-regex: '(?:\bdocument\s*\.\s*write(?:ln)?\s*\(|\.\s*(?:outerHTML\s*=|insertAdjacentHTML\s*\())'
+
+  - id: no-localstorage-secret-keys
+    languages: [javascript]
+    severity: ERROR
+    message: Never store API keys, tokens, secrets, passwords, or auth credentials in localStorage; use HttpOnly session cookies.
+    pattern-regex: '(?i)localStorage\.setItem\s*\(\s*["''][^"'']*(?:api[_-]?key|token|secret|password|auth)[^"'']*["'']'
+
+  - id: no-hardcoded-tls-verify-disable
+    languages: [javascript]
+    severity: ERROR
+    message: "Do not hardcode disabled TLS certificate verification (NODE_TLS_REJECT_UNAUTHORIZED=0 or rejectUnauthorized: false)."
+    pattern-regex: '(?:NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["'']?0["'']?|\brejectUnauthorized\s*:\s*false\b)'
+
+  - id: no-weak-crypto-hash
+    languages: [javascript]
+    severity: ERROR
+    message: Do not use weak hash algorithms (md5, sha1) with crypto.createHash; use sha256 or stronger.
+    pattern-regex: '\bcreateHash\s*\(\s*["''](?:md5|sha1)["'']\s*\)'
+
+  - id: py-no-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: Do not invoke Python subprocess APIs with shell=True; pass argument arrays directly.
+    pattern-either:
+      - pattern: subprocess.run(..., shell=True, ...)
+      - pattern: subprocess.Popen(..., shell=True, ...)
+      - pattern: subprocess.call(..., shell=True, ...)
+      - pattern: subprocess.check_output(..., shell=True, ...)
+      - pattern: subprocess.check_call(..., shell=True, ...)
+
+  - id: py-no-os-system-popen
+    languages: [python]
+    severity: ERROR
+    message: Avoid os.system() and os.popen(); use subprocess.run() with an argument list.
+    pattern-either:
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  - id: py-no-eval-exec-pickle
+    languages: [python]
+    severity: ERROR
+    message: Avoid unsafe Python code execution or deserialization via eval(), exec(), or pickle.load(s).
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  - id: sh-no-eval
+    languages: [bash]
+    severity: ERROR
+    message: Avoid eval in shell scripts; use explicit parameter expansion or arrays.
+    pattern: eval ...
+
+  - id: sh-no-chmod-world-writable
+    languages: [bash]
+    severity: ERROR
+    message: Never set world-writable permissions (chmod 777 or a+rwx) in shell scripts.
+    pattern-regex: '(?m)^[ \t]*[^#\n]*\bchmod[ \t]+(?:-[A-Za-z]+[ \t]+)*(?:0?777|a\+rwx)\b'

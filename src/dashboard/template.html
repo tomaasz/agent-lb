@@ -1,0 +1,1723 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent LB</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2358a6ff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v18'/%3E%3Cpath d='M5 7h14'/%3E%3Cpath d='M2 14l3-7 3 7a3 3 0 0 1-6 0z'/%3E%3Cpath d='M16 14l3-7 3 7a3 3 0 0 1-6 0z'/%3E%3Cpath d='M8 21h8'/%3E%3C/svg%3E">
+<style>
+/*__DASHBOARD_STYLES__*/
+</style>
+</head>
+<body>
+<svg class="ico-sprite" hidden aria-hidden="true">
+  <defs>
+    <symbol id="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><line x1="12" y1="2" x2="12" y2="4"></line><line x1="12" y1="20" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"></line><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="4" y2="12"></line><line x1="20" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"></line><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"></line></symbol>
+    <symbol id="ico-moon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></symbol>
+    <symbol id="ico-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></symbol>
+    <symbol id="ico-activity" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></symbol>
+    <symbol id="ico-message" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></symbol>
+    <symbol id="ico-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></symbol>
+    <symbol id="ico-refresh" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></symbol>
+    <symbol id="ico-bar-chart" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></symbol>
+    <symbol id="ico-power" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></symbol>
+    <symbol id="ico-log-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" y1="12" x2="9" y2="12"></line></symbol>
+    <symbol id="ico-bot" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="10" rx="2"></rect><circle cx="12" cy="5" r="2"></circle><line x1="12" y1="7" x2="12" y2="11"></line><line x1="8" y1="16" x2="8" y2="16"></line><line x1="16" y1="16" x2="16" y2="16"></line></symbol>
+    <symbol id="ico-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></symbol>
+    <symbol id="ico-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></symbol>
+    <symbol id="ico-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></symbol>
+    <symbol id="ico-trending-up" viewBox="0 0 24 24"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></symbol>
+    <symbol id="ico-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"></polygon></symbol>
+    <symbol id="ico-bell" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></symbol>
+    <symbol id="ico-scale" viewBox="0 0 24 24"><path d="M12 3v18"></path><path d="M5 7h14"></path><path d="M2 14l3-7 3 7a3 3 0 0 1-6 0z"></path><path d="M16 14l3-7 3 7a3 3 0 0 1-6 0z"></path><path d="M8 21h8"></path></symbol>
+    <symbol id="ico-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></symbol>
+    <symbol id="ico-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10.7l-5.8 1.9L12 18.5l-1.9-5.9L4 10.7l6.1-1.9L12 3z"></path><line x1="19" y1="3" x2="19" y2="7"></line><line x1="17" y1="5" x2="21" y2="5"></line></symbol>
+    <symbol id="ico-oct-stop" viewBox="0 0 24 24"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></symbol>
+    <symbol id="ico-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></symbol>
+    <symbol id="ico-plus" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></symbol>
+    <symbol id="ico-key" viewBox="0 0 24 24"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></symbol>
+    <symbol id="ico-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></symbol>
+    <symbol id="ico-book" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></symbol>
+    <symbol id="ico-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></symbol>
+    <symbol id="ico-external" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></symbol>
+    <symbol id="ico-terminal" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></symbol>
+    <symbol id="ico-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></symbol>
+    <symbol id="ico-rocket" viewBox="0 0 24 24"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"></path><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"></path><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"></path><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"></path></symbol>
+    <symbol id="ico-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></symbol>
+    <symbol id="ico-x" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></symbol>
+    <symbol id="ico-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></symbol>
+    <symbol id="ico-play" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></symbol>
+    <symbol id="ico-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></symbol>
+    <symbol id="ico-edit" viewBox="0 0 24 24"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></symbol>
+    <symbol id="ico-pin" viewBox="0 0 24 24"><line x1="12" y1="17" x2="12" y2="22"></line><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path></symbol>
+    <symbol id="ico-broom" viewBox="0 0 24 24"><path d="M19 3l-8 8"></path><path d="M5 13l6 6"></path><path d="M3 21l4-4 4 4"></path><path d="M11 11l-4 2 4 4 2-4z"></path></symbol>
+    <symbol id="ico-alert" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></symbol>
+    <symbol id="ico-credit-card" viewBox="0 0 24 24"><rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></symbol>
+    <symbol id="ico-user" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></symbol>
+    <symbol id="ico-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="6"></circle><circle cx="12" cy="12" r="2"></circle></symbol>
+    <symbol id="ico-list" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></symbol>
+    <symbol id="ico-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></symbol>
+    <symbol id="ico-folder" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></symbol>
+    <symbol id="ico-mail" viewBox="0 0 24 24"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22 6 12 13 2 6"></polyline></symbol>
+    <symbol id="ico-flask" viewBox="0 0 24 24"><path d="M9 3h6"></path><path d="M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"></path></symbol>
+    <symbol id="ico-chevron-down" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"></polyline></symbol>
+    <symbol id="ico-grip" viewBox="0 0 24 24"><circle cx="9" cy="6" r="1"></circle><circle cx="15" cy="6" r="1"></circle><circle cx="9" cy="12" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="9" cy="18" r="1"></circle><circle cx="15" cy="18" r="1"></circle></symbol>
+    <symbol id="ico-calc" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"></rect><line x1="8" y1="6" x2="16" y2="6"></line><line x1="8" y1="11" x2="8.01" y2="11"></line><line x1="12" y1="11" x2="12.01" y2="11"></line><line x1="16" y1="11" x2="16.01" y2="11"></line><line x1="8" y1="15" x2="8.01" y2="15"></line><line x1="12" y1="15" x2="12.01" y2="15"></line><line x1="16" y1="15" x2="16.01" y2="15"></line><line x1="8" y1="19" x2="12" y2="19"></line><line x1="16" y1="19" x2="16.01" y2="19"></line></symbol>
+    <symbol id="ico-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"></rect><rect x="9" y="9" width="6" height="6"></rect><line x1="9" y1="1" x2="9" y2="4"></line><line x1="15" y1="1" x2="15" y2="4"></line><line x1="9" y1="20" x2="9" y2="23"></line><line x1="15" y1="20" x2="15" y2="23"></line><line x1="20" y1="9" x2="23" y2="9"></line><line x1="20" y1="14" x2="23" y2="14"></line><line x1="1" y1="9" x2="4" y2="9"></line><line x1="1" y1="14" x2="4" y2="14"></line></symbol>
+    <symbol id="ico-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></symbol>
+  </defs>
+</svg>
+<main>
+  <div id="keybox" style="display:none">
+    <div class="login-toolbar">
+      <button class="btn btn-xs" id="btnLoginThemeToggle" type="button" title="Przełącz motyw / Switch theme"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sun"></use></svg><span class="btn-label">Jasny</span></button>
+      <button class="btn btn-xs" id="btnLoginLangToggle" type="button" title="Przełącz język / Switch language" aria-label="Przełącz język interfejsu na angielski" data-i18n-aria-label="btnLangToggleAria"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-globe"></use></svg><span class="btn-label">EN</span></button>
+    </div>
+    <div class="login-card-head">
+      <div class="login-card-icon">
+        <svg class="ico ico-lg" aria-hidden="true"><use href="#ico-lock"></use></svg>
+      </div>
+      <h1 data-i18n="loginTitle">Panel Zarządzania</h1>
+      <p data-i18n="loginSubtitle">Wprowadź dane logowania, aby zarządzać usługą.</p>
+    </div>
+    <div id="keyboxErr" class="login-banner-err" role="alert" aria-live="assertive" style="display:none;"></div>
+    <div id="keyboxInfo" class="login-banner-ok" role="status" aria-live="polite" style="display:none;"></div>
+
+    <form id="loginForm" method="POST" action="/agent-lb/api/auth/login" autocomplete="on">
+      <div id="loginView">
+        <div class="login-field">
+          <label for="loginUser" data-i18n="loginUserLabel">Użytkownik</label>
+          <input id="loginUser" name="username" type="text" autocomplete="username" placeholder="admin" value="" required>
+        </div>
+        <div class="login-field">
+          <label for="loginPass" data-i18n="loginPassLabel">Hasło</label>
+          <input id="loginPass" name="password" type="password" autocomplete="current-password" placeholder="Wprowadź hasło" required>
+        </div>
+        <button id="go" type="submit" data-i18n="loginButton">Zaloguj się</button>
+        <div class="login-links">
+          <a href="#" id="linkForgotPassword" class="login-link" data-i18n="loginForgotPass">Zapomniałem hasła</a>
+          <a href="#" id="linkToggleApiKey" class="login-link-dim" data-i18n="loginApiKeyToggle">Klucz API</a>
+        </div>
+      </div>
+    </form>
+
+    <div id="apiKeyView" style="display:none;">
+      <div class="login-field">
+        <label for="key" data-i18n="loginKeyLabel">Klucz dostępu (administracyjny lub stacji roboczej)</label>
+        <input id="key" type="password" placeholder="tc-..." autocomplete="off">
+      </div>
+      <button id="goKey" type="button" class="btn btn-accent btn-block" data-i18n="loginButton">Zaloguj się</button>
+      <div class="login-links-center">
+        <a href="#" id="linkBackToPassword" class="login-link" data-i18n="loginPasswordToggle">&larr; Wróć do logowania hasłem</a>
+      </div>
+    </div>
+
+    <div id="forgotView" style="display:none;">
+      <p class="login-desc" data-i18n="forgotDesc">Wprowadź swój login lub adres e-mail, aby otrzymać link i kod PIN do zresetowania hasła.</p>
+      <div class="login-field">
+        <label for="forgotTarget" data-i18n="forgotTargetLabel">Użytkownik lub e-mail</label>
+        <input id="forgotTarget" type="text" placeholder="admin / admin@example.com" value="">
+      </div>
+      <button id="btnSendForgot" type="button" class="btn btn-accent btn-block" data-i18n="btnSendForgot">Wyślij kod i link na e-mail</button>
+
+      <div id="resetFields" class="mt-4" style="display:none;">
+        <div class="login-reset-divider"></div>
+        <div class="login-field">
+          <label for="resetCode" data-i18n="resetPinLabel">Kod PIN z e-maila (lub token)</label>
+          <input id="resetCode" type="text" placeholder="6-cyfrowy kod PIN">
+        </div>
+        <div class="login-field">
+          <label for="resetNewPass" data-i18n="resetNewPassLabel">Nowe hasło</label>
+          <input id="resetNewPass" type="password" autocomplete="new-password" minlength="12" placeholder="Minimum 12 znaków">
+        </div>
+        <button id="btnCompleteReset" type="button" class="btn btn-ok btn-block mt-2" data-i18n="btnCompleteReset">Ustaw nowe hasło i zaloguj</button>
+      </div>
+
+      <div class="login-links-center">
+        <a href="#" id="linkBackFromForgot" class="login-link" data-i18n="loginBackToLogin">&larr; Wróć do logowania</a>
+      </div>
+    </div>
+
+    <div class="login-card-foot" data-i18n="loginFoot">
+      Agent LB &bull; Zabezpieczony dostęp administracyjny
+    </div>
+  </div>
+  <div id="app" style="display:none">
+    <div class="header-row">
+      <div class="header-brand">
+        <div class="header-title-row">
+          <h1>Agent LB</h1>
+          <span id="viewerRoleBadge" class="badge viewer-role-badge" style="display:none" data-i18n="viewerRoleBadge">Podgląd (tylko odczyt)</span>
+        </div>
+        <p class="sub" id="summary"></p>
+      </div>
+
+      <div class="header-actions">
+        <div class="header-group header-group-primary" role="group" aria-label="Główne akcje" data-i18n-aria-label="headerGroupPrimary">
+          <button class="btn btn-sm btn-accent" id="btnOpenTestChat" type="button" title="Otwórz interaktywny czat testowy dla Claude, Codex i AGY" data-i18n-title="btnOpenTestChatTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-message"></use></svg><span class="btn-label" data-i18n="btnOpenTestChat">Czat testowy</span></button>
+          <button class="btn btn-sm btn-outline btn-outline-accent" id="btnOpenFleetUsage" type="button" title="Podgląd kto i na co zużywa limity w całej flocie (zbiorczo)" data-i18n-title="btnFleetUsageTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bar-chart"></use></svg><span class="btn-label" data-i18n="btnFleetUsage">Kto i na co?</span></button>
+        </div>
+        <span class="header-sep" aria-hidden="true"></span>
+        <div class="header-group header-group-ops" role="group" aria-label="Operacje floty" data-i18n-aria-label="headerGroupOps">
+          <button class="btn btn-sm btn-outline" id="btnTestFleet" type="button" title="Odśwież salda i limity oraz przetestuj stan wszystkich kont we flocie" data-i18n-title="btnTestFleetTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"></use></svg><span class="btn-label" data-i18n="btnTestFleet">Testuj flotę</span></button>
+          <button class="btn btn-sm" id="btnReloadFleet" type="button" title="Przeładuj flotę kont z dysku" data-i18n-title="btnReloadFleetTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="btnReloadFleet">Przeładuj flotę</span></button>
+          <button class="btn btn-sm btn-bad" id="btnRebootServer" type="button" title="Zrestartuj aplikację Agent-LB i wszystkie procesy proxy" data-i18n-title="btnRebootTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-power"></use></svg><span class="btn-label" data-i18n="btnReboot">Restart serwera</span></button>
+        </div>
+        <span class="header-sep" aria-hidden="true"></span>
+        <div class="header-group header-group-utility" role="group" aria-label="Ustawienia panelu" data-i18n-aria-label="headerGroupUtility">
+          <button class="btn btn-sm" id="btnThemeToggle" type="button" title="Przełącz motyw (Ciemny / Jasny)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sun"></use></svg><span class="btn-label">Jasny</span></button>
+          <button class="btn btn-sm" id="btnLangToggle" type="button" title="Przełącz język (Polski / English)" aria-label="Przełącz język interfejsu na angielski" data-i18n-aria-label="btnLangToggleAria"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-globe"></use></svg><span class="btn-label">EN</span></button>
+          <button class="btn btn-sm" id="btnLogout" type="button" title="Wyloguj z panelu" data-i18n-title="btnLogoutTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-log-out"></use></svg><span class="btn-label" data-i18n="btnLogout">Wyloguj</span></button>
+        </div>
+      </div>
+    </div>
+    <div id="activeProvidersBar" class="active-providers-bar" role="region" aria-label="Aktualnie używane konta u każdego dostawcy" data-i18n-aria-label="activeProvidersAriaLabel" style="display:none"></div>
+    <div id="err" role="alert" aria-live="assertive" aria-atomic="true"></div>
+    <div id="problems" role="status" aria-live="polite" aria-atomic="false"></div>
+    <div id="note" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="routesWrap" style="display:none">
+      <details class="routes-collapsible" id="routesDetails">
+        <summary class="routes-summary">
+          <span class="routes-summary-left">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-compass"></use></svg>
+            <span class="routes-summary-title" data-i18n="routesHeading">Routing</span>
+            <span class="routes-summary-chips" id="routesSummaryChips"></span>
+          </span>
+          <span class="routes-summary-toggle">
+            <span class="routes-toggle-label" data-i18n="routesShowTable">Pokaż tabelę</span>
+            <svg class="ico ico-sm routes-chevron" aria-hidden="true"><use href="#ico-chevron-down"></use></svg>
+          </span>
+        </summary>
+        <div class="table-responsive routes-table-body"><table id="routes"></table></div>
+      </details>
+    </div>
+
+    <div id="accounts" style="display:none"></div>
+    <!-- Main Navigation Tabs -->
+    <nav class="main-nav-tabs" id="mainNavTabs" role="tablist" aria-orientation="horizontal" aria-label="Widoki panelu" data-i18n-aria-label="mainNavAriaLabel">
+      <button class="main-nav-tab active" id="tabBtnAccounts" data-tab="tabAccounts" type="button" role="tab" aria-selected="true" aria-controls="tabAccounts" tabindex="0">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bot"></use></svg>
+        <span data-i18n="tabAccountsTitle">Konta & Flota</span>
+        <span class="main-nav-badge" id="tabBadgeAccounts">0</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnWorkstations" data-tab="tabWorkstations" type="button" role="tab" aria-selected="false" aria-controls="tabWorkstations" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-monitor"></use></svg>
+        <span data-i18n="tabWorkstationsTitle">Stacje robocze & Narzędzia</span>
+        <span class="main-nav-badge" id="tabBadgeWorkstations">0</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnSetup" data-tab="tabSetup" type="button" role="tab" aria-selected="false" aria-controls="tabSetup" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-settings"></use></svg>
+        <span data-i18n="tabSetupTitle">Konfiguracja stacji</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnInspector" data-tab="tabInspector" type="button" role="tab" aria-selected="false" aria-controls="tabInspector" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-search"></use></svg>
+        <span data-i18n="tabInspectorTitle">Inspektor</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnAnalytics" data-tab="tabAnalytics" type="button" role="tab" aria-selected="false" aria-controls="tabAnalytics" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trending-up"></use></svg>
+        <span data-i18n="tabAnalyticsTitle">Analityka</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnRouting" data-tab="tabRouting" type="button" role="tab" aria-selected="false" aria-controls="tabRouting" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-compass"></use></svg>
+        <span data-i18n="tabRoutingTitle">Routing</span>
+      </button>
+      <button class="main-nav-tab" id="tabBtnAlerts" data-tab="tabAlerts" type="button" role="tab" aria-selected="false" aria-controls="tabAlerts" tabindex="-1">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bell"></use></svg>
+        <span data-i18n="tabAlertsTitle">Alerty</span>
+        <span class="main-nav-badge is-hidden" id="tabBadgeAlerts">0</span>
+      </button>
+    </nav>
+
+    <!-- TAB 1: KONTA & FLOTA -->
+    <div id="tabAccounts" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnAccounts">
+      <!-- Viewer-only personal usage statistics card -->
+      <section id="viewerStatsCard" class="card viewer-stats-card" style="display:none" aria-label="Twoje statystyki zużycia" data-i18n-aria-label="viewerStatsAriaLabel"></section>
+      <!-- Fleet Policy & Graceful Operations Panel -->
+      <div class="policy-panel" id="fleetPolicyPanel">
+        <div class="policy-panel-head">
+          <div class="policy-head-left">
+            <span class="policy-title-icon"><svg class="ico ico-md" aria-hidden="true"><use href="#ico-scale"></use></svg></span>
+            <div>
+              <div class="policy-title-row">
+                <h3 class="policy-title" data-i18n="policyTitle">Polityka routingu i działania floty</h3>
+                <button class="btn btn-xs" id="btnTogglePolicyHelp" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg><span class="btn-label" data-i18n="btnPolicyHelp">Wyjaśnienia</span></button>
+              </div>
+              <p class="policy-subtitle" data-i18n="policySubtitle">Inteligentny podział obciążenia, pamięć podręczna promptów i odporność na limity API.</p>
+            </div>
+          </div>
+          <div class="policy-head-right">
+            <span id="drainStatusBadge" class="badge error" style="display:none;"></span>
+            <button id="btnExportBackup" class="btn btn-sm" type="button" data-i18n-title="btnExportBackupTitle" title="Pobierz zanonimizowaną kopię konfiguracji i stanu floty (bez kluczy i tokenów)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="btnExportBackup">Backup</span></button>
+            <button id="btnSetDefaults" class="btn btn-sm" type="button" data-i18n-title="btnSetDefaultsTitle" title="Przywróć optymalne ustawienia domyślne floty (Adaptive, Earliest-Reset, Fallback, Auto-Health)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sparkles"></use></svg><span class="btn-label" data-i18n="btnSetDefaults">Ustaw domyślne</span></button>
+            <button id="btnDrainToggle" class="btn btn-sm" type="button" data-i18n-title="btnDrainModeTitle" title="Przełącz tryb opróżniania — dokończ aktywne żądania bez przyjmowania nowych"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-oct-stop"></use></svg><span class="btn-label" data-i18n="btnDrainMode">Tryb opróżniania</span></button>
+            <button id="btnRestartServer" class="btn btn-sm" type="button" data-i18n-title="btnRestartTitle" title="Zrestartuj serwer AgentLB (przerywa trwające żądania)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="btnRestart">Restart</span></button>
+          </div>
+        </div>
+
+        <div class="policy-grid">
+          <!-- Card 1: Session Affinity (Prompt Cache) -->
+          <div class="policy-card">
+            <div class="policy-card-top">
+              <span class="policy-card-badge" data-i18n="policyBadgeCache">PAMIĘĆ PROMPTÓW</span>
+              <span class="policy-card-icon"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-zap"></use></svg></span>
+            </div>
+            <div class="policy-card-head">
+              <label for="selDistributeSessions" class="policy-card-label" data-i18n="policyCardAffinityTitle">Powiązanie sesji (Prompt Cache)</label>
+              <select id="selDistributeSessions" class="policy-select">
+                <option value="adaptive" data-i18n="optAffinityAdaptive">Adaptacyjny (Cache + równoważenie)</option>
+                <option value="even" data-i18n="optAffinityEven">Równomierny (wg liczby sesji)</option>
+                <option value="off" data-i18n="optAffinityOff">Wyłączony (czysta rotacja)</option>
+              </select>
+            </div>
+            <p class="policy-card-desc" id="descAffinity" data-i18n="policyCardAffinityDesc">
+              Kieruje kolejne zapytania tej samej sesji (projektu) do tego samego konta, aby wykorzystać pamięć podręczną Anthropic Prompt Cache (-90% kosztów tokenów wejściowych i 3-5x szybsza odpowiedź).
+            </p>
+          </div>
+
+          <!-- Card 2: Earliest-Reset-First -->
+          <div class="policy-card">
+            <div class="policy-card-top">
+              <span class="policy-card-badge" data-i18n="policyBadgeRotation">INTELIGENTNA ROTACJA</span>
+              <span class="policy-card-icon"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-clock"></use></svg></span>
+            </div>
+            <div class="policy-card-head">
+              <label class="policy-check-label" title="Kieruj nowe sesje do kont, których 5h limit resetuje się najszybciej">
+                <input type="checkbox" id="chkExpiryRouting" class="policy-checkbox">
+                <span class="policy-card-label" data-i18n="policyCardResetTitle">Najbliższy reset limitu</span>
+              </label>
+            </div>
+            <p class="policy-card-desc" id="descReset" data-i18n="policyCardResetDesc">
+              Gdy rozpoczyna się nowa sesja, wybiera konto, którego limit 5h lub 7d zresetuje się najszybciej. Zapobiega blokowaniu floty i maksymalizuje łączną dostępność.
+            </p>
+          </div>
+
+          <!-- Card 3: Cross-Provider Fallback -->
+          <div class="policy-card">
+            <div class="policy-card-top">
+              <span class="policy-card-badge" data-i18n="policyBadgeFallback">ZERO PRZESTOJÓW</span>
+              <span class="policy-card-icon"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg></span>
+            </div>
+            <div class="policy-card-head">
+              <label class="policy-check-label" title="Gdy wszystkie konta Claude są wyczerpane, przekieruj zapytanie do OpenAI Codex">
+                <input type="checkbox" id="chkCrossProviderFallback" class="policy-checkbox">
+                <span class="policy-card-label" data-i18n="policyCardFallbackTitle">Przełączanie między dostawcami</span>
+              </label>
+            </div>
+            <p class="policy-card-desc" id="descFallback" data-i18n="policyCardFallbackDesc">
+              W przypadku wyczerpania limitów wszystkich kont Claude lub blokady upstreamu, automatycznie przekierowuje zapytania do OpenAI Codex (i odwrotnie), zapewniając zerowy przestój.
+            </p>
+          </div>
+
+          <!-- Card 4: Auto-Health -->
+          <div class="policy-card">
+            <div class="policy-card-top">
+              <span class="policy-card-badge" data-i18n="policyBadgeDiagnostics">DIAGNOSTYKA</span>
+              <span id="autoHealthBadge" class="badge" style="display:none;"></span>
+            </div>
+            <div class="policy-card-head">
+              <label class="policy-check-label" title="Okresowa kontrola Claude i Codex; nie obejmuje AGY">
+                <input type="checkbox" id="chkAutoHealthCheck" class="policy-checkbox">
+                <span class="policy-card-label" data-i18n="policyCardHealthTitle">Auto-diagnostyka</span>
+              </label>
+            </div>
+            <p class="policy-card-desc" id="descHealth" data-i18n="policyCardHealthDesc">
+              Okresowe badanie kont Claude i Codex w tle (co 15 min). AGY nie jest automatycznie testowane — status wynika ze znanych limitów, błędów i ostatnich zapytań. Przycisk Test próbuje wykonać zapytanie do Google.
+            </p>
+            <div id="autoRecoverySummary" class="recovery-summary"></div>
+            <details id="autoRecoveryHistoryDetails" class="recovery-history-details is-hidden">
+              <summary id="autoRecoveryHistorySummary" class="recovery-history-summary" data-i18n="autoRecoveryHistoryToggle">Historia auto-naprawy</summary>
+              <div id="autoRecoveryHistoryList" class="recovery-history-list"></div>
+            </details>
+          </div>
+        </div>
+      </div>
+
+      <div class="bulk-bar is-hidden" id="bulkActionsBar" role="region" aria-label="Akcje masowe dla kont" data-i18n-aria-label="bulkBarAriaLabel">
+        <div class="bulk-bar-row">
+          <span class="bulk-summary" id="bulkSelectedSummary">Zaznaczono: 0</span>
+          <div class="bulk-bar-actions">
+            <button class="btn btn-xs" id="btnBulkSelectAll" type="button" data-i18n="bulkSelectAll">Zaznacz wszystkie</button>
+            <button class="btn btn-xs" id="btnBulkClear" type="button" data-i18n="bulkClearSelection">Wyczyść</button>
+            <button class="btn btn-xs btn-ok" id="btnBulkEnable" type="button" data-i18n="bulkActionEnable">Włącz</button>
+            <button class="btn btn-xs btn-warn" id="btnBulkDisable" type="button" data-i18n="bulkActionDisable">Wyłącz</button>
+            <button class="btn btn-xs btn-warn" id="btnBulkDrain" type="button" data-i18n="bulkActionDrain">Wstrzymaj ruch</button>
+            <button class="btn btn-xs" id="btnBulkUndrain" type="button" data-i18n="bulkActionUndrain">Wznów ruch</button>
+            <button class="btn btn-xs" id="btnBulkResetCb" type="button" data-i18n="bulkActionResetCb">Resetuj bezpiecznik</button>
+            <button class="btn btn-xs btn-accent" id="btnBulkProbe" type="button" data-i18n="bulkActionProbe">Sprawdź limity</button>
+          </div>
+        </div>
+        <div class="v23-warn-box is-hidden" id="bulkAgyNotice"></div>
+        <div class="bulk-result-banner is-hidden" id="bulkResultBanner" role="status"></div>
+      </div>
+
+      <div class="dashboard-grid" id="accountsGrid">
+        <!-- Sekcja nagłówka kont -->
+        <div class="grid-head-accounts">
+          <div class="sec-head mb-1">
+            <h2 id="accountsHeadingTitle" data-i18n="accountsHeading">Konta Claude, Codex &amp; AGY</h2>
+            <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
+          </div>
+        </div>
+
+        <!-- Column 1: Claude (Anthropic) -->
+        <div class="account-col" id="colClaude">
+          <div class="col-head">
+            <div class="row-wrap">
+              <span class="col-title claude"><span class="status-dot status-dot-claude" aria-hidden="true"></span><span data-i18n="colClaudeTitle">Claude (Anthropic)</span></span>
+              <span class="col-hint" id="countClaude">0 kont</span>
+            </div>
+            <button class="btn btn-xs btn-accent" id="btnAddClaudeCol" type="button" title="Dodaj konto Claude (Anthropic)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddAccount">Dodaj konto</span></button>
+          </div>
+          <div class="col-active-strip is-claude" id="colActiveClaude" style="display:none"></div>
+          <div class="account-list" id="listClaude" data-provider="anthropic"></div>
+        </div>
+
+        <!-- Column 2: OpenAI Codex -->
+        <div class="account-col" id="colCodex">
+          <div class="col-head">
+            <div class="row-wrap">
+              <span class="col-title codex"><span class="status-dot status-dot-codex" aria-hidden="true"></span><span data-i18n="colCodexTitle">OpenAI Codex</span></span>
+              <span class="col-hint" id="countCodex">0 kont</span>
+            </div>
+            <button class="btn btn-xs btn-accent" id="btnAddCodexCol" type="button" title="Dodaj konto OpenAI Codex"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddAccount">Dodaj konto</span></button>
+          </div>
+          <div class="col-active-strip is-codex" id="colActiveCodex" style="display:none"></div>
+          <div class="account-list" id="listCodex" data-provider="codex"></div>
+        </div>
+
+        <!-- Column 3: AGY (Google Antigravity) — same card vocabulary as Claude and Codex -->
+        <div class="account-col" id="colAgy">
+          <div class="col-head">
+            <div class="row-wrap">
+              <span class="col-title agy"><span class="status-dot status-dot-agy" aria-hidden="true"></span><span data-i18n="agyColTitle">AGY (Google)</span></span>
+              <span class="col-hint" id="countAgy">0</span>
+            </div>
+            <button class="btn btn-xs btn-accent" id="btnAgyLogin" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" data-i18n="agyLoginBtn">Zaloguj konto Google</span></button>
+          </div>
+          <div class="col-active-strip is-agy" id="colActiveAgy" style="display:none"></div>
+          <div class="agy-hint" data-i18n="agyHint">Modele Gemini idą przez agent-lb: konto z góry listy (albo przypięte), a gdy limit się skończy — następne. Stacje z agybridge biorą konto stąd samo.</div>
+          <div class="account-list" id="listAgy" data-provider="agy"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: STACJE ROBOCZE & NARZĘDZIA -->
+    <div id="tabWorkstations" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnWorkstations" style="display:none;">
+      <div class="workstations-pane" id="colClients">
+        <div class="sec-head mb-2">
+          <div class="row-wrap">
+            <h2 data-i18n="clientsHeading">Stacje robocze & Narzędzia</h2>
+            <span class="col-hint" id="countClientKeys">0 stacji</span>
+          </div>
+          <div class="row-wrap">
+            <button class="btn btn-sm btn-accent" id="btnShowAddClientKey" type="button" title="Podłącz nową stację roboczą lub agenta CLI"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnNewKey">Podłącz stację</span></button>
+            <button class="btn btn-sm" id="btnShowWorkstationGuide" type="button" title="Przewodnik konfiguracji stacji (Linux, macOS, Windows)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-book"></use></svg><span class="btn-label" data-i18n="btnWorkstationGuide">Instrukcja</span></button>
+            <button class="btn btn-sm" id="btnPullSetupRepo" type="button" title="Pobierz najnowsze skrypty instalatora z GitHub (git pull)" data-i18n-title="btnUpdateTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="btnUpdate">Aktualizuj instalatory</span></button>
+          </div>
+        </div>
+
+        <div class="card quick-station-box mb-3">
+          <div class="quick-station-head">
+            <div class="row-wrap">
+              <span class="setup-header-title"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-zap"></use></svg> <span data-i18n="quickConnectTitle">Szybkie podłączenie:</span></span>
+              <select id="selQuickStation" class="quick-select" data-i18n-title="quickStationSelectTitle" title="Wybierz stację roboczą dla tego polecenia"></select>
+            </div>
+            <div class="row-tight">
+              <button class="btn btn-xs active" id="btnQuickTabBash" type="button" data-i18n="quickTabBash" title="Skrypt instalacyjny Linux, macOS, WSL (Bash)">Linux / macOS / WSL</button>
+              <button class="btn btn-xs" id="btnQuickTabPS" type="button" data-i18n="quickTabPS" title="Skrypt instalacyjny Windows (PowerShell)">Windows</button>
+            </div>
+          </div>
+          <div class="quick-cmd-wrap">
+            <code id="quickCmdText" class="mono quick-cmd-code is-clickable" data-i18n-title="quickCmdClickCopy" title="Kliknij, aby skopiować pełną komendę"></code>
+            <button class="btn btn-xs btn-accent" id="btnQuickCopyCmd" type="button" title="Kopiuj polecenie do schowka"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="copyCmd">Kopiuj</span></button>
+          </div>
+          <div class="row-between quick-station-meta">
+            <div class="row-wrap">
+              <label class="quick-check-label" title="Odznacz, jeśli chcesz uruchomić czystą komendę — instalator sam zapyta o wklejenie klucza">
+                <input type="checkbox" id="chkIncludeKeyInCmd" class="is-clickable"> <span data-i18n="includeKey">Dołącz klucz stacji</span>
+              </label>
+              <span class="quick-station-meta">Claude Code + Codex; pozostałe narzędzia konfiguruj osobno.</span>
+            </div>
+            <a href="https://github.com/tomaasz/agent-lb" target="_blank" rel="noopener" class="login-link"><span data-i18n="githubGuide">instrukcja GitHub</span><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg></a>
+          </div>
+          <details class="quick-details">
+            <summary data-i18n="quickToolOptional">Pojedyncze narzędzie lub eksport ENV (opcjonalnie)</summary>
+            <div class="row-tight mt-2">
+              <button class="btn btn-xs active" id="btnQuickToolAll" type="button" title="Wszystko naraz: Claude, Codex, OpenCode, Hermes (setup.sh / setup.ps1)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-zap"></use></svg><span class="btn-label" data-i18n="quickToolAll">Wszystko (All-in-One)</span></button>
+              <button class="btn btn-xs" id="btnQuickToolClaude" type="button" title="Claude Code CLI & VS Code (claude-setup)">Claude</button>
+              <button class="btn btn-xs" id="btnQuickToolCodex" type="button" title="OpenAI Codex CLI & VS Code (codex-setup)">Codex</button>
+              <button class="btn btn-xs" id="btnQuickToolHermes" type="button" title="Hermes Agent">Hermes</button>
+              <button class="btn btn-xs" id="btnQuickToolOpenCode" type="button" title="OpenCode">OpenCode</button>
+              <button class="btn btn-xs" id="btnQuickToolClaw" type="button" title="Claw / OpenClaw">Claw</button>
+              <button class="btn btn-xs" id="btnQuickToolOrca" type="button" title="Orca ADE">Orca</button>
+              <button class="btn btn-xs" id="btnQuickToolAgy" type="button" title="Interaktywne AGY ze wspólną pulą Google (agylb + agylb-yolo) — Linux / macOS / WSL / Windows">agylb</button>
+              <button class="btn btn-xs" id="btnQuickToolAgent" type="button" title="Zmienne środowiskowe OpenAI / Anthropic">ENV</button>
+            </div>
+          </details>
+        </div>
+
+        <div id="clientKeysTable" class="client-keys-list"></div>
+
+        <div class="mt-3" id="clientsWrap" style="display:none;">
+          <h2 data-i18n="clientsTableHeading">Klienci</h2>
+          <div class="card table-responsive card-table-wrap"><table id="clients"></table></div>
+        </div>
+        <div id="dimensionsWrap"></div>
+        <div id="sessionsWrap" style="display:none">
+          <h2 data-i18n="sessionsTableHeading">Sesje</h2>
+          <div class="card card-flush">
+            <div class="filters">
+              <label><span data-i18n="thProject">Projekt</span> <select id="fProject"></select></label>
+              <label><span data-i18n="inspectorColClient">Klient</span> <select id="fClient"></select></label>
+              <span class="hint" id="sessionCount"></span>
+            </div>
+            <div class="table-responsive card-table-wrap"><table id="sessions"></table></div>
+          </div>
+        </div>
+
+        <section class="card viewer-users-card mt-3" id="viewerUsersSection">
+          <div class="sec-head mb-2">
+            <div>
+              <h3 data-i18n="viewerUsersHeading">Użytkownicy i role (RBAC)</h3>
+              <p class="col-hint" data-i18n="viewerUsersDesc">Zarządzaj kontami administratorów (admin), operatorów (operator) i podglądu (viewer) z natychmiastowym unieważnianiem sesji i dziennikiem audytu.</p>
+            </div>
+            <button class="btn btn-sm btn-accent" id="btnToggleAddViewerForm" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddViewerUser">Dodaj użytkownika</span></button>
+          </div>
+          <form id="viewerUserAddForm" class="viewer-user-form" style="display:none" autocomplete="off">
+            <div class="form-row">
+              <div class="v23-field">
+                <label for="inpViewerUsername" data-i18n="viewerUsernameLabel">Login użytkownika</label>
+                <input id="inpViewerUsername" type="text" maxlength="48" placeholder="janek" required autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inpViewerPassword" data-i18n="viewerPasswordLabel">Hasło (min. 12 znaków)</label>
+                <input id="inpViewerPassword" type="password" minlength="12" maxlength="72" placeholder="••••••••••••" required autocomplete="new-password">
+              </div>
+              <div class="v23-field">
+                <label for="selViewerRole" data-i18n="rbacRoleLabel">Rola RBAC</label>
+                <select id="selViewerRole" class="v23-select">
+                  <option value="viewer" data-i18n="rbacRoleViewer">Viewer (tylko odczyt)</option>
+                  <option value="operator" data-i18n="rbacRoleOperator">Operator (flota / health / drain)</option>
+                  <option value="admin" data-i18n="rbacRoleAdmin">Admin (pełne uprawnienia)</option>
+                </select>
+              </div>
+              <div class="v23-field">
+                <label for="selViewerClient" data-i18n="viewerClientLabel">Powiązana stacja / klucz API</label>
+                <select id="selViewerClient" class="v23-select"></select>
+              </div>
+            </div>
+            <div class="row-wrap mt-2">
+              <button class="btn btn-sm btn-accent" id="btnCreateViewerUser" type="submit" data-i18n="btnCreateViewerUser">Utwórz użytkownika</button>
+              <button class="btn btn-sm" id="btnCancelAddViewer" type="button" data-i18n="btnCancelAddViewer">Ukryj formularz</button>
+            </div>
+          </form>
+          <div id="viewerUsersList" class="viewer-users-list"></div>
+
+          <div id="rbacAuditSection" class="rbac-audit-section mt-3">
+            <div class="sec-head mb-2">
+              <div>
+                <h4 data-i18n="rbacAuditHeading">Dziennik audytu RBAC</h4>
+                <p class="col-hint" data-i18n="rbacAuditDesc">Ostatnie operacje tworzenia, zmiany ról, unieważniania sesji i usuwania kont.</p>
+              </div>
+              <button class="btn btn-xs" id="btnRefreshRbacAudit" type="button" data-i18n="btnRefreshRbacAudit">Odśwież audyt</button>
+            </div>
+            <div id="rbacAuditList" class="rbac-audit-list"></div>
+          </div>
+        </section>
+
+        <section class="card ops-security-card mt-3" id="opsSecurityCard">
+          <div class="sec-head mb-2">
+            <div>
+              <h3 data-i18n="opsSecurityHeading">Bezpieczeństwo konfiguracji i test kopii zapasowej</h3>
+              <p class="col-hint" data-i18n="opsSecurityDesc">Status szyfrowania AES-256-GCM pliku agent-lb.json oraz nieinwazyjny test integralności kopii bez ujawniania sekretów.</p>
+            </div>
+            <div class="row-wrap">
+              <span id="opsEncryptionBadge" class="badge" data-i18n="opsEncDisabled">Szyfrowanie AES-256-GCM: wyłączone</span>
+              <button class="btn btn-sm btn-accent" id="btnRunBackupDrill" type="button" data-i18n="btnRunBackupDrill">Uruchom Backup Drill</button>
+              <button class="btn btn-sm" id="btnOpsExportBackup" type="button" data-i18n="btnExportBackup">Backup</button>
+            </div>
+          </div>
+          <div id="opsEncryptionHint" class="col-hint mb-2" data-i18n="opsEncHintPlain">Aby włączyć szyfrowanie kopertowe AES-256-GCM w spoczynku, ustaw AGENT_LB_CONFIG_KEY lub AGENT_LB_CONFIG_KEY_FILE (0600).</div>
+          <div id="backupDrillResult" class="ops-drill-list" aria-live="polite"></div>
+        </section>
+      </div>
+    </div>
+    <!-- TAB 3: KONFIGURACJA STACJI -->
+  <div id="tabSetup" class="tab-pane" role="tabpanel" aria-labelledby="tabBtnSetup" style="display:none;">
+    <div class="card setup-card">
+      <div class="row-between">
+        <span class="setup-header-title text-ok"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-monitor"></use></svg> <span data-i18n="modalKeyCreatedTitle">Konfiguracja stacji roboczej</span></span>
+      </div>
+
+      <div class="setup-station-bar">
+        <div class="stack-xs flex-1">
+          <div class="row-wrap">
+            <span class="col-hint fw-semibold" data-i18n="lblStationWorkstation">Stacja robocza:</span>
+            <select id="selModalStation" class="quick-select fw-semibold" title="Wybierz stację roboczą"></select>
+            <b id="createdClientName" style="display:none;"></b>
+          </div>
+          <div class="row-wrap">
+            <span class="col-hint" data-i18n="lblStationKey">Klucz stacji:</span>
+            <code class="mono text-accent fw-semibold" id="createdClientKey"></code>
+          </div>
+        </div>
+        <div class="row-wrap">
+          <button class="btn btn-sm" id="btnToggleCreatedKey" type="button" data-i18n="btnShowStationKey">Pokaż klucz</button>
+          <button class="btn btn-sm btn-accent" id="btnCopyCreatedKey" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyCreatedKey">Kopiuj klucz</span></button>
+        </div>
+      </div>
+
+      <section id="setupAgylbPanel" class="setup-agylb-panel">
+        <h3 class="setup-agylb-title text-accent" data-i18n="setupAgylbTitle">agylb — wspólna pula kont Google</h3>
+        <p class="quick-station-meta" data-i18n="setupAgylbDesc">Modele AGY na Twoich hostach: polecenia agylb (standardowe uprawnienia) oraz agylb-yolo (bez pytań o akceptację). Po wyczerpaniu limitu wybiera inne konto i pyta o nową rozmowę.</p>
+        <div id="setupAgylbStatus" class="quick-station-meta" role="status"></div>
+        <button class="btn btn-sm mb-2" id="btnEnableSetupAgylb" type="button" style="display:none;" data-i18n="setupAgylbEnable">Włącz dostęp do agylb dla tej stacji</button>
+        <p class="quick-station-meta" data-i18n="setupAgylbPlatform">Linux / macOS / WSL oraz natywny Windows (PowerShell). Wymagane: agy i Python 3.8+.</p>
+        <div class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-terminal"></use></svg> Linux / macOS / WSL:</div>
+        <div class="code-box">
+          <code class="mono code-block" id="cmdSetupAgylb"></code>
+          <div><button class="btn btn-sm btn-accent" id="btnCopySetupAgylb" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="setupAgylbCopy">Kopiuj instalację agylb (Linux / macOS / WSL)</span></button></div>
+        </div>
+        <div class="col-hint mt-2"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg> Windows (PowerShell):</div>
+        <div class="code-box">
+          <code class="mono code-block" id="cmdSetupAgylbPs"></code>
+          <div><button class="btn btn-sm btn-accent" id="btnCopySetupAgylbPs" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="setupAgylbCopyPs">Kopiuj instalację agylb (Windows PowerShell)</span></button></div>
+        </div>
+        <p class="quick-station-meta mt-2" data-i18n="setupAgylbVscode">VS Code + rozszerzenie Google Antigravity (Linux / WSL): po instalacji uruchom agylb vscode w katalogu projektu. Zostaw terminal otwarty i otwórz wypisany plik agylb.code-workspace w tym samym VS Code (Remote SSH / WSL dla zdalnego hosta).</p>
+        <div class="mt-2">
+          <label class="quick-check-label"><input id="chkSetupAgylb" type="checkbox"> <span data-i18n="setupAgylbInclude">Dodaj też agylb i agylb-yolo do instalatora Claude Code i Codex poniżej (Linux / macOS / WSL oraz Windows PowerShell)</span></label>
+        </div>
+      </section>
+
+      <div class="stack-compact">
+        <div class="tabs-bar">
+          <button class="tab-btn active" id="tabSetupBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-terminal"></use></svg><span class="btn-label" data-i18n="tabSetupBash">Linux / macOS / WSL</span></button>
+          <button class="tab-btn" id="tabSetupPowershell" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg><span class="btn-label" data-i18n="tabSetupPowershell">Windows (PowerShell)</span></button>
+        </div>
+
+        <!-- TAB 1: LINUX / MACOS / WSL -->
+        <div id="contentSetupBash" class="stack-compact">
+          <div class="setup-hero">
+            <div class="row-between">
+              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupBashAllInOneTitle">Skonfiguruj Claude Code i Codex:</span></span>
+              <button class="btn btn-sm btn-accent" id="btnCopySetupBashMain" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyCmd">Kopiuj polecenie</span></button>
+            </div>
+            <div class="code-box">
+              <code class="mono code-block fw-semibold" id="cmdSetupBashMain"></code>
+            </div>
+            <p class="quick-station-meta">Skopiuj klucz stacji. Polecenie poprosi o jego wklejenie i nie zapisze go w historii.</p>
+            <div class="setup-feature-grid quick-station-meta">
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Claude Code</span> (CLI + VS Code / Cursor / Windsurf / VSCodium / Antigravity)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">OpenAI Codex</span> (CLI + config.toml + VS Code)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Auto-wykrywane aplikacje:</span> OpenCode, Herdr, Aider, Hermes, OpenClaw (tylko zainstalowane)</div>
+              <div id="setupAgylbIncluded" class="text-ok" style="display:none;"><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> agylb + agylb-yolo — pula Google, PATH, zapis rozmów i tryb bez pytań o akceptację</div>
+            </div>
+          </div>
+
+          <details class="setup-details-ok">
+            <summary class="is-clickable text-ok fw-semibold">Konfiguracja przez agenta AI lub sam jcode</summary>
+            <div class="row-between mt-2 mb-2">
+              <span class="setup-hero-title text-ok"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bot"></use></svg> Konfiguracja przez agenta AI (Claude Code / Codex + jcode w piaskownicy)</span>
+              <button class="btn btn-sm btn-accent" id="btnCopyAgentPrompt" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label">Kopiuj prompt</span></button>
+            </div>
+            <div class="quick-station-meta mb-2">
+              1. W terminalu na hoście wpisz klucz stacji (nie trafi do historii):
+              <code class="mono">read -rsp 'Klucz stacji: ' AGENT_LB_API_KEY &amp;&amp; export AGENT_LB_API_KEY</code><br>
+              2. Z tego samego terminala uruchom agenta (np. <code class="mono">claude</code>) i wklej mu prompt poniżej.
+              Pełna procedura: <a id="lnkAgentPrompt" href="/agent-prompt.md" target="_blank" rel="noopener" class="login-link">agent-prompt.md <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg></a>
+            </div>
+            <div class="code-box mb-2">
+              <pre class="mono code-pre" id="cmdAgentPrompt"></pre>
+            </div>
+            <div class="quick-station-meta mb-1">Albo sam jcode, bez agenta (Linux / WSL):</div>
+            <div class="code-box mb-2">
+              <code class="mono code-block" id="cmdJcodeSetupBash"></code>
+            </div>
+            <button class="btn btn-xs btn-accent" id="btnCopyJcodeSetupBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label">Kopiuj polecenie jcode</span></button>
+          </details>
+
+          <details class="setup-details">
+            <summary>
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-settings"></use></svg> <span data-i18n="setupAdvancedSummary">Zaawansowane: rozdzielne polecenia, zmienne ENV oraz konfiguracja ręczna</span>
+            </summary>
+            <div class="stack-compact mt-3">
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblBashClaudeOnly">1. Tylko Claude Code CLI &amp; VS Code:</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupBash"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupBash">Kopiuj polecenie Claude</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblBashCodexOnly">2. Tylko OpenAI Codex CLI &amp; VS Code:</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupCodexBash"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupCodexBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupCodexBash">Kopiuj polecenie Codex</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblBashAgentOnly">3. Zmienne powłoki (export ENV dla OpenCode / Hermes):</div>
+                <div class="code-box">
+                  <pre class="mono code-pre" id="cmdSetupAgentBash"></pre>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupAgentBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupAgentBash">Kopiuj zmienne powłoki</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblBashManualOnly">4. Ręczna konfiguracja JSON / env:</div>
+                <div class="row-wrap mb-1">
+                  <button class="btn btn-xs" id="btnCopyShellEnv" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyShellEnv">Kopiuj export ENV</span></button>
+                  <button class="btn btn-xs" id="btnCopyVSCode" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyVSCode">Kopiuj VS Code JSON</span></button>
+                </div>
+                <div class="code-box">
+                  <pre class="mono code-pre" id="boxManualConfig"></pre>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <!-- TAB 2: WINDOWS (POWERSHELL) -->
+        <div id="contentSetupPowershell" class="stack-compact" style="display:none;">
+          <div class="setup-hero">
+            <div class="row-between">
+              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupPowershellAllInOneTitle">Skonfiguruj Claude Code i Codex w Windows:</span></span>
+              <button class="btn btn-sm btn-accent" id="btnCopySetupPowershellMain" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyCmd">Kopiuj polecenie</span></button>
+            </div>
+            <div class="code-box">
+              <code class="mono code-block fw-semibold" id="cmdSetupPowershellMain"></code>
+            </div>
+            <div class="setup-feature-grid quick-station-meta">
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Claude Code</span> (CLI + VS Code / Cursor / Windsurf / VSCodium / Antigravity)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">OpenAI Codex</span> (CLI + config.toml + VS Code)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Auto-wykrywane aplikacje:</span> OpenCode, Herdr, Aider, Hermes, OpenClaw (tylko zainstalowane)</div>
+              <div id="setupAgylbIncludedPs" class="text-ok" style="display:none;"><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> agylb + agylb-yolo — natywnie na Windows (PATH + bez pytań o akceptację)</div>
+            </div>
+          </div>
+
+          <details class="setup-details">
+            <summary>
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-settings"></use></svg> <span data-i18n="setupAdvancedPSSummary">Zaawansowane: rozdzielne polecenia Windows i zmienne sesyjne</span>
+            </summary>
+            <div class="stack-compact mt-3">
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblPSClaudeOnly">1. Tylko Claude Code na Windows (PowerShell):</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupPowershell"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupPowershell" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupPowershell">Kopiuj polecenie Claude (PS)</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblPSCodexOnly">2. Tylko OpenAI Codex na Windows (PowerShell):</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupCodexPowershell"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupCodexPowershell" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupCodexPowershell">Kopiuj polecenie Codex (PS)</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblPSAgentOnly">3. Zmienne sesyjne PowerShell:</div>
+                <div class="code-box">
+                  <pre class="mono code-pre" id="cmdSetupAgentPowershell"></pre>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupAgentPowershell" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupAgentPowershell">Kopiuj polecenie PowerShell</span></button></div>
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <div class="setup-footer">
+        <span><span data-i18n="lblRepoLink">Repozytorium:</span> <a href="https://github.com/tomaasz/agent-lb" target="_blank" rel="noopener" class="login-link">tomaasz/agent-lb <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg></a></span>
+      </div>
+    </div>
+  </div>
+
+    <!-- TAB 4: LIVE REQUEST INSPECTOR -->
+    <div id="tabInspector" class="tab-pane is-hidden" role="tabpanel" aria-labelledby="tabBtnInspector">
+      <div class="v23-panel">
+        <div class="v23-panel-head">
+          <div>
+            <h3 class="v23-panel-title" data-i18n="inspectorHeading">Inspektor żądań i failover na żywo</h3>
+            <p class="v23-panel-subtitle" data-i18n="inspectorSubtitle">Strumień SSE metadanych zapytań i prób failover w czasie rzeczywistym.</p>
+          </div>
+          <div class="v23-toolbar">
+            <span class="badge" id="inspectorConnBadge" data-i18n="inspectorDisconnectedBadge">Rozłączono</span>
+            <span class="v23-stats-summary" id="inspectorStatsSummary"></span>
+            <button class="btn btn-sm" id="btnInspPause" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-pause"></use></svg><span class="btn-label" data-i18n="inspectorBtnPause">Wstrzymaj</span></button>
+            <button class="btn btn-sm" id="btnInspRefresh" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="inspectorBtnRefresh">Odśwież</span></button>
+            <button class="btn btn-sm" id="btnInspClear" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-broom"></use></svg><span class="btn-label" data-i18n="inspectorBtnClear">Wyczyść</span></button>
+          </div>
+        </div>
+
+        <div class="v23-filter-grid">
+          <div class="v23-field">
+            <label for="inspFilterModel" data-i18n="inspectorFilterModel">Model</label>
+            <input id="inspFilterModel" type="text" autocomplete="off">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterAccount" data-i18n="inspectorFilterAccount">Konto</label>
+            <input id="inspFilterAccount" type="text" autocomplete="off">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterStatus" data-i18n="inspectorFilterStatus">Status</label>
+            <input id="inspFilterStatus" type="text" placeholder="2xx / 429 / 5xx" autocomplete="off">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterMinTtft" data-i18n="inspectorFilterMinTtft">Min TTFT (ms)</label>
+            <input id="inspFilterMinTtft" type="number" min="0" step="10">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterMinLatency" data-i18n="inspectorFilterMinLatency">Min czas (ms)</label>
+            <input id="inspFilterMinLatency" type="number" min="0" step="10">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterFailoverReason" data-i18n="inspectorFilterFailoverReason">Powód failover</label>
+            <input id="inspFilterFailoverReason" type="text" autocomplete="off">
+          </div>
+          <div class="v23-field">
+            <label for="inspFilterQuery" data-i18n="inspectorFilterSearch">Szukaj</label>
+            <input id="inspFilterQuery" type="text" autocomplete="off">
+          </div>
+          <div class="v23-field v23-field-inline">
+            <label class="v23-check-label">
+              <input id="inspFilterFailoverOnly" type="checkbox">
+              <span data-i18n="inspectorFilterFailoverOnly">Tylko failover</span>
+            </label>
+            <button class="btn btn-sm btn-accent" id="btnInspApply" type="button" data-i18n="inspectorBtnApply">Zastosuj</button>
+          </div>
+        </div>
+
+        <div class="v23-empty-state" id="inspectorEmptyState" data-i18n="inspectorEmpty">Brak zarejestrowanych żądań pasujących do filtrów.</div>
+
+        <div class="table-responsive v23-table-wrap">
+          <table class="v23-table" id="inspectorTable">
+            <thead>
+              <tr>
+                <th data-i18n="inspectorColTime">Czas</th>
+                <th data-i18n="inspectorColClient">Klient</th>
+                <th data-i18n="inspectorColModel">Model</th>
+                <th data-i18n="inspectorColAccount">Konto</th>
+                <th data-i18n="inspectorColStatus">Status</th>
+                <th class="num" data-i18n="inspectorColTtft">TTFT</th>
+                <th class="num" data-i18n="inspectorColDuration">Czas trwania</th>
+                <th class="num" data-i18n="inspectorColTokens">Tokeny</th>
+                <th data-i18n="inspectorColFailover">Failover</th>
+              </tr>
+            </thead>
+            <tbody id="inspectorTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="v23-detail-drawer is-hidden" id="inspectorDetailPanel">
+          <div class="v23-detail-head">
+            <h4 class="v23-section-title" data-i18n="inspectorDetailTitle">Szczegóły żądania i łańcuch prób</h4>
+          </div>
+          <div class="v23-detail-body" id="inspectorDetailBody"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 5: ANALYTICS (24H / 7D INLINE SVG) -->
+    <div id="tabAnalytics" class="tab-pane is-hidden" role="tabpanel" aria-labelledby="tabBtnAnalytics">
+      <div class="v23-panel">
+        <div class="v23-panel-head">
+          <div>
+            <h3 class="v23-panel-title" data-i18n="analyticsHeading">Analityka wykorzystania, limitów i opóźnień</h3>
+            <p class="v23-panel-subtitle" data-i18n="analyticsSubtitle">Szeregi czasowe 24h i 7d dla zapytań, tokenów, wykorzystania limitów oraz TTFT p50/p95.</p>
+          </div>
+          <div class="v23-toolbar">
+            <button class="btn btn-sm btn-accent" id="btnAnalytics24h" type="button" data-i18n="analyticsRange24h">24h</button>
+            <button class="btn btn-sm" id="btnAnalytics7d" type="button" data-i18n="analyticsRange7d">7d</button>
+            <select class="v23-select" id="selAnalyticsAccount" aria-label="Konto" data-i18n-aria-label="analyticsFilterAccount"></select>
+            <select class="v23-select" id="selAnalyticsClient" aria-label="Klient" data-i18n-aria-label="analyticsFilterClient"></select>
+            <select class="v23-select" id="selAnalyticsProvider" aria-label="Dostawca" data-i18n-aria-label="analyticsFilterProvider"></select>
+            <button class="btn btn-sm" id="btnAnalyticsRefresh" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="analyticsRefresh">Odśwież</span></button>
+            <button class="btn btn-sm" id="btnAnalyticsExportCsv" type="button" data-i18n-title="analyticsExportCsvTitle" title="Pobierz raport użycia i alokacji kosztów (CSV)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="analyticsExportCsv">Eksport CSV</span></button>
+            <button class="btn btn-sm" id="btnAnalyticsExportJson" type="button" data-i18n-title="analyticsExportJsonTitle" title="Pobierz raport użycia i alokacji kosztów (JSON)"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="analyticsExportJson">Eksport JSON</span></button>
+          </div>
+        </div>
+
+        <div class="v23-kpi-grid">
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsTotalRequests">Żądania</div>
+            <div class="v23-kpi-val" id="analyticsKpiRequests">0</div>
+          </div>
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsTotalTokens">Tokeny łącznie</div>
+            <div class="v23-kpi-val" id="analyticsKpiTokens">0</div>
+          </div>
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsErrorRate">Odsetek błędów</div>
+            <div class="v23-kpi-val" id="analyticsKpiErrorRate">0%</div>
+          </div>
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsTtftP50P95">TTFT p50 / p95</div>
+            <div class="v23-kpi-val" id="analyticsKpiTtft">—</div>
+          </div>
+        </div>
+
+        <div class="v23-charts-grid">
+          <div class="v23-chart-card">
+            <h4 class="v23-section-title" data-i18n="analyticsChartUsageTitle">Tokeny, błędy i przełączenia</h4>
+            <div class="svg-chart-wrap" id="analyticsChartUsage"></div>
+          </div>
+          <div class="v23-chart-card">
+            <h4 class="v23-section-title" data-i18n="analyticsChartQuotaTitle">Wykorzystanie limitów (śr. / szczyt %)</h4>
+            <div class="svg-chart-wrap" id="analyticsChartQuota"></div>
+          </div>
+          <div class="v23-chart-card">
+            <h4 class="v23-section-title" data-i18n="analyticsChartLatencyTitle">Opóźnienie TTFT (p50 / p95 ms)</h4>
+            <div class="svg-chart-wrap" id="analyticsChartLatency"></div>
+          </div>
+        </div>
+
+        <div class="v23-card-grid">
+          <div class="v23-subcard">
+            <h4 class="v23-section-title" data-i18n="analyticsBreakdownAccounts">Podział wg kont</h4>
+            <div class="table-responsive" id="analyticsBreakdownAccounts"></div>
+          </div>
+          <div class="v23-subcard">
+            <h4 class="v23-section-title" data-i18n="analyticsBreakdownClients">Podział wg klientów</h4>
+            <div class="table-responsive" id="analyticsBreakdownClients"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 6: VISUAL ROUTING EDITOR & DRY-RUN TRACE -->
+    <div id="tabRouting" class="tab-pane is-hidden" role="tabpanel" aria-labelledby="tabBtnRouting">
+      <div class="v23-panel">
+        <div class="v23-panel-head">
+          <div>
+            <h3 class="v23-panel-title" data-i18n="routingEditorHeading">Edytor routingu, fallbacków i limitów</h3>
+            <p class="v23-panel-subtitle" data-i18n="routingEditorSubtitle">Wizualne reguły routingu modeli, polityki fallback, mapowania kont, limity per klucz oraz symulator dry-run.</p>
+          </div>
+          <div class="v23-toolbar">
+            <button class="btn btn-sm" id="btnRoutingReload" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="routingBtnReload">Wczytaj ponownie</span></button>
+            <button class="btn btn-sm btn-accent" id="btnRoutingSaveRules" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="routingBtnSave">Zapisz zmiany</span></button>
+          </div>
+        </div>
+
+        <div class="v23-error-box is-hidden" id="routingValidationErrors" role="alert"></div>
+        <div class="v23-warn-box is-hidden" id="routingConflictWarnings" role="status"></div>
+
+        <div class="v23-subcard">
+          <div class="v23-section-head">
+            <h4 class="v23-section-title" data-i18n="routingTabRules">Reguły routingu</h4>
+            <button class="btn btn-xs btn-accent" id="btnRoutingAddRule" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="routingBtnAddRule">Dodaj regułę</span></button>
+          </div>
+          <div class="v23-filter-grid">
+            <div class="v23-field">
+              <label for="routingAutoDrainMargin" data-i18n="routingAutoDrainMarginLabel">Auto-drain margin (0–0.5)</label>
+              <input id="routingAutoDrainMargin" type="number" min="0" max="0.5" step="0.01">
+            </div>
+            <div class="v23-field">
+              <label for="routingLatencyWeight" data-i18n="routingRuleLatencyWeight">Waga opóźnień (0–5)</label>
+              <input id="routingLatencyWeight" type="number" min="0" max="5" step="0.1">
+            </div>
+          </div>
+          <div class="v23-stack" id="routingRulesList"></div>
+        </div>
+
+        <div class="v23-card-grid">
+          <div class="v23-subcard">
+            <div class="v23-section-head">
+              <h4 class="v23-section-title" data-i18n="routingTabFallback">Polityka fallback i zablokowane modele</h4>
+              <button class="btn btn-xs" id="btnRoutingAddFallback" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="routingFallbackAdd">Dodaj mapowanie fallback</span></button>
+            </div>
+            <div class="v23-field">
+              <label for="selFallbackMode" data-i18n="routingFallbackMode">Tryb fallback</label>
+              <select class="v23-select" id="selFallbackMode">
+                <option value="legacy" data-i18n="routingFallbackModeLegacy">Legacy (domyślny)</option>
+                <option value="explicit" data-i18n="routingFallbackModeExplicit">Explicit (tylko jawne reguły)</option>
+              </select>
+            </div>
+            <div class="v23-stack" id="routingFallbackRulesList"></div>
+            <div class="v23-field">
+              <label for="inRoutingBlockedModels" data-i18n="routingBlockedModels">Zablokowane modele (po przecinku)</label>
+              <input id="inRoutingBlockedModels" type="text" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="v23-subcard">
+            <div class="v23-section-head">
+              <h4 class="v23-section-title" data-i18n="routingModelMapsHeading">Mapowanie modeli per konto</h4>
+              <button class="btn btn-xs" id="btnRoutingAddModelMap" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="routingBtnAddModelMap">Dodaj mapowanie</span></button>
+            </div>
+            <div class="v23-stack" id="routingModelMapsList"></div>
+          </div>
+        </div>
+
+        <div class="v23-card-grid">
+          <div class="v23-subcard">
+            <div class="v23-section-head">
+              <h4 class="v23-section-title" data-i18n="routingKeyPolicyHeading">Limity i routing per klucz klienta</h4>
+              <button class="btn btn-xs btn-accent" id="btnSaveKeyPolicy" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="routingKeySave">Zapisz politykę klucza</span></button>
+            </div>
+            <div class="v23-error-box is-hidden" id="keyPolicyErrors" role="alert"></div>
+            <div class="v23-filter-grid">
+              <div class="v23-field">
+                <label for="selKeyPolicyTarget" data-i18n="routingKeyTargetLabel">Klucz klienta</label>
+                <select class="v23-select" id="selKeyPolicyTarget"></select>
+              </div>
+              <div class="v23-field">
+                <label for="inKeyMaxRpm" data-i18n="routingKeyMaxRpm">Maks. RPM</label>
+                <input id="inKeyMaxRpm" type="number" min="1" max="1000000">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyMaxStreams" data-i18n="routingKeyMaxStreams">Maks. równoległe strumienie</label>
+                <input id="inKeyMaxStreams" type="number" min="1" max="10000">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyMaxDailyTokens" data-i18n="lblClientDailyTokens">Dzienny limit tokenów (opcjonalnie)</label>
+                <input id="inKeyMaxDailyTokens" type="number" min="1">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyMaxMonthlyTokens" data-i18n="lblClientMonthlyTokens">Miesięczny limit tokenów (opcjonalnie)</label>
+                <input id="inKeyMaxMonthlyTokens" type="number" min="1">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyAllowedModels" data-i18n="lblClientAllowedModels">Dozwolone modele (opcjonalnie)</label>
+                <input id="inKeyAllowedModels" type="text" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyAllowedProviders" data-i18n="routingKeyAllowedProviders">Dozwoleni dostawcy</label>
+                <input id="inKeyAllowedProviders" type="text" placeholder="anthropic, codex" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyAccountPool" data-i18n="routingKeyAccountPool">Pula kont</label>
+                <input id="inKeyAccountPool" type="text" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyPreferredAccounts" data-i18n="routingKeyPreferred">Preferowane konta</label>
+                <input id="inKeyPreferredAccounts" type="text" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inKeyLatencyWeight" data-i18n="routingRuleLatencyWeight">Waga opóźnień (0–5)</label>
+                <input id="inKeyLatencyWeight" type="number" min="0" max="5" step="0.1">
+              </div>
+            </div>
+          </div>
+
+          <div class="v23-subcard">
+            <div class="v23-section-head">
+              <h4 class="v23-section-title" data-i18n="routingTraceHeading">Symulator dry-run (Routing Trace)</h4>
+              <button class="btn btn-xs btn-accent" id="btnRunRouteTrace" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"></use></svg><span class="btn-label" data-i18n="routingTraceRun">Symuluj</span></button>
+            </div>
+            <div class="v23-filter-grid">
+              <div class="v23-field">
+                <label for="inTraceModel" data-i18n="routingTraceModel">Model</label>
+                <input id="inTraceModel" type="text" placeholder="claude-sonnet-4-5" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="selTraceProvider" data-i18n="routingTraceProvider">Dostawca</label>
+                <select class="v23-select" id="selTraceProvider">
+                  <option value="">Auto</option>
+                  <option value="anthropic">anthropic</option>
+                  <option value="codex">codex</option>
+                </select>
+              </div>
+              <div class="v23-field">
+                <label for="selTraceClient" data-i18n="routingTraceClient">Klient / klucz</label>
+                <select class="v23-select" id="selTraceClient"></select>
+              </div>
+              <div class="v23-field">
+                <label for="inTraceSession" data-i18n="routingTraceSession">ID sesji</label>
+                <input id="inTraceSession" type="text" autocomplete="off">
+              </div>
+              <div class="v23-field">
+                <label for="inTraceExclude" data-i18n="routingTraceExclude">Wykluczone konta</label>
+                <input id="inTraceExclude" type="text" autocomplete="off">
+              </div>
+            </div>
+            <div class="v23-trace-result" id="routeTraceResult"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 7: OPERATIONAL ALERTS & NOTIFICATION SETTINGS -->
+    <div id="tabAlerts" class="tab-pane is-hidden" role="tabpanel" aria-labelledby="tabBtnAlerts">
+      <div class="v23-panel">
+        <div class="v23-panel-head">
+          <div>
+            <h3 class="v23-panel-title" data-i18n="alertsHeading">Centrum alertów i powiadomień</h3>
+            <p class="v23-panel-subtitle" data-i18n="alertsSubtitle">Aktywne alerty operacyjne, konfiguracja SMTP i webhooków oraz testy doręczania.</p>
+          </div>
+          <div class="v23-toolbar">
+            <span class="v23-stats-summary" id="alertsEvaluatedAt"></span>
+            <button class="btn btn-sm" id="btnAlertsRefresh" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="analyticsRefresh">Odśwież</span></button>
+          </div>
+        </div>
+
+        <div class="v23-subcard">
+          <h4 class="v23-section-title" data-i18n="alertsActiveSection">Aktywne alerty</h4>
+          <div class="v23-stack" id="alertsActiveList"></div>
+          <details class="alerts-healthy-details is-hidden" id="alertsHealthyDetails">
+            <summary class="alerts-healthy-summary">
+              <span class="alerts-healthy-summary-left">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"></use></svg>
+                <span id="alertsHealthySummaryText">Sprawne kontrole (OK): 0</span>
+              </span>
+              <svg class="ico ico-sm alerts-healthy-chevron" aria-hidden="true"><use href="#ico-chevron-down"></use></svg>
+            </summary>
+            <div class="v23-stack alerts-healthy-list" id="alertsHealthyList"></div>
+          </details>
+        </div>
+
+        <div class="v23-subcard">
+          <div class="v23-section-head">
+            <h4 class="v23-section-title" data-i18n="alertsConfigSection">Konfiguracja powiadomień</h4>
+            <div class="v23-toolbar">
+              <button class="btn btn-xs" id="btnAlertsTestSmtp" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-mail"></use></svg><span class="btn-label" data-i18n="alertsCfgTestSmtp">Test SMTP</span></button>
+              <button class="btn btn-xs" id="btnAlertsTestAll" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-flask"></use></svg><span class="btn-label" data-i18n="alertsCfgTestAll">Testuj wszystkie</span></button>
+              <button class="btn btn-xs btn-accent" id="btnAlertsSaveConfig" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"></use></svg><span class="btn-label" data-i18n="alertsCfgSave">Zapisz konfigurację</span></button>
+            </div>
+          </div>
+
+          <div class="v23-error-box is-hidden" id="alertsConfigErrors" role="alert"></div>
+          <div class="v23-stack is-hidden" id="alertsTestResults" role="status"></div>
+
+          <div class="v23-filter-grid">
+            <div class="v23-field v23-field-inline">
+              <label class="v23-check-label">
+                <input id="chkAlertsEnabled" type="checkbox">
+                <span data-i18n="alertsCfgEnabled">Powiadomienia włączone</span>
+              </label>
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsCooldown" data-i18n="alertsCfgCooldown">Cooldown (sek.)</label>
+              <input id="inAlertsCooldown" type="number" min="0" max="86400">
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsEvalInterval" data-i18n="alertsCfgEvalInterval">Interwał ewaluacji (sek.)</label>
+              <input id="inAlertsEvalInterval" type="number" min="5" max="3600">
+            </div>
+          </div>
+
+          <div class="v23-divider"></div>
+
+          <div class="v23-filter-grid">
+            <div class="v23-field v23-field-inline">
+              <label class="v23-check-label">
+                <input id="chkAlertsSmtpEnabled" type="checkbox">
+                <span data-i18n="alertsCfgSmtpEnabled">SMTP włączone</span>
+              </label>
+            </div>
+            <div class="v23-field v23-field-inline">
+              <label class="v23-check-label">
+                <input id="chkAlertsSmtpUseWebAuth" type="checkbox">
+                <span data-i18n="alertsCfgSmtpUseWebAuth">Użyj SMTP z WebAuth</span>
+              </label>
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpTo" data-i18n="alertsCfgSmtpTo">Odbiorcy e-mail (po przecinku)</label>
+              <input id="inAlertsSmtpTo" type="text" autocomplete="off">
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpHost" data-i18n="alertsCfgSmtpHost">Host SMTP</label>
+              <input id="inAlertsSmtpHost" type="text" autocomplete="off">
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpPort" data-i18n="alertsCfgSmtpPort">Port SMTP</label>
+              <input id="inAlertsSmtpPort" type="number" min="1" max="65535">
+            </div>
+            <div class="v23-field">
+              <label for="selAlertsSmtpTls" data-i18n="alertsCfgSmtpTls">TLS</label>
+              <select class="v23-select" id="selAlertsSmtpTls">
+                <option value="starttls">starttls</option>
+                <option value="implicit">implicit</option>
+                <option value="none">none</option>
+              </select>
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpFrom" data-i18n="alertsCfgSmtpFrom">Nadawca (From)</label>
+              <input id="inAlertsSmtpFrom" type="text" autocomplete="off">
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpUser" data-i18n="alertsCfgSmtpUser">Użytkownik SMTP</label>
+              <input id="inAlertsSmtpUser" type="text" autocomplete="off">
+            </div>
+            <div class="v23-field">
+              <label for="inAlertsSmtpPass" data-i18n="alertsCfgSmtpPass">Hasło SMTP</label>
+              <input id="inAlertsSmtpPass" type="password" autocomplete="new-password">
+            </div>
+          </div>
+
+          <div class="v23-divider"></div>
+
+          <div class="v23-section-head">
+            <h4 class="v23-section-title" data-i18n="alertsCfgWebhooksHeading">Webhooki HTTPS</h4>
+            <button class="btn btn-xs" id="btnAlertsAddWebhook" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="alertsCfgWebhookAdd">Dodaj webhook</span></button>
+          </div>
+          <div class="v23-stack" id="alertsWebhooksList"></div>
+        </div>
+      </div>
+    </div>
+
+    <footer id="foot"></footer>
+  </div>
+
+  <!--__ACCOUNT_DETAILS_HTML__-->
+
+  <!-- MODAL: ACCOUNT USAGE DETAILS (KTO I NA CO ZUŻYŁ LIMITY) -->
+  <div id="modalAccountUsage" class="modal-backdrop" style="display:none;">
+    <div class="modal-box modal-box-lg modal-flex" role="dialog" aria-modal="true" aria-labelledby="modalAccountUsageTitle" tabindex="-1">
+      <div class="modal-head">
+        <div class="row-wrap">
+          <span class="modal-title" id="modalAccountUsageTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bar-chart"></use></svg> <span data-i18n="modalAccountUsageTitle">Szczegóły zużycia konta:</span></span>
+          <span id="accountUsageNameBadge" class="badge mono ws-badge-accent"></span>
+        </div>
+        <button class="btn btn-sm modal-close" id="btnCloseAccountUsage" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+
+      <div id="accountUsageHeaderMeta" class="step-box modal-kpi-strip">
+        <div><div class="modal-kpi-label" data-i18n="lblTotalTokens">Łącznie tokenów</div><div id="accountUsageTotalTok" class="modal-kpi-val text-accent">0</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblTotalReq">Liczba zapytań</div><div id="accountUsageTotalReq" class="modal-kpi-val">0</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblSessionLimit">Limit Sesyjny</div><div id="accountUsageSessionPct" class="modal-kpi-val">—</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblWeeklyLimit">Limit Tygodniowy</div><div id="accountUsageWeeklyPct" class="modal-kpi-val">—</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblLastActivity">Ostatnia aktywność</div><div id="accountUsageLastUsed" class="modal-kpi-val text-dim">—</div></div>
+      </div>
+
+      <div class="tabs-bar">
+        <button class="tab-btn active" type="button" id="tabBtnUsageClients"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-user"></use></svg><span class="btn-label" data-i18n="tabUsageClients">Kto (Klienci / Stacje)</span></button>
+        <button class="tab-btn" type="button" id="tabBtnUsageSessions"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-target"></use></svg><span class="btn-label" data-i18n="tabUsageSessions">Na co (Zadania / Sesje / Modele)</span></button>
+        <button class="tab-btn" type="button" id="tabBtnUsageRecent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-list"></use></svg><span class="btn-label" data-i18n="tabUsageRecent">Ostatnie zapytania (Live feed)</span></button>
+      </div>
+
+      <div id="tabContentUsageClients" class="tab-content modal-body-scroll">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblUsageClients"></table>
+        </div>
+      </div>
+
+      <div id="tabContentUsageSessions" class="tab-content modal-body-scroll" style="display:none;">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblUsageSessions"></table>
+        </div>
+      </div>
+
+      <div id="tabContentUsageRecent" class="tab-content modal-body-scroll" style="display:none;">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblUsageRecent"></table>
+        </div>
+      </div>
+
+      <div class="modal-foot row-between">
+        <button class="btn btn-xs btn-bad" id="btnResetAccountUsage" type="button" title="Zresetuj statystyki zużycia tego konta"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trash"></use></svg><span class="btn-label" data-i18n="btnResetAccountUsage">Zeruj liczniki tego konta</span></button>
+        <span class="col-hint" data-i18n="lblLiveDataAgentlb">Dane odświeżane na żywo z agentlb</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: FLEET USAGE OVERVIEW (ZBIORCZY PODGLĄD FLOTY) -->
+  <div id="modalFleetUsage" class="modal-backdrop" style="display:none;">
+    <div class="modal-box modal-box-xl modal-flex" role="dialog" aria-modal="true" aria-labelledby="modalFleetUsageTitle" tabindex="-1">
+      <div class="modal-head">
+        <div class="row-wrap">
+          <span class="modal-title" id="modalFleetUsageTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-globe"></use></svg> <span data-i18n="modalFleetUsageTitle">Zbiorczy raport zużycia floty: Kto i Na co</span></span>
+          <span class="badge ok" data-i18n="badgeAllAccounts">Wszystkie konta</span>
+        </div>
+        <button class="btn btn-sm modal-close" id="btnCloseFleetUsage" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+
+      <div id="fleetUsageSummaryMeta" class="step-box modal-kpi-strip">
+        <div><div class="modal-kpi-label" data-i18n="lblTotalFleetTokens">Łącznie tokenów floty</div><div id="fleetUsageTotalTok" class="modal-kpi-val text-accent">0</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblTotalFleetReq">Łącznie zapytań</div><div id="fleetUsageTotalReq" class="modal-kpi-val">0</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblTotalFleetAccounts">Liczba kont</div><div id="fleetUsageTotalAccounts" class="modal-kpi-val">0</div></div>
+        <div><div class="modal-kpi-label" data-i18n="lblTotalFleetClients">Zidentyfikowani klienci</div><div id="fleetUsageTotalClients" class="modal-kpi-val">0</div></div>
+      </div>
+
+      <div class="tabs-bar">
+        <button class="tab-btn active" type="button" id="tabBtnFleetAccounts"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-server"></use></svg><span class="btn-label" data-i18n="tabFleetAccounts">Konta (Podział per konto)</span></button>
+        <button class="tab-btn" type="button" id="tabBtnFleetClients"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-user"></use></svg><span class="btn-label" data-i18n="tabFleetClients">Klienci (Kto ile zużył)</span></button>
+        <button class="tab-btn" type="button" id="tabBtnFleetModels"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-bot"></use></svg><span class="btn-label" data-i18n="tabFleetModels">Modele (Na jakie modele)</span></button>
+      </div>
+
+      <div id="tabContentFleetAccounts" class="tab-content modal-body-scroll">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblFleetAccounts"></table>
+        </div>
+      </div>
+
+      <div id="tabContentFleetClients" class="tab-content modal-body-scroll" style="display:none;">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblFleetClients"></table>
+        </div>
+      </div>
+
+      <div id="tabContentFleetModels" class="tab-content modal-body-scroll" style="display:none;">
+        <div class="table-responsive modal-table-wrap">
+          <table id="tblFleetModels"></table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: TEST CHAT -->
+  <div id="modalTestChat" class="modal-backdrop" style="display:none;">
+    <div class="modal-box modal-box-chat modal-flex" role="dialog" aria-modal="true" aria-labelledby="modalTestChatTitle" tabindex="-1">
+      <div class="modal-head">
+        <div class="row-wrap">
+          <span class="modal-title" id="modalTestChatTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-message"></use></svg> <span data-i18n="testChatTitle">Czat testowy — Claude, Codex i AGY</span></span>
+          <span class="badge ws-badge-accent" data-i18n="testChatBadge">Live Upstream Test</span>
+        </div>
+        <div class="row-wrap">
+          <button class="btn btn-sm" id="btnTestChatHeaderCopy" type="button" data-i18n-title="btnTestChatHeaderCopyTitle" title="Skopiuj całą historię rozmowy do schowka"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnTestChatHeaderCopy">Kopiuj czat</span></button>
+          <button class="btn btn-sm modal-close" id="btnCloseTestChat" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+        </div>
+      </div>
+
+      <!-- Controls row -->
+      <div class="step-box chat-controls-grid">
+        <div class="stack-xs">
+          <label for="selTestProvider" class="col-hint fw-semibold" data-i18n="lblTestProvider">Dostawca (Provider):</label>
+          <select id="selTestProvider" class="chat-select">
+            <option value="anthropic" data-i18n="provAnthropicOption">Claude (Anthropic)</option>
+            <option value="codex" data-i18n="provCodexOption">Codex (ChatGPT / OpenAI)</option>
+            <option value="agy" id="optTestProviderAgy" data-i18n="provAgyOption">AGY (Google Gemini)</option>
+          </select>
+        </div>
+        <div class="stack-xs">
+          <label for="selTestModel" class="col-hint fw-semibold" data-i18n="lblTestModel">Model:</label>
+          <select id="selTestModel" class="chat-select">
+            <!-- populated dynamically according to provider -->
+          </select>
+        </div>
+        <div id="colTestEffort" class="stack-xs" style="display:none;">
+          <label for="selTestEffort" class="col-hint fw-semibold" data-i18n="lblTestEffort">Rozumowanie (Effort):</label>
+          <select id="selTestEffort" class="chat-select">
+            <option value="" data-i18n="optEffortDefault">Domyślne (Default)</option>
+            <option value="none" data-i18n="optEffortNone">Wyłączone (none)</option>
+            <option value="minimal" data-i18n="optEffortMinimal">Minimalne (Minimal)</option>
+            <option value="low" data-i18n="optEffortLow">Niskie (Low)</option>
+            <option value="medium" selected data-i18n="optEffortMedium">Średnie (Medium)</option>
+            <option value="high" data-i18n="optEffortHigh">Wysokie (High)</option>
+            <option value="xhigh" data-i18n="optEffortXhigh">Bardzo wysokie (xhigh)</option>
+            <option value="max" data-i18n="optEffortMax">Maksymalne (Max)</option>
+          </select>
+        </div>
+        <div class="stack-xs">
+          <label for="selTestAccount" class="col-hint fw-semibold" data-i18n="lblTestAccount">Konto (Routing):</label>
+          <select id="selTestAccount" class="chat-select">
+            <option value="" data-i18n="optTestAccountAuto">Auto (Agent-LB Policy)</option>
+            <!-- populated with account list -->
+          </select>
+        </div>
+      </div>
+
+      <!-- Quick prompts pills -->
+      <div class="row-wrap">
+        <span class="col-hint" data-i18n="quickTestsLabel">Szybkie testy:</span>
+        <button type="button" class="quick-prompt-pill quick-prompt-btn" data-prompt="Cześć! Przedstaw się w jednym zdaniu i potwierdź, że połączenie działa."><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-user"></use></svg><span class="btn-label" data-i18n="quickPromptIntro">Przedstaw się</span></button>
+        <button type="button" class="quick-prompt-pill quick-prompt-btn" data-prompt="Odpowiedz jednym słowem: PONG"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-zap"></use></svg><span class="btn-label" data-i18n="quickPromptPing">Ping</span></button>
+        <button type="button" class="quick-prompt-pill quick-prompt-btn" data-prompt="Oblicz 256 * 64 i podaj sam wynik liczbowy."><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-calc"></use></svg><span class="btn-label">256 * 64</span></button>
+        <button type="button" class="quick-prompt-pill quick-prompt-btn" data-prompt="Napisz zwięzłe dwuwersowe haiku o load balancerze Claude."><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-edit"></use></svg><span class="btn-label">Haiku</span></button>
+      </div>
+
+      <!-- Chat History Box -->
+      <div id="testChatHistory" class="chat-history-box">
+        <div id="testChatPlaceholder" class="chat-placeholder">
+          <div class="chat-placeholder-icon"><svg class="ico ico-lg" aria-hidden="true"><use href="#ico-message"></use></svg></div>
+          <div id="testChatPlaceholderText" data-i18n-html="testChatPlaceholder">
+            Wybierz dostawcę i model, a następnie wpisz wiadomość lub kliknij szybki test.<br>
+            Żądanie zostanie wysłane przez silnik Agent-LB bezpośrednio do wybranego upstreamu.
+          </div>
+        </div>
+      </div>
+
+      <!-- Chat Input and Actions -->
+      <div class="stack-sm">
+        <textarea id="testChatMessage" rows="2" placeholder="Wpisz treść wiadomości testowej (Enter wysyła, Shift+Enter nowa linia)..." data-i18n-placeholder="testChatMessagePlaceholder" class="chat-textarea"></textarea>
+        <div class="row-between">
+          <div class="row-wrap">
+            <button class="btn btn-xs" id="btnTestChatCopy" type="button" data-i18n-title="btnTestChatHeaderCopyTitle" title="Skopiuj całą historię rozmowy do schowka"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnTestChatHeaderCopy">Kopiuj czat</span></button>
+            <button class="btn btn-xs" id="btnTestChatClear" type="button" title="Wyczyść historię czatu"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trash"></use></svg><span class="btn-label" data-i18n="btnTestChatClear">Wyczyść historię</span></button>
+          </div>
+          <div class="row-wrap">
+            <span id="testChatStatus" class="col-hint"></span>
+            <button class="btn btn-sm btn-accent" id="btnTestChatSend" type="button"><span class="btn-label" data-i18n="btnTestChatSend">Wyślij zapytanie</span><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD ACCOUNT -->
+  <div id="modalAddAccount" class="modal-backdrop" style="display:none;">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalAddAccountTitle" tabindex="-1">
+      <div class="modal-head mb-3">
+        <span class="modal-title"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg> <span id="modalAddAccountTitle" data-i18n="modalAddAccountTitle">Dodaj konto</span></span>
+        <button class="btn btn-sm modal-close" id="btnCloseAddAccount" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div class="step-box mb-3">
+        <div class="provider-picker">
+          <span class="col-hint fw-semibold" data-i18n="lblProvider">Dostawca:</span>
+          <label class="quick-check-label">
+            <input type="radio" name="addAccountProvider" value="anthropic" checked id="radioProvAnthropic"> <span class="status-dot status-dot-claude" aria-hidden="true"></span><span data-i18n="provAnthropicOption">Anthropic (Claude)</span>
+          </label>
+          <label class="quick-check-label">
+            <input type="radio" name="addAccountProvider" value="codex" id="radioProvCodex"> <span class="status-dot status-dot-codex" aria-hidden="true"></span><span data-i18n="provCodexOption">OpenAI (Codex / ChatGPT)</span>
+          </label>
+        </div>
+      </div>
+      <div class="tabs-bar">
+        <button class="tab-btn active" id="tabBtnApiKey" type="button" data-i18n="tabBtnApiKey">Klucz API Console</button>
+        <button class="tab-btn" id="tabBtnOAuth" type="button" data-i18n="tabBtnOAuth">Wklej sesję OAuth</button>
+        <button class="tab-btn" id="tabBtnImport" type="button" data-i18n="tabBtnImport">Import ze ścieżki</button>
+        <button class="tab-btn" id="tabBtnBrowserOAuth" type="button" data-i18n="tabBtnBrowserOAuth">Logowanie w przeglądarce</button>
+        <button class="tab-btn" id="tabBtnDeviceCode" type="button" style="display:none;" data-i18n="tabBtnDeviceCode">Kod urządzenia</button>
+      </div>
+
+      <!-- Tab 1: API Key -->
+      <div id="tabContentApiKey" class="tab-content">
+        <div class="form-grid">
+          <div>
+            <label id="lblApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
+            <input id="inApiKey" type="password" placeholder="sk-ant-api03-..." autocomplete="off">
+          </div>
+          <div class="form-row">
+            <div class="flex-1">
+              <label data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+              <input id="inApiKeyName" type="text" placeholder="np. api-console-1">
+            </div>
+            <div class="field-prio">
+              <label data-i18n="lblPriority">Priorytet</label>
+              <input id="inApiKeyPrio" type="number" value="0">
+            </div>
+          </div>
+          <div class="mt-2">
+            <button class="btn btn-accent" id="btnSubmitApiKey" type="button" data-i18n="btnSubmitApiKey">Dodaj konto API</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: OAuth paste JSON/tokens -->
+      <div id="tabContentOAuth" class="tab-content" style="display:none;">
+        <div class="form-grid">
+          <p id="pOAuthHelp" class="quick-station-meta" data-i18n-html="pOAuthHelp">
+            Wklej zawartość pliku <code>~/.claude/.credentials.json</code> lub podaj tokeny z sesji OAuth:
+          </p>
+          <div>
+            <label data-i18n="lblOAuthJson">Wklej cały JSON poświadczeń (.credentials.json)</label>
+            <textarea id="inOAuthJson" rows="4" placeholder='{"claudeAiOauth":{"accessToken":"...","refreshToken":"...","expiresAt":...}}' class="mono"></textarea>
+          </div>
+          <div class="form-row">
+            <div class="flex-1">
+              <label data-i18n="lblOAuthAccess">AccessToken (jeśli nie wklejasz JSON)</label>
+              <input id="inOAuthAccess" type="password" placeholder="ey..." autocomplete="off">
+            </div>
+            <div class="flex-1">
+              <label data-i18n="lblOAuthRefresh">RefreshToken (opcjonalnie)</label>
+              <input id="inOAuthRefresh" type="password" placeholder="ey..." autocomplete="off">
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="flex-1">
+              <label data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+              <input id="inOAuthName" type="text" placeholder="np. dev@firma.pl">
+            </div>
+            <div class="field-prio">
+              <label data-i18n="lblPriority">Priorytet</label>
+              <input id="inOAuthPrio" type="number" value="0">
+            </div>
+          </div>
+          <div class="mt-2">
+            <button class="btn btn-accent" id="btnSubmitOAuth" type="button" data-i18n="btnSubmitOAuth">Zapisz sesję OAuth</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Import from server file path -->
+      <div id="tabContentImport" class="tab-content" style="display:none;">
+        <div class="form-grid">
+          <p class="quick-station-meta" data-i18n="pImportHelp">
+            Wczytaj poświadczenia bezpośrednio z pliku na serwerze:
+          </p>
+          <div>
+            <label data-i18n="lblImportPath">Ścieżka do pliku na serwerze *</label>
+            <input id="inImportPath" type="text" value="~/.claude/.credentials.json" class="mono">
+          </div>
+          <div class="form-row">
+            <div class="flex-1">
+              <label data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+              <input id="inImportPathName" type="text" placeholder="np. claude-local">
+            </div>
+            <div class="field-prio">
+              <label data-i18n="lblPriority">Priorytet</label>
+              <input id="inImportPathPrio" type="number" value="0">
+            </div>
+          </div>
+          <div class="mt-2">
+            <button class="btn btn-accent" id="btnSubmitImportPath" type="button" data-i18n="btnSubmitImportPath">Importuj z pliku</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Browser OAuth -->
+      <div id="tabContentBrowserOAuth" class="tab-content" style="display:none;">
+        <div class="form-grid">
+          <div id="oauthStep1">
+            <p id="pBrowserOAuthHelp" class="quick-station-meta mb-3" data-i18n="pBrowserOAuthHelp">
+              Zaloguj się na konto Claude w przeglądarce za pomocą bezpiecznego przepływu PKCE.
+            </p>
+            <button class="btn btn-accent" id="btnStartOAuth" type="button" data-i18n="btnStartOAuth">Rozpocznij logowanie Claude</button>
+          </div>
+          <div id="oauthStep2" style="display:none;">
+            <p class="quick-station-meta mb-2" data-i18n-html="lblOAuthStep2Link">
+              1. Jeśli okno logowania się nie otworzyło, <a id="oauthLink" href="#" target="_blank" class="login-link">kliknij tutaj</a>.
+            </p>
+            <p id="pOAuthStep2Help" class="quick-station-meta mb-2" data-i18n="lblOAuthStep2Help">
+              2. Zaloguj się w Claude.ai i skopiuj kod autoryzacyjny lub pełny adres URL:
+            </p>
+            <div>
+              <label data-i18n="lblAuthCode">Kod autoryzacyjny lub callback URL *</label>
+              <input id="inOAuthCode" type="text" placeholder="Wklej kod lub URL callback..." class="mono">
+            </div>
+            <div class="form-row mt-2">
+              <div class="flex-1">
+                <label data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+                <input id="inOAuthFlowName" type="text" placeholder="np. konto-osobiste">
+              </div>
+              <div class="field-prio">
+                <label data-i18n="lblPriority">Priorytet</label>
+                <input id="inOAuthFlowPrio" type="number" value="0">
+              </div>
+            </div>
+            <div class="row-wrap mt-3">
+              <button class="btn btn-accent" id="btnCompleteOAuth" type="button" data-i18n="btnCompleteOAuth">Dokończ autoryzację</button>
+              <button class="btn" id="btnCancelOAuth" type="button" data-i18n="btnCancelOAuth">Wróć do wyboru metody</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 5: Device Code -->
+      <div id="tabContentDeviceCode" class="tab-content" style="display:none;">
+        <div class="form-grid">
+          <div id="deviceCodeStep1">
+            <p class="quick-station-meta mb-3" data-i18n="pDeviceCodeHelp">
+              Zaloguj się na konto OpenAI Codex / ChatGPT za pomocą kodu urządzenia. Idealne dla serwerów i sesji SSH bez przeglądarki.
+            </p>
+            <button class="btn btn-accent" id="btnStartDeviceCode" type="button" data-i18n="btnStartDeviceCode">Rozpocznij logowanie kodem</button>
+          </div>
+          <div id="deviceCodeStep2" style="display:none;">
+            <p class="quick-station-meta mb-2" data-i18n="lblDeviceCodeStep2Link">1. Otwórz ten link w przeglądarce na dowolnym urządzeniu:</p>
+            <div class="step-box mb-3">
+              <a id="deviceCodeUrl" href="#" target="_blank" class="login-link"></a>
+            </div>
+            <p class="quick-station-meta mb-2" data-i18n="lblDeviceCodeStep2Code">2. Wpisz poniższy kod:</p>
+            <div class="device-code-box mb-3">
+              <span id="deviceCodeValue" class="device-code-val"></span>
+            </div>
+            <div class="form-row mt-2">
+              <div class="flex-1">
+                <label data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+                <input id="inDeviceCodeName" type="text" placeholder="np. codex-server">
+              </div>
+              <div class="field-prio">
+                <label data-i18n="lblPriority">Priorytet</label>
+                <input id="inDeviceCodePrio" type="number" value="0">
+              </div>
+            </div>
+            <p id="deviceCodeStatus" class="quick-station-meta mt-3" data-i18n="pDeviceCodeStatus">Oczekiwanie na zatwierdzenie kodu...</p>
+            <div class="row-wrap mt-3">
+              <button class="btn" id="btnCancelDeviceCode" type="button" data-i18n="btnCancelDeviceCode">Przerwij logowanie</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: RE-LOGIN ACCOUNT -->
+  <div id="modalRelogin" class="modal-backdrop" style="display:none;">
+    <div class="modal-box modal-box-md" role="dialog" aria-modal="true" aria-labelledby="modalReloginTitle" tabindex="-1">
+      <div class="modal-head mb-3">
+        <span class="modal-title" id="modalReloginTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-lock"></use></svg> <span data-i18n="modalReloginTitle">Ponowne logowanie: </span><span id="reloginAccountTitle" class="mono text-accent"></span></span>
+        <button class="btn btn-sm modal-close" id="btnCloseReloginModal" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <p id="reloginDesc" class="quick-station-meta mb-3" data-i18n="reloginDesc">
+        Sesja tego konta wygasła lub token został odrzucony przez serwery Claude. Zaloguj się ponownie w Claude.ai, aby odnowić poświadczenia i natychmiast przywrócić konto do rotacji.
+      </p>
+      <div id="reloginReasonBanner" class="relogin-reason-banner is-hidden" role="status"></div>
+
+      <div class="tabs-bar">
+        <button class="tab-btn active" id="tabBtnReloginBrowser" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-globe"></use></svg><span class="btn-label" data-i18n="tabBtnReloginBrowser">Przeglądarka (OAuth)</span></button>
+        <button class="tab-btn" id="tabBtnReloginJson" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="tabBtnReloginJson">Wklej JSON / Token</span></button>
+        <button class="tab-btn" id="tabBtnReloginImport" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder"></use></svg><span class="btn-label" data-i18n="tabBtnReloginImport">Plik na serwerze</span></button>
+      </div>
+
+      <!-- Tab 1: Browser OAuth -->
+      <div id="tabContentReloginBrowser">
+        <div id="reloginOAuthStep1">
+          <div class="step-box mb-3">
+            <div id="reloginStep1Title" class="step-box-title" data-i18n="reloginStep1Title">Krok 1: Otwórz stronę logowania Claude.ai</div>
+            <div id="reloginStep1Desc" class="step-box-desc" data-i18n="reloginStep1Desc">
+              Kliknij poniższy przycisk. Otworzy się nowa karta z oficjalną stroną autoryzacji Claude.ai. Upewnij się, że logujesz się na właściwe konto (<b id="reloginStep1Email"></b>).
+            </div>
+          </div>
+          <button class="btn btn-accent btn-block" id="btnStartReloginOAuth" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-globe"></use></svg><span class="btn-label" data-i18n="btnStartReloginOAuth">Otwórz logowanie Claude.ai w nowej karcie</span></button>
+        </div>
+
+        <div id="reloginOAuthStep2" style="display:none;">
+          <div class="step-box mb-3">
+            <div class="step-box-title" data-i18n="reloginStep2Title">Krok 2: Skopiuj i wklej kod autoryzacyjny</div>
+            <div id="reloginStep2Desc" class="step-box-desc" data-i18n="reloginStep2Desc">
+              Po zalogowaniu i zatwierdzeniu w Claude.ai, skopiuj wyświetlony kod autoryzacyjny (lub cały adres URL callback z paska adresu) i wklej poniżej:
+            </div>
+            <div class="quick-station-meta mt-1">
+              <span class="text-dim">Okno logowania się nie otworzyło? </span>
+              <a id="reloginOAuthLink" href="#" target="_blank" rel="noopener" class="login-link">Kliknij tutaj, aby otworzyć <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg></a>
+            </div>
+          </div>
+
+          <div class="form-grid mb-3">
+            <div>
+              <label data-i18n="lblAuthCode">Kod autoryzacyjny lub callback URL *</label>
+              <input id="inReloginOAuthCode" type="text" placeholder="Wklej kod lub URL callback (https://claude.ai/oauth/callback?code=...)" class="mono w-full">
+            </div>
+          </div>
+
+          <div class="row-wrap">
+            <button class="btn btn-accent" id="btnCompleteReloginOAuth" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"></use></svg><span class="btn-label" data-i18n="btnCompleteReloginOAuth">Odnów sesję i zaloguj</span></button>
+            <button class="btn" id="btnRestartReloginOAuth" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="btnRestartReloginOAuth">Uruchom ponownie logowanie</span></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Paste JSON -->
+      <div id="tabContentReloginJson" style="display:none;">
+        <div class="form-grid">
+          <div class="quick-station-meta" data-i18n-html="reloginJsonHelp">
+            Wklej zawartość pliku <code>~/.claude/.credentials.json</code> lub JSON z tokenami sesji OAuth:
+          </div>
+          <textarea id="inReloginJson" rows="4" placeholder='{"claudeAiOauth":{"accessToken":"...","refreshToken":"..."}}' class="mono w-full"></textarea>
+          <div>
+            <button class="btn btn-accent" id="btnSubmitReloginJson" type="button" data-i18n="btnSubmitReloginJson">Zapisz poświadczenia</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Import from file -->
+      <div id="tabContentReloginImport" style="display:none;">
+        <div class="form-grid">
+          <div class="quick-station-meta" data-i18n-html="reloginImportHelp">
+            Wczytaj nowe poświadczenia z pliku zapisanego na serwerze (np. po <code>claude login</code> w konsoli):
+          </div>
+          <div>
+            <label data-i18n="lblImportPath">Ścieżka do pliku *</label>
+            <input id="inReloginImportPath" type="text" value="~/.claude/.credentials.json" class="mono w-full">
+          </div>
+          <div>
+            <button class="btn btn-accent" id="btnSubmitReloginImport" type="button" data-i18n="btnSubmitReloginImport">Importuj z pliku</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ADD CLIENT KEY -->
+  <div id="modalAgyLogin" class="modal-backdrop" style="display:none;">
+    <div class="modal-box modal-box-md" role="dialog" aria-modal="true" aria-labelledby="modalAgyLoginTitle" tabindex="-1">
+      <div class="modal-head mb-3">
+        <span class="modal-title" id="modalAgyLoginTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg> <span data-i18n="agyModalTitle">Logowanie konta Google do AGY</span></span>
+        <button class="btn btn-sm modal-close" id="btnCloseAgyLogin" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div id="agyLoginHint" class="quick-station-meta mb-2" style="display:none;"></div>
+      <div id="agyLoginWait" class="quick-station-meta" data-i18n="agyPreparing">Przygotowuję link logowania…</div>
+      <div id="agyLoginStep" style="display:none;">
+        <ol class="agy-steps">
+          <li><span data-i18n="agyStep1">Otwórz link i wybierz konto Google:</span>
+            <div class="mt-2"><a id="agyLoginLink" class="btn btn-sm btn-accent" href="#" target="_blank" rel="noopener noreferrer"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg><span class="btn-label" data-i18n="agyOpenLink">Otwórz logowanie Google</span></a></div></li>
+          <li data-i18n="agyStep2">Po zgodzie strona antigravity.google pokaże kod — skopiuj go.</li>
+          <li><span data-i18n="agyStep3">Wklej kod tutaj:</span>
+            <div class="row-wrap mt-2">
+              <input id="agyLoginCode" type="text" autocomplete="off" spellcheck="false" class="flex-1" placeholder="4/0A…">
+              <button class="btn btn-accent" id="btnAgySubmitCode" type="button" data-i18n="agySubmit">Zaloguj</button>
+            </div></li>
+        </ol>
+        <div class="agy-countdown"><span data-i18n="agyTimeLeft">Pozostało:</span> <b id="agyLoginCountdown">60</b> s</div>
+      </div>
+      <div id="agyLoginResult" class="mt-3" role="status" aria-live="polite" style="display:none;"></div>
+      <div id="agyLoginRetry" class="mt-3" style="display:none;">
+        <button class="btn btn-sm" id="btnAgyNewLink" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"></use></svg><span class="btn-label" data-i18n="agyNewLink">Nowy link</span></button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalAddClientKey" class="modal-backdrop" style="display:none;">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalAddClientKeyTitle" tabindex="-1">
+      <div class="modal-head mb-3">
+        <span class="modal-title" id="modalAddClientKeyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg> <span data-i18n="modalAddClientKeyTitle">Podłącz nową stację roboczą</span></span>
+        <button class="btn btn-sm modal-close" id="btnCloseAddClientKey" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div class="form-grid">
+        <p class="quick-station-meta" data-i18n="modalAddClientKeyDesc">
+          Wygeneruj dedykowany klucz dostępu dla komputera, laptopa lub agenta CLI. Po utworzeniu od razu otrzymasz gotową komendę do wklejenia w terminalu.
+        </p>
+        <div>
+          <label data-i18n="lblClientName">Nazwa stacji roboczej / urządzenia *</label>
+          <input id="inClientName" type="text" placeholder="np. Laptop Tomek, PC Biuro, CI Worker" required>
+        </div>
+        <div>
+          <label data-i18n="lblClientCustomKey">Własny klucz (opcjonalnie)</label>
+          <input id="inClientCustomKey" type="text" placeholder="Pozostaw puste dla losowego tc-..." class="mono">
+        </div>
+        <div class="grid-2col">
+          <div>
+            <label data-i18n="lblClientDailyTokens">Dzienny limit tokenów (opcjonalnie)</label>
+            <input id="inClientDailyTokens" type="number" min="1" placeholder="np. 500000 (puste = bez limitu)">
+          </div>
+          <div>
+            <label data-i18n="lblClientMonthlyTokens">Miesięczny limit tokenów (opcjonalnie)</label>
+            <input id="inClientMonthlyTokens" type="number" min="1" placeholder="np. 10000000 (puste = bez limitu)">
+          </div>
+        </div>
+        <div class="grid-2col">
+          <div>
+            <label data-i18n="lblClientExpiresAt">Ważny do (data wygaśnięcia, opcjonalnie)</label>
+            <input id="inClientExpiresAt" type="date">
+          </div>
+          <div>
+            <label data-i18n="lblClientAllowedModels">Dozwolone modele (opcjonalnie)</label>
+            <input id="inClientAllowedModels" type="text" placeholder="np. claude-*, gpt-4o">
+          </div>
+        </div>
+        <div class="mt-2">
+          <button class="btn btn-accent" id="btnSubmitClientKey" type="button" data-i18n="btnSubmitClientKey">Utwórz klucz</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- MODAL: BULK ACTION CONFIRMATION -->
+  <div id="modalBulkConfirm" class="modal-backdrop is-hidden">
+    <div class="modal-box v23-modal-box" role="dialog" aria-modal="true" aria-labelledby="bulkConfirmTitle" tabindex="-1">
+      <div class="v23-modal-head">
+        <span class="v23-modal-title" id="bulkConfirmTitle" data-i18n="bulkConfirmTitle">Potwierdź akcję masową</span>
+        <button class="btn btn-sm modal-close" id="btnCloseBulkConfirm" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <p class="v23-modal-desc" id="bulkConfirmSummary"></p>
+      <div class="v23-target-list" id="bulkConfirmTargets"></div>
+      <div class="v23-warn-box is-hidden" id="bulkConfirmAgyWarning"></div>
+      <div class="v23-field is-hidden" id="bulkConfirmReasonWrap">
+        <label for="inBulkDrainReason" data-i18n="bulkDrainReasonLabel">Powód opróżniania (opcjonalnie)</label>
+        <input id="inBulkDrainReason" type="text" autocomplete="off">
+      </div>
+      <div class="v23-modal-actions">
+        <button class="btn btn-sm" id="btnBulkConfirmCancel" type="button" data-i18n="bulkConfirmCancel">Zamknij bez zmian</button>
+        <button class="btn btn-sm btn-accent" id="btnBulkConfirmProceed" type="button" data-i18n="bulkConfirmProceed">Wykonaj akcję</button>
+      </div>
+    </div>
+  </div>
+
+</main>
+<script>/*__DASHBOARD_SCRIPT__*/</script>
+</body>
+</html>

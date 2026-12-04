@@ -1,0 +1,81 @@
+{
+  "proxy": {
+    "port": 3456,
+    "host": "127.0.0.1",
+    "allowedHosts": [
+      "agent-lb.example.com"
+    ],
+    "trustedProxies": [
+      "127.0.0.1",
+      "::1"
+    ],
+    "trustLoopback": false,
+    "trustTailnet": false,
+    "apiKey": "REPLACE_WITH_RANDOM_MASTER_KEY_OR_DELETE_FILE_FOR_AUTO_BOOTSTRAP",
+    "maxSessionTokens": null,
+    "webAuth": {
+      "username": "admin",
+      "publicUrl": "https://agent-lb.example.com",
+      "smtp": {
+        "host": "",
+        "port": 587,
+        "tls": "starttls",
+        "from": "agent-lb@example.com",
+        "user": "",
+        "pass": ""
+      }
+    },
+    "clientKeys": []
+  },
+  "upstream": "https://api.anthropic.com",
+  "switchThreshold": 0.98,
+  "holdSeconds": 0,
+  "distributeSessions": "adaptive",
+  "crossProviderFallback": true,
+  "autoResetCredits": true,
+  "codexReset": {
+    "enabled": true,
+    "threshold": 0.9,
+    "cooldownSeconds": 60
+  },
+  "fallbackPolicy": {
+    "mode": "explicit",
+    "rules": []
+  },
+  "autoHealthCheck": {
+    "enabled": true,
+    "intervalSeconds": 900,
+    "trafficGracePeriodSeconds": 900,
+    "errorBackoffSeconds": 3600
+  },
+  "alerts": {
+    "enabled": false,
+    "cooldownSeconds": 900,
+    "evalIntervalSeconds": 30,
+    "thresholds": {
+      "poolQuota": 0.9,
+      "ttftSpikeMs": 15000,
+      "ttftMinSamples": 3,
+      "eventLoopLagMs": 500,
+      "agyQueueSaturation": 0.75,
+      "oauthExpiryWarnSeconds": 3600,
+      "clientKeyExpiryWarnSeconds": 604800
+    },
+    "smtp": {
+      "enabled": false,
+      "useWebAuthSmtp": true,
+      "to": []
+    },
+    "webhooks": []
+  },
+  "agy": {
+    "enabled": false
+  },
+  "sessionTitles": {
+    "enabled": false,
+    "width": 18
+  },
+  "eventLogging": "hide",
+  "blockedModels": [],
+  "accounts": []
+}

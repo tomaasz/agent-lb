@@ -1,0 +1,33 @@
+name: Security
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm audit --audit-level=high
+      - run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Repository-wide Semgrep security checks
+        run: |
+          pipx run --spec semgrep==1.182.1 semgrep scan --config security/semgrep.yml --metrics off --error --timeout 2 src setup clients
+      - name: Build and scan runtime image
+        run: |
+          docker build --pull -f docker/Dockerfile -t agent-lb:security .
+          docker save agent-lb:security -o /tmp/agent-lb-image.tar
+          docker run --rm -v /tmp/agent-lb-image.tar:/image.tar:ro aquasec/trivy@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c image --input /image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: sbom.cdx.json

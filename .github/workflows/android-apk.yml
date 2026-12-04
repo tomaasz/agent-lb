@@ -1,0 +1,100 @@
+name: Build Android APK
+
+on:
+  push:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    outputs:
+      release_built: ${{ steps.build-release.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses and ensure API 37
+        run: |
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDK_MANAGER"
+          set +o pipefail
+          yes | "$SDK_MANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDK_MANAGER" "platforms;android-37.0" "build-tools;37.0.0"
+          if [ -d "${ANDROID_HOME}/platforms/android-37.0" ] && [ ! -e "${ANDROID_HOME}/platforms/android-37" ]; then
+            ln -sfn android-37.0 "${ANDROID_HOME}/platforms/android-37"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.1.0
+
+      - name: Run Android unit tests and build Debug APK
+        working-directory: android
+        env:
+          ANDROID_GITHUB_REPO: ${{ github.repository }}
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Generate Debug APK SHA-256 checksum
+        working-directory: android/app/build/outputs/apk/debug
+        run: sha256sum app-debug.apk > app-debug.apk.sha256
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-lb-android-debug
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+
+      - name: Build signed Release APK (when keystore secrets are configured)
+        id: build-release
+        if: ${{ github.event_name != 'pull_request' }}
+        working-directory: android
+        env:
+          ANDROID_GITHUB_REPO: ${{ github.repository }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 not configured; skipping signed Release APK."
+            exit 0
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE" gradle assembleRelease --stacktrace
+          (
+            cd app/build/outputs/apk/release
+            sha256sum app-release.apk > app-release.apk.sha256
+          )
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release APK artifact
+        if: ${{ steps.build-release.outputs.built == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-lb-android-release
+          path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/app-release.apk.sha256
+          if-no-files-found: error

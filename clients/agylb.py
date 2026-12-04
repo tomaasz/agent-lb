@@ -1,0 +1,1441 @@
+#!/usr/bin/env python3
+"""Interactive AGY launcher using the shared AgentLB account pool (POSIX & Windows)."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+    fcntl = pty = select = termios = tty = None
+else:
+    import fcntl
+    import pty
+    import select
+    import termios
+    import tty
+    ctypes = None
+    msvcrt = None
+
+VERSION = "0.4.1"
+MAX_RESPONSE_BYTES = 1_048_576
+QUOTA = re.compile(r"RESOURCE_EXHAUSTED \(code 429\):\s*([^()\r\n]*quota[^()\r\n]*)", re.IGNORECASE)
+TOKEN_REL = Path(".gemini/antigravity-cli/antigravity-oauth-token")
+NON_SESSION_SUBCOMMANDS = {
+    "acp", "agent", "agents", "changelog", "conversations", "doctor", "help",
+    "install", "mcp", "mic-serve", "models", "plugin", "plugins", "quota",
+    "remote-control", "update", "vscode",
+}
+QUOTA_SECTIONS = (
+    ("gemini-3.8-flash", "Gemini 3.8 Flash"),
+    ("gemini-4-argon", "Gemini 4 Argon"),
+    ("gemini-4-carbon", "Gemini 4 Carbon"),
+    ("claude-sonnet", "Claude Sonnet"),
+    ("claude-opus", "Claude Opus"),
+)
+STATUS_LABELS = {
+    "verified": "Ostatnio działało",
+    "unknown": "Niezweryfikowane",
+    "catalog": "Dostęp do katalogu",
+    "quota": "Limit konta",
+    "modelQuota": "Limit modelu",
+    "cooldown": "Przerwa",
+    "error": "Wymaga sprawdzenia",
+    "disabled": "Wyłączone",
+}
+POOL_CREDENTIAL_ERRORS = {
+    401: "Klucz stacji został odrzucony.",
+    403: "Klucz stacji nie ma zgody na pobieranie kont Google.",
+    404: "W puli nie ma konta z wolnym limitem.",
+}
+POOL_GENERIC_ERRORS = {
+    401: "Klucz stacji został odrzucony.",
+    403: "Klucz stacji nie ma dostępu do zasobu AgentLB.",
+    404: "Zasób AgentLB nie jest dostępny.",
+}
+
+
+class LauncherError(Exception):
+    pass
+
+
+class PoolHttpError(LauncherError):
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
+def private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink():
+        raise LauncherError("Niebezpieczny katalog profilu.")
+    if os.name != "nt":
+        if path.stat().st_uid != os.getuid():
+            raise LauncherError("Niebezpieczny katalog profilu.")
+        path.chmod(0o700)
+
+
+def save_json(path: Path, value: dict) -> None:
+    private_dir(path.parent)
+    temporary = path.with_name(f".{path.name}-{uuid.uuid4().hex}")
+    try:
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def load_json(path: Path) -> dict:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(value, dict):
+        raise LauncherError("Niepoprawna konfiguracja agylb.")
+    return value
+
+
+def validate_url(url: str) -> str:
+    if not isinstance(url, str) or not url:
+        raise LauncherError("Adres AgentLB wymaga HTTPS (HTTP dozwolone tylko lokalnie).")
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        (parsed.scheme != "https" and not (parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1")))
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise LauncherError("Adres AgentLB wymaga HTTPS (HTTP dozwolone tylko lokalnie).")
+    return url.rstrip("/")
+
+
+def configuration(real_home: Path) -> tuple[str, str]:
+    values = {}
+    for path in (real_home / ".config/agent-lb.env", real_home / ".config/agybridge/agybridge.env"):
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                match = re.match(r"\s*(?:export\s+)?(AGENT_LB_URL|AGENT_LB_API_KEY)=(.*)$", line)
+                if match:
+                    values[match[1]] = match[2].strip().strip("\"'")
+        except FileNotFoundError:
+            pass
+    config = load_json(real_home / ".config/agylb/config.json")
+    # A dedicated station key must take precedence over the generic API-only
+    # key exported by existing shell integrations on this host.
+    url = config.get("url") or os.environ.get("AGENT_LB_URL") or values.get("AGENT_LB_URL") or ""
+    key = config.get("key") or os.environ.get("AGENT_LB_API_KEY") or values.get("AGENT_LB_API_KEY")
+    if not isinstance(url, str) or not url.strip():
+        raise LauncherError(
+            "Brak adresu serwera AgentLB w konfiguracji agylb. "
+            "Ustaw pole \"url\" w ~/.config/agylb/config.json lub zmienną AGENT_LB_URL."
+        )
+    if not isinstance(key, str) or not key or any(c in key for c in "\r\n"):
+        raise LauncherError("Brak poprawnego klucza stacji w konfiguracji agylb.")
+    return validate_url(url), key
+
+
+def create_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    # Python 3.13+ enables VERIFY_X509_STRICT by default, which rejects trusted
+    # OS/enterprise CA certificates missing Authority Key Identifier even when
+    # Windows SChannel, curl, and browsers trust them. Full chain, signature,
+    # expiry, and hostname verification remain enabled.
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    return ctx
+
+
+class PoolClient:
+    """Persistent TLS/HTTP keep-alive client for AgentLB (zero redirects, 1 MiB cap)."""
+
+    def __init__(self, url: str, key: str, timeout: float = 10.0):
+        self.url = validate_url(url)
+        if not isinstance(key, str) or not key or any(c in key for c in "\r\n"):
+            raise LauncherError("Brak poprawnego klucza stacji w konfiguracji agylb.")
+        self.key = key
+        self.timeout = timeout
+        parsed = urllib.parse.urlsplit(self.url)
+        self._scheme = parsed.scheme
+        self._host = parsed.hostname
+        self._port = parsed.port
+        self._base_path = parsed.path.rstrip("/")
+        self._ssl_context = create_ssl_context() if self._scheme == "https" else None
+        self._conn = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._conn is not None:
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                self._conn.close()
+            self._conn = None
+
+    def _connect(self):
+        if self._conn is None:
+            if self._scheme == "https":
+                self._conn = http.client.HTTPSConnection(
+                    self._host,
+                    self._port,
+                    timeout=self.timeout,
+                    context=self._ssl_context,
+                )
+            else:
+                self._conn = http.client.HTTPConnection(
+                    self._host,
+                    self._port,
+                    timeout=self.timeout,
+                )
+        return self._conn
+
+    def request_json(
+        self,
+        endpoint: str,
+        body: dict | None = None,
+        method: str | None = None,
+        *,
+        status_messages: dict | None = None,
+    ) -> dict:
+        http_method = method or ("POST" if body is not None else "GET")
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {
+            "x-api-key": self.key,
+            "Connection": "keep-alive",
+            "Accept": "application/json",
+        }
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        path = self._base_path + (endpoint if endpoint.startswith("/") else "/" + endpoint)
+        reused = self._conn is not None
+        attempts = 2 if reused else 1
+        status = 0
+        raw = b""
+        for attempt in range(attempts):
+            conn = self._connect()
+            try:
+                conn.request(http_method, path, body=data, headers=headers)
+                response = conn.getresponse()
+                status = response.status
+                if 300 <= status < 400:
+                    self.close()
+                    raise PoolHttpError(
+                        f"AgentLB zwrócił przekierowanie HTTP {status}, które zostało odrzucone.",
+                        status=status,
+                    )
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                conn_header = (response.getheader("connection") or "").lower()
+                if response.will_close or "close" in conn_header or not response.isclosed():
+                    self.close()
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    self.close()
+                    raise LauncherError("Odpowiedź AgentLB jest zbyt duża.")
+                break
+            except LauncherError:
+                raise
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, BrokenPipeError):
+                self.close()
+                if reused and attempt == 0:
+                    reused = False
+                    continue
+                raise LauncherError("Nie udało się pobrać konta z AgentLB.") from None
+            except (http.client.HTTPException, ssl.SSLError, OSError):
+                self.close()
+                raise LauncherError("Nie udało się pobrać konta z AgentLB.") from None
+
+        if status < 200 or status >= 300:
+            messages = status_messages if status_messages is not None else POOL_GENERIC_ERRORS
+            raise PoolHttpError(messages.get(status, f"AgentLB zwrócił HTTP {status}."), status=status)
+        try:
+            reply = json.loads(raw)
+        except ValueError:
+            raise LauncherError("Niepoprawna odpowiedź AgentLB.") from None
+        if not isinstance(reply, dict):
+            raise LauncherError("Niepoprawna odpowiedź AgentLB.")
+        return reply
+
+
+def pool_json_request(
+    url: str,
+    key: str,
+    endpoint: str,
+    body: dict | None = None,
+    *,
+    client: PoolClient | None = None,
+    method: str | None = None,
+    status_messages: dict | None = None,
+) -> dict:
+    if client is not None:
+        return client.request_json(endpoint, body=body, method=method, status_messages=status_messages)
+    with PoolClient(url, key) as local_client:
+        return local_client.request_json(endpoint, body=body, method=method, status_messages=status_messages)
+
+
+def pool_request(
+    url: str,
+    key: str,
+    endpoint: str,
+    body: dict | None = None,
+    *,
+    client: PoolClient | None = None,
+) -> dict:
+    reply = pool_json_request(
+        url,
+        key,
+        endpoint,
+        body=body,
+        client=client,
+        status_messages=POOL_CREDENTIAL_ERRORS,
+    )
+    account, token = reply.get("account"), reply.get("token")
+    if (
+        not isinstance(account, dict)
+        or not isinstance(account.get("id"), str)
+        or not account["id"]
+        or not isinstance(token, dict)
+        or not isinstance(token.get("token"), dict)
+        or not token["token"].get("refresh_token")
+    ):
+        raise LauncherError("AgentLB nie zwrócił poprawnego konta Google.")
+    return reply
+
+
+def reset_seconds(message: str) -> float | None:
+    match = re.search(r"Resets in\s+((?:\d+(?:\.\d+)?[dhms])+)", message, re.IGNORECASE)
+    if not match:
+        return None
+    return sum(float(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit.lower()] for n, unit in re.findall(r"(\d+(?:\.\d+)?)([dhms])", match[1], re.IGNORECASE)) or None
+
+
+class LogWatcher:
+    def __init__(self, path: Path):
+        self.path = path
+        self.position = 0
+        self.pending = b""
+        self._stream = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def close(self) -> None:
+        if self._stream is not None:
+            with contextlib.suppress(OSError):
+                self._stream.close()
+            self._stream = None
+
+    def check(self, drain: bool = False) -> str | None:
+        while True:
+            message, more = self._read()
+            if message or not drain or not more:
+                return message
+
+    def _read(self) -> tuple[str | None, bool]:
+        if self._stream is None:
+            try:
+                self._stream = self.path.open("rb")
+                if self.position:
+                    self._stream.seek(self.position)
+            except FileNotFoundError:
+                return None, False
+        chunk = self._stream.read(65536)
+        self.position = self._stream.tell()
+        lines = (self.pending + chunk).split(b"\n")
+        self.pending = lines.pop()[-65536:]
+        for line in lines:
+            if b"Tool call to " in line:
+                continue
+            match = QUOTA.search(line.decode("utf8", errors="replace"))
+            if match:
+                return match[1].strip(), bool(chunk)
+        return None, bool(chunk)
+
+
+def child_environment(profile_home: Path) -> dict:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("AGENT_LB_", "AGENTLB_", "CODEX_LB_", "AGYLB_", "HERMES_AGY_"))
+    }
+    env["HOME"] = str(profile_home)
+    env["USERPROFILE"] = str(profile_home)
+    env["XDG_CONFIG_HOME"] = str(profile_home / '.config')
+    env["XDG_CACHE_HOME"] = str(profile_home / '.cache')
+    env["XDG_DATA_HOME"] = str(profile_home / '.local/share')
+    if os.name == "nt":
+        drive, tail = os.path.splitdrive(str(profile_home))
+        if drive:
+            env["HOMEDRIVE"] = drive
+            env["HOMEPATH"] = tail or "\\"
+    # Keep AGY updates under the normal installation process.
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
+    return env
+
+
+_STD_INPUT_HANDLE = -10
+_STD_OUTPUT_HANDLE = -11
+_INVALID_HANDLE_VALUES = (None, 0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+_ENABLE_PROCESSED_INPUT = 0x0001
+_ENABLE_LINE_INPUT = 0x0002
+_ENABLE_ECHO_INPUT = 0x0004
+_ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200
+_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_COOKED_INPUT_MASK = _ENABLE_PROCESSED_INPUT | _ENABLE_LINE_INPUT | _ENABLE_ECHO_INPUT
+_TERMINAL_RESET_SEQ = (
+    "\x1b[?9001l"  # Disable Windows Terminal Win32 input mode
+    "\x1b[<u"      # Pop Kitty keyboard protocol
+    "\x1b[>0u"     # Reset Kitty keyboard flags
+    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"  # Disable mouse tracking
+    "\x1b[?1004l"  # Disable focus reporting
+    "\x1b[?2004l"  # Disable bracketed paste
+    "\x1b[?1l"     # Reset application cursor keys (DECCKM)
+    "\x1b[?25h"    # Show cursor
+    "\x1b[0m"      # Reset SGR attributes
+    "\r\n\x1b[2K"  # Move to a clean line below TUI status bar
+)
+
+
+def _load_windows_kernel32():
+    if os.name != "nt" or ctypes is None:
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=False)
+        k32.GetStdHandle.argtypes = [ctypes.c_int]
+        k32.GetStdHandle.restype = ctypes.c_void_p
+        k32.GetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k32.GetConsoleMode.restype = ctypes.c_int
+        k32.SetConsoleMode.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetConsoleMode.restype = ctypes.c_int
+        k32.FlushConsoleInputBuffer.argtypes = [ctypes.c_void_p]
+        k32.FlushConsoleInputBuffer.restype = ctypes.c_int
+        return k32
+    except (OSError, AttributeError):
+        return None
+
+
+def _get_console_mode(kernel32, handle) -> int | None:
+    if not handle or handle in _INVALID_HANDLE_VALUES:
+        return None
+    if ctypes is not None:
+        mode = ctypes.c_uint32(0)
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return int(mode.value)
+        return None
+    box = [0]
+    if kernel32.GetConsoleMode(handle, box):
+        return int(box[0])
+    return None
+
+
+def _capture_windows_console_state(kernel32=None) -> dict | None:
+    k32 = kernel32 if kernel32 is not None else _load_windows_kernel32()
+    if k32 is None:
+        return None
+    state = {}
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        h_in = k32.GetStdHandle(_STD_INPUT_HANDLE)
+        in_mode = _get_console_mode(k32, h_in)
+        if in_mode is not None:
+            state["in_handle"] = h_in
+            state["in_mode"] = in_mode
+        h_out = k32.GetStdHandle(_STD_OUTPUT_HANDLE)
+        out_mode = _get_console_mode(k32, h_out)
+        if out_mode is not None:
+            state["out_handle"] = h_out
+            state["out_mode"] = out_mode
+    return state or None
+
+
+def _restore_windows_console_state(
+    saved: dict | None,
+    *,
+    emit_vt: bool = True,
+    kernel32=None,
+    stdout=None,
+    msvcrt_mod=None,
+) -> None:
+    k32 = kernel32 if kernel32 is not None else _load_windows_kernel32()
+    out_stream = sys.stdout if stdout is None else stdout
+    con_mod = msvcrt if msvcrt_mod is None else msvcrt_mod
+
+    h_out = saved.get("out_handle") if saved else None
+    out_mode = saved.get("out_mode") if saved else None
+    h_in = saved.get("in_handle") if saved else None
+    in_mode = saved.get("in_mode") if saved else None
+
+    if k32 is not None:
+        with contextlib.suppress(OSError, AttributeError, ValueError):
+            if h_out is None:
+                h_out = k32.GetStdHandle(_STD_OUTPUT_HANDLE)
+            if out_mode is None:
+                out_mode = _get_console_mode(k32, h_out)
+            if h_out not in _INVALID_HANDLE_VALUES and out_mode is not None:
+                if emit_vt:
+                    k32.SetConsoleMode(h_out, out_mode | _ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+                else:
+                    k32.SetConsoleMode(h_out, out_mode)
+
+    if emit_vt:
+        with contextlib.suppress(OSError):
+            if hasattr(out_stream, "isatty") and out_stream.isatty():
+                out_stream.write(_TERMINAL_RESET_SEQ)
+                out_stream.flush()
+
+    if k32 is not None:
+        with contextlib.suppress(OSError, AttributeError, ValueError):
+            if h_out not in _INVALID_HANDLE_VALUES and out_mode is not None:
+                k32.SetConsoleMode(h_out, out_mode)
+            if h_in is None:
+                h_in = k32.GetStdHandle(_STD_INPUT_HANDLE)
+            if in_mode is None:
+                in_mode = _get_console_mode(k32, h_in)
+            if h_in not in _INVALID_HANDLE_VALUES:
+                base_mode = in_mode if in_mode is not None else 0
+                cooked_mode = (base_mode | _COOKED_INPUT_MASK) & ~_ENABLE_VIRTUAL_TERMINAL_INPUT
+                k32.SetConsoleMode(h_in, cooked_mode)
+                k32.FlushConsoleInputBuffer(h_in)
+
+    if con_mod is not None:
+        with contextlib.suppress(OSError, AttributeError):
+            for _ in range(1024):
+                if not con_mod.kbhit():
+                    break
+                con_mod.getwch()
+
+
+def _kill_windows_tree(proc: subprocess.Popen) -> None:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def run_windows_agy(command: str, args: list[str], env: dict, log: Path) -> tuple[int, str | None]:
+    """Run AGY natively on Windows, inheriting the console while watching quota."""
+    argv = [command, "--log-file", str(log), *args]
+    if command.lower().endswith((".cmd", ".bat")):
+        argv = [os.environ.get("COMSPEC", "cmd.exe"), "/d", "/c", *argv]
+    console_state = _capture_windows_console_state()
+    proc = subprocess.Popen(argv, env=env)
+    quota = None
+    stop_at = None
+    previous_sigint = signal.getsignal(signal.SIGINT)
+    with LogWatcher(log) as watcher:
+        try:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            while True:
+                found = watcher.check()
+                if found and not quota:
+                    quota = found
+                    _kill_windows_tree(proc)
+                    stop_at = time.monotonic() + 3
+                if stop_at and time.monotonic() >= stop_at:
+                    _kill_windows_tree(proc)
+                status = proc.poll()
+                if status is not None:
+                    quota = quota or watcher.check(drain=True)
+                    return status, quota
+                time.sleep(0.05)
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
+            if proc.poll() is None:
+                _kill_windows_tree(proc)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=3)
+            _restore_windows_console_state(console_state, emit_vt=bool(quota))
+
+
+def run_foreground_agy(command: str, args: list[str], env: dict, log: Path, lock_fd: int) -> tuple[int, str | None]:
+    """Give AGY the existing terminal; multiplexers see the real foreground job."""
+    terminal = os.open('/dev/tty', os.O_RDWR)
+    previous_group = os.tcgetpgrp(terminal)
+    original = termios.tcgetattr(terminal)
+    previous_handlers = {}
+    pid = None
+    gate_read, gate_write = os.pipe()
+
+    def foreground(group):
+        previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        try:
+            os.tcsetpgrp(terminal, group)
+        finally:
+            signal.signal(signal.SIGTTOU, previous)
+
+    def send(sig):
+        if pid:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(pid, sig)
+
+    cancelled = None
+    stop_at = None
+    quota = None
+
+    def interrupted(sig, frame):
+        nonlocal cancelled, stop_at
+        cancelled = sig
+        send(sig)
+        stop_at = time.monotonic() + 3
+
+    try:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                os.close(gate_write)
+                os.setpgid(0, 0)
+                os.set_inheritable(lock_fd, True)
+                os.read(gate_read, 1)  # Parent assigns the foreground before exec.
+                os.close(gate_read)
+                os.close(terminal)
+                os.execve(command, [command, '--log-file', str(log), *args], env)
+            except OSError:
+                os._exit(127)
+        os.close(gate_read)
+        gate_read = None
+        os.setpgid(pid, pid)
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            previous_handlers[sig] = signal.signal(sig, interrupted)
+        foreground(pid)
+        os.write(gate_write, b'1')
+        os.close(gate_write)
+        gate_write = None
+        with LogWatcher(log) as watcher:
+            while True:
+                found = watcher.check()
+                if found and not quota and not cancelled:
+                    quota = found
+                    send(signal.SIGTERM)
+                    stop_at = time.monotonic() + 3
+                if stop_at and time.monotonic() >= stop_at:
+                    send(signal.SIGKILL)
+                waited, status = os.waitpid(pid, os.WNOHANG | os.WUNTRACED)
+                if waited:
+                    if os.WIFSTOPPED(status):
+                        # Preserve normal shell job control for Ctrl+Z / fg.
+                        foreground(previous_group)
+                        os.kill(os.getpid(), signal.SIGSTOP)
+                        foreground(pid)
+                        send(signal.SIGCONT)
+                    else:
+                        quota = quota or (None if cancelled else watcher.check(drain=True))
+                        code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
+                        return (128 + cancelled if cancelled else code), quota
+                time.sleep(0.05)
+    finally:
+        send(signal.SIGTERM)
+        send(signal.SIGCONT)
+        if pid:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    waited, _ = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if waited:
+                    break
+                if time.monotonic() >= deadline:
+                    send(signal.SIGKILL)
+                    with contextlib.suppress(ChildProcessError):
+                        os.waitpid(pid, 0)
+                    break
+                time.sleep(0.05)
+        with contextlib.suppress(OSError):
+            foreground(previous_group)
+            termios.tcsetattr(terminal, termios.TCSADRAIN, original)
+            if quota:
+                os.write(terminal, _TERMINAL_RESET_SEQ.encode("ascii"))
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        for fd in (gate_read, gate_write, terminal):
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+
+def run_agy(command: str, args: list[str], profile_home: Path, log: Path, lock_fd: int, vscode: bool = False) -> tuple[int, str | None]:
+    env = child_environment(profile_home)
+    if os.name == "nt":
+        return run_windows_agy(command, args, env, log)
+    if vscode:
+        env.update(AGY_ENABLE_HUB='1', ANTIGRAVITY_VSCODE_HOST='1', ANTIGRAVITY_AUTH_SUCCESS_APP='vscode')
+        # A desktop Secret Service is shared across HOME directories. Force
+        # file storage in this account's private profile, never its keyring.
+        if sys.platform.startswith('linux'):
+            runtime = profile_home / '.runtime'
+            private_dir(runtime)
+            env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=' + str(runtime / 'no-keyring')
+            env['XDG_RUNTIME_DIR'] = str(runtime)
+            env.pop('GNOME_KEYRING_CONTROL', None)
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if interactive and not vscode:
+        try:
+            with open('/dev/tty', 'rb') as terminal:
+                owns_terminal = os.tcgetpgrp(terminal.fileno()) == os.getpgrp()
+        except OSError:
+            owns_terminal = False
+        if owns_terminal:
+            return run_foreground_agy(command, args, env, log, lock_fd)
+    master = None
+    old_terminal = termios.tcgetattr(0) if interactive else None
+    proc = None
+    if interactive:
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.set_inheritable(lock_fd, True)
+                os.execve(command, [command, "--log-file", str(log), *args], env)
+            except OSError:
+                os._exit(127)
+    else:
+        proc = subprocess.Popen([command, "--log-file", str(log), *args], env=env, start_new_session=True, pass_fds=(lock_fd,))
+        pid = proc.pid
+    stop_at = None
+    cancelled = None
+    quota = None
+    previous_handlers = {}
+
+    def send(sig):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(pid, sig)
+
+    def interrupted(sig, frame):
+        nonlocal cancelled, stop_at
+        cancelled = sig
+        send(sig)
+        stop_at = time.monotonic() + 3
+
+    def resize(sig=None, frame=None):
+        if master is not None:
+            with contextlib.suppress(OSError):
+                fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGWINCH):
+            previous_handlers[sig] = signal.signal(sig, resize if sig == signal.SIGWINCH else interrupted)
+        if interactive:
+            resize()
+            tty.setraw(0)
+        with LogWatcher(log) as watcher:
+            while True:
+                found = watcher.check()
+                if found and not quota and not cancelled:
+                    quota = found
+                    send(signal.SIGTERM)
+                    stop_at = time.monotonic() + 3
+                if stop_at and time.monotonic() >= stop_at:
+                    send(signal.SIGKILL)
+                if proc:
+                    status = proc.poll()
+                    if status is not None:
+                        break
+                else:
+                    waited, status = os.waitpid(pid, os.WNOHANG)
+                    if waited:
+                        status = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+                        break
+                if interactive:
+                    ready, _, _ = select.select([0, master], [], [], 0.05)
+                    for fd in ready:
+                        try:
+                            chunk = os.read(fd, 65536)
+                            if chunk:
+                                os.write(master if fd == 0 else 1, chunk)
+                        except OSError:
+                            pass  # PTY returns EIO when its last slave closes.
+                else:
+                    time.sleep(0.05)
+            quota = quota or (None if cancelled else watcher.check(drain=True))
+        send(signal.SIGTERM)
+        if master is not None:
+            # Drain the final screen/output before restoring the terminal.
+            remaining = 1_048_576
+            while remaining > 0 and select.select([master], [], [], 0)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                    if not chunk:
+                        break
+                    os.write(1, chunk)
+                    remaining -= len(chunk)
+                except OSError:
+                    break
+        return (128 + cancelled if cancelled else status if status >= 0 else 128 - status), quota
+    finally:
+        if old_terminal is not None:
+            termios.tcsetattr(0, termios.TCSADRAIN, old_terminal)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        send(signal.SIGTERM)
+        if proc:
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                send(signal.SIGKILL)
+                proc.wait()
+        else:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    waited, _ = os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    break
+                if waited:
+                    break
+                if time.monotonic() >= deadline:
+                    send(signal.SIGKILL)
+                    with contextlib.suppress(ChildProcessError):
+                        os.waitpid(pid, 0)
+                    break
+                time.sleep(0.05)
+        if master is not None:
+            os.close(master)
+
+
+HELP = """agylb — AGY ze wspólną pulą kont AgentLB
+
+  agylb                    nowa rozmowa (standardowe uprawnienia)
+  agylb-yolo               nowa rozmowa bez pytań o akceptację (--dangerously-skip-permissions)
+  agylb --continue         ostatnia rozmowa w tym katalogu
+  agylb models             dostępne modele
+  agylb doctor [--json]    sprawdzenie programu, konfiguracji i dostępu do puli
+  agylb quota [--json]     podgląd limitów kont AGY z AgentLB (tylko odczyt)
+  agylb vscode             serwer dla rozszerzenia Antigravity w VS Code (Linux/WSL)
+  agylb --version          wersja nakładki
+
+Pozostałe argumenty są przekazywane do agy. Rozmowy są zapisywane na stałe
+w ~/.local/share/agylb/workspaces/. Profil ma osobny HOME; zwykłe agy ma
+osobne ustawienia i historię. Po zmianie konta wznowienie wymaga zatrzymania
+i decyzji użytkownika. Ostatnie polecenie nie jest automatycznie ponawiane.
+"""
+
+
+def find_agy_command(real_home: Path) -> str | None:
+    command_name = os.environ.get("AGYLB_COMMAND", "agy")
+    command = shutil.which(command_name)
+    if command:
+        return command
+    if command_name != "agy":
+        return None
+    if os.name == "nt":
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (real_home / "AppData/Local"))
+        candidates = [
+            real_home / ".local/bin/agy.exe",
+            real_home / ".local/bin/agy.cmd",
+            real_home / ".gemini/antigravity-cli/bin/agy.exe",
+            local_app / "Programs/Antigravity/bin/agy.exe",
+            local_app / "antigravity/bin/agy.exe",
+        ]
+    else:
+        candidates = [real_home / ".local/bin/agy"]
+    for candidate in candidates:
+        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+            return str(candidate)
+    return None
+
+
+@contextlib.contextmanager
+def profile_lock(profile: Path):
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    lock_fd = os.open(profile / "run.lock", flags, 0o600)
+    with os.fdopen(lock_fd, "r+b") as lock:
+        if os.name == "nt":
+            try:
+                if os.fstat(lock.fileno()).st_size == 0:
+                    lock.write(b"0")
+                    lock.flush()
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise LauncherError("agylb już działa w tym katalogu. Zakończ poprzednią sesję.") from None
+            try:
+                yield lock
+            finally:
+                with contextlib.suppress(OSError):
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise LauncherError("agylb już działa w tym katalogu. Zakończ poprzednią sesję.") from None
+            yield lock
+
+
+def skip_permissions_enabled(argv0: str | None = None) -> bool:
+    if os.environ.get("AGYLB_SKIP_PERMISSIONS") == "1":
+        return True
+    name = Path(argv0 if argv0 is not None else sys.argv[0]).stem.lower()
+    return name == "agylb-yolo"
+
+
+def apply_permission_flags(args: list[str], skip_permissions: bool, vscode: bool) -> list[str]:
+    if not skip_permissions or vscode:
+        return args
+    if args and args[0] in NON_SESSION_SUBCOMMANDS:
+        return args
+    if "--dangerously-skip-permissions" in args:
+        return args
+    return ["--dangerously-skip-permissions", *args]
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f".{path.name}-{uuid.uuid4().hex}")
+    try:
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def seed_profile(profile_home: Path, account: dict, real_home: Path | None = None) -> None:
+    token_path = profile_home / TOKEN_REL
+    if not token_path.exists():
+        # Each account has its own permanent home; never overwrite tokens
+        # refreshed by AGY, and never associate another account with this home.
+        private_dir(token_path.parent.parent)
+        save_json(token_path, account["token"])
+    if real_home:
+        user_hooks = real_home / ".gemini/config/hooks.json"
+        profile_hooks = profile_home / ".gemini/config/hooks.json"
+        if user_hooks.is_file():
+            private_dir(profile_hooks.parent)
+            if not profile_hooks.exists() and not profile_hooks.is_symlink():
+                try:
+                    profile_hooks.symlink_to(user_hooks)
+                except OSError:
+                    with contextlib.suppress(OSError):
+                        _write_bytes_atomic(profile_hooks, user_hooks.read_bytes())
+            elif not profile_hooks.is_symlink():
+                with contextlib.suppress(OSError):
+                    data = user_hooks.read_bytes()
+                    if profile_hooks.read_bytes() != data:
+                        _write_bytes_atomic(profile_hooks, data)
+
+
+def prepare_vscode(profile: Path, profile_home: Path, account: dict) -> tuple[list[str], Path, int]:
+    # The hub uses standalone OAuth storage, even with app_data_dir=antigravity-cli.
+    token_path = profile_home / '.gemini/jetski-standalone-oauth-token'
+    if not token_path.exists():
+        save_json(token_path, account['token'])
+    settings = load_json(profile / 'vscode.json')
+    port = settings.get('port')
+    if not isinstance(port, int) or isinstance(port, bool) or not 1024 <= port <= 65535:
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        save_json(profile / 'vscode.json', {'port': port})
+    # Never attach to an unrelated process already using our saved port.
+    with socket.socket() as listener:
+        try:
+            listener.bind(('127.0.0.1', port))
+        except OSError:
+            raise LauncherError('Port serwera VS Code jest zajęty. Zakończ poprzedni serwer agylb.') from None
+    workspace = profile / 'agylb.code-workspace'
+    save_json(workspace, {
+        'folders': [{'path': str(Path.cwd().resolve())}],
+        'settings': {'antigravity.serverUrl': f'http://127.0.0.1:{port}', 'remote.autoForwardPorts': False},
+        'extensions': {'recommendations': ['google.google-antigravity']},
+    })
+    return ['--hub', f'--hub-port={port}', '--app_data_dir=antigravity-cli',
+            f'--csrf_token={uuid.uuid4()}', f'--add-dir={Path.cwd().resolve()}'], workspace, port
+
+
+def _format_percent(entry: dict) -> str:
+    for field in ("remainingPct", "remainingPercent", "percent", "remainingFraction", "remaining"):
+        value = entry.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if field == "remainingFraction" or (field == "remaining" and 0.0 <= float(value) <= 1.0):
+            return f"{round(value * 100)}%"
+        return f"{round(value)}%"
+    return "brak danych"
+
+
+def _format_reset_suffix(reset_at) -> str:
+    if isinstance(reset_at, str) and reset_at:
+        return f"reset {reset_at}"
+    if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) and reset_at > 0:
+        return f"reset {int(reset_at)}"
+    return ""
+
+
+def _format_section_summary(entry: dict) -> str:
+    if entry.get("supported") is False:
+        return "niedostępne w planie"
+
+    parts = []
+    readings = entry.get("readings")
+    if isinstance(readings, list) and readings:
+        for r in readings:
+            if not isinstance(r, dict):
+                continue
+            r_parts = [_format_percent(r)]
+            reset_str = _format_reset_suffix(r.get("resetAt"))
+            if reset_str:
+                r_parts.append(reset_str)
+            if r.get("stale") is True:
+                r_parts.append("nieświeże")
+            r_label = r.get("label") or r.get("variant")
+            text = ", ".join(r_parts)
+            if isinstance(r_label, str) and r_label and len(readings) > 1:
+                parts.append(f"{r_label}: {text}")
+            else:
+                parts.append(text)
+
+    blocks = entry.get("blocks")
+    if isinstance(blocks, list) and blocks:
+        block_items = []
+        for b in blocks:
+            if not isinstance(b, dict):
+                continue
+            b_label = b.get("label") or b.get("id") or "limit"
+            reset_str = _format_reset_suffix(b.get("resetAt"))
+            block_items.append(f"{b_label} ({reset_str})" if reset_str else str(b_label))
+        if block_items:
+            parts.append("limit: " + ", ".join(block_items))
+
+    if parts:
+        return "; ".join(parts)
+
+    flat_parts = [_format_percent(entry)]
+    reset_str = _format_reset_suffix(entry.get("resetAt"))
+    if reset_str:
+        flat_parts.append(reset_str)
+    if entry.get("stale") is True:
+        flat_parts.append("nieświeże")
+    return ", ".join(flat_parts)
+
+
+def _account_status_label(account: dict) -> str:
+    label_pl = account.get("labelPl")
+    if isinstance(label_pl, str) and label_pl:
+        return label_pl
+    status = account.get("status", "unknown")
+    if status == "unknown":
+        diagnostics = account.get("diagnostics")
+        if isinstance(diagnostics, dict) and diagnostics.get("status") == "available":
+            return STATUS_LABELS["catalog"]
+    return STATUS_LABELS.get(status, STATUS_LABELS["unknown"])
+
+
+def format_quota_human(payload: dict) -> str:
+    accounts = payload.get("accounts") if isinstance(payload.get("accounts"), list) else []
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    pinned_id = payload.get("pinned") if isinstance(payload.get("pinned"), str) else None
+    lines = ["AgentLB AGY — status limitów (tylko odczyt)"]
+    if summary:
+        total = summary.get("total", len(accounts))
+        available = summary.get("available", 0)
+        verified = summary.get("verified", 0)
+        unverified = summary.get("unverified", 0)
+        limited = summary.get("limited", 0)
+        lines.append(
+            f"Podsumowanie: {available}/{total} dostępnych "
+            f"(ostatnio działało: {verified}, niezweryfikowane: {unverified}, limit: {limited})"
+        )
+    if not accounts:
+        lines.append("Brak skonfigurowanych kont AGY w puli.")
+        return "\n".join(lines)
+
+    for account in accounts:
+        if not isinstance(account, dict):
+            continue
+        acc_id = str(account.get("id") or "")
+        name = str(account.get("name") or account.get("label") or account.get("email") or acc_id or "konto")
+        badge = _account_status_label(account)
+        sub = account.get("subscription")
+        tier = (sub.get("name") if isinstance(sub, dict) else None) or account.get("subscriptionTier") or account.get("tier")
+        is_pinned = bool(account.get("pinned")) or (bool(pinned_id) and pinned_id == acc_id)
+        header = f"\n- {name} [{badge}]"
+        if isinstance(tier, str) and tier:
+            header += f" ({tier})"
+        if is_pinned:
+            header += " [przypięte]"
+        lines.append(header)
+
+        raw_sections = account.get("sections")
+        sections_by_prefix = {}
+        if isinstance(raw_sections, list):
+            for item in raw_sections:
+                if isinstance(item, dict) and isinstance(item.get("prefix"), str):
+                    sections_by_prefix[item["prefix"]] = item
+        elif isinstance(raw_sections, dict):
+            for prefix, item in raw_sections.items():
+                if isinstance(item, dict):
+                    sections_by_prefix[prefix] = item
+
+        for prefix, default_label in QUOTA_SECTIONS:
+            entry = sections_by_prefix.get(prefix, {})
+            label = entry.get("label") if isinstance(entry.get("label"), str) and entry.get("label") else default_label
+            lines.append(f"    {label}: {_format_section_summary(entry)}")
+
+        groups = account.get("quotaGroups")
+        if isinstance(groups, list) and groups:
+            group_parts = []
+            for grp in groups:
+                if not isinstance(grp, dict):
+                    continue
+                g_label = str(grp.get("labelPl") or grp.get("label") or grp.get("name") or "grupa")
+                g_readings = grp.get("readings")
+                if isinstance(g_readings, list) and g_readings:
+                    r_strs = []
+                    for r in g_readings:
+                        if not isinstance(r, dict):
+                            continue
+                        r_name = r.get("labelPl") or r.get("label") or r.get("slot") or ""
+                        r_val = _format_percent(r)
+                        r_suf = " (nieświeże)" if r.get("stale") is True else ""
+                        r_strs.append(f"{r_name} {r_val}{r_suf}" if r_name else f"{r_val}{r_suf}")
+                    if r_strs:
+                        group_parts.append(f"{g_label}: " + ", ".join(r_strs))
+                        continue
+                g_val = _format_percent(grp)
+                suffix = " (nieświeże)" if grp.get("stale") is True else ""
+                group_parts.append(f"{g_label}: {g_val}{suffix}")
+            if group_parts:
+                lines.append("    Grupy limitów: " + " | ".join(group_parts))
+
+    return "\n".join(lines)
+
+
+def run_quota(
+    args: list[str],
+    url: str,
+    key: str,
+    *,
+    client: PoolClient | None = None,
+) -> int:
+    rest = args[1:] if args and args[0] == "quota" else list(args)
+    if rest not in ([], ["--json"]):
+        raise LauncherError("Użyj: agylb quota [--json]")
+    json_mode = "--json" in rest
+    payload = pool_json_request(url, key, "/agy/quota-status", client=client)
+    if json_mode:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(format_quota_human(payload))
+    return 0
+
+
+def run_doctor(
+    args: list[str],
+    command: str | None,
+    profile: Path,
+    url: str | None,
+    key: str | None,
+    config_path: Path,
+    *,
+    client: PoolClient | None = None,
+) -> int:
+    rest = args[1:] if args and args[0] == "doctor" else list(args)
+    if rest not in ([], ["--json"]):
+        raise LauncherError("Użyj: agylb doctor [--json]")
+    json_mode = "--json" in rest
+
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    python_check = {"ok": sys.version_info >= (3, 8), "version": py_ver}
+
+    agy_exists = bool(command) and Path(command).is_file()
+    agy_exec = agy_exists and (os.name == "nt" or os.access(command, os.X_OK))
+    agy_check = {"ok": agy_exec, "path": command}
+
+    url_ok = False
+    https_ok = False
+    if isinstance(url, str) and url:
+        try:
+            validated = validate_url(url)
+            url_ok = True
+            https_ok = validated.startswith("https://")
+        except LauncherError:
+            url_ok = False
+    key_present = isinstance(key, str) and bool(key) and not any(c in key for c in "\r\n")
+    cfg_exists = config_path.is_file()
+    cfg_perms_ok = True
+    cfg_mode = None
+    if cfg_exists and os.name != "nt":
+        mode_bits = stat.S_IMODE(config_path.stat().st_mode)
+        cfg_mode = oct(mode_bits)
+        cfg_perms_ok = (mode_bits & 0o077) == 0
+    config_check = {
+        "ok": url_ok and key_present and cfg_perms_ok,
+        "url": url,
+        "https": https_ok,
+        "keyPresent": key_present,
+        "configFileExists": cfg_exists,
+        "permissionsOk": cfg_perms_ok,
+        "mode": cfg_mode,
+    }
+
+    profile_exists = profile.is_dir() and not profile.is_symlink()
+    profile_writable = profile_exists and os.access(profile, os.W_OK)
+    profile_perms_ok = True
+    profile_mode = None
+    if profile_exists and os.name != "nt":
+        p_bits = stat.S_IMODE(profile.stat().st_mode)
+        profile_mode = oct(p_bits)
+        profile_perms_ok = p_bits == 0o700
+    profile_check = {
+        "ok": profile_exists and profile_writable and profile_perms_ok,
+        "path": str(profile),
+        "mode": profile_mode,
+    }
+
+    pool_access = {"ok": False, "latencyMs": None}
+    quota_status = {"ok": False, "available": False, "status": "unavailable"}
+
+    if url_ok and key_present:
+        ctx = contextlib.nullcontext(client) if client is not None else PoolClient(url, key)
+        with ctx as active_client:
+            started = time.monotonic()
+            try:
+                pool_request(url, key, "/agy/credential", client=active_client)
+                latency_ms = round((time.monotonic() - started) * 1000.0, 1)
+                pool_access = {"ok": True, "latencyMs": latency_ms}
+            except LauncherError as exc:
+                pool_access = {"ok": False, "latencyMs": None, "error": str(exc)}
+
+            if pool_access["ok"]:
+                try:
+                    q_reply = pool_json_request(url, key, "/agy/quota-status", client=active_client)
+                    if isinstance(q_reply.get("accounts"), list):
+                        accounts = q_reply["accounts"]
+                        q_summary = q_reply.get("summary") if isinstance(q_reply.get("summary"), dict) else {}
+                        total = q_summary.get("total", len(accounts))
+                        available = q_summary.get(
+                            "available",
+                            sum(
+                                1
+                                for item in accounts
+                                if isinstance(item, dict)
+                                and item.get("enabled", True)
+                                and item.get("status") not in ("disabled", "quota", "cooldown", "error")
+                            ),
+                        )
+                        quota_status = {
+                            "ok": True,
+                            "available": True,
+                            "totalAccounts": total,
+                            "availableAccounts": available,
+                        }
+                    else:
+                        quota_status = {"ok": True, "available": False, "status": "unavailable"}
+                except PoolHttpError as exc:
+                    if exc.status == 404:
+                        quota_status = {"ok": True, "available": False, "status": "unavailable"}
+                    else:
+                        quota_status = {"ok": False, "available": False, "error": str(exc)}
+                except LauncherError as exc:
+                    quota_status = {"ok": False, "available": False, "error": str(exc)}
+
+    checks = {
+        "python": python_check,
+        "agyBinary": agy_check,
+        "config": config_check,
+        "profileDir": profile_check,
+        "poolAccess": pool_access,
+        "quotaStatus": quota_status,
+    }
+    overall_ok = all(checks[name]["ok"] for name in ("python", "agyBinary", "config", "profileDir", "poolAccess"))
+    report = {
+        "ok": overall_ok,
+        "version": VERSION,
+        "agy": command,
+        "url": url,
+        "profile": str(profile),
+        "checks": checks,
+        "pool": {
+            "reachable": pool_access["ok"],
+            "latencyMs": pool_access.get("latencyMs"),
+            "quotaStatus": quota_status,
+        },
+    }
+
+    if json_mode:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0 if overall_ok else 1
+
+    if not pool_access["ok"]:
+        raise LauncherError(pool_access.get("error") or "Nie udało się połączyć z pulą AgentLB.")
+
+    print(f"AGY: {command}")
+    print("Pula AgentLB: dostępna")
+    print(f"Profil rozmów: {profile}")
+    print(f"Python: {py_ver}")
+    if pool_access.get("latencyMs") is not None:
+        print(f"Opóźnienie puli: {pool_access['latencyMs']} ms")
+    if quota_status.get("available"):
+        print(f"Status limitów AGY: {quota_status.get('availableAccounts', 0)}/{quota_status.get('totalAccounts', 0)} dostępnych")
+    else:
+        print("Status limitów AGY: niedostępny")
+    if not cfg_perms_ok:
+        print(f"Uwaga: plik konfiguracji {config_path} ma zbyt szerokie uprawnienia ({cfg_mode}); zalecane 0o600.", file=sys.stderr)
+    return 0 if overall_ok else 1
+
+
+def main(args: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if args is None else args)
+    skip_permissions = skip_permissions_enabled()
+    vscode = bool(args and args[0] == 'vscode')
+    if vscode:
+        if not sys.platform.startswith('linux'):
+            raise LauncherError('agylb vscode obsługuje obecnie Linux i WSL. Izolacja macOS Keychain wymaga osobnej weryfikacji.')
+        if len(args) != 1:
+            raise LauncherError('Użyj agylb vscode bez dodatkowych argumentów, w katalogu projektu.')
+        args = []
+    if args in (["--help"], ["-h"]):
+        print(HELP)
+        return 0
+    if args == ["--version"]:
+        print(f"agylb {VERSION}")
+        return 0
+    if any(arg == "--log-file" or arg.startswith("--log-file=") for arg in args):
+        raise LauncherError("agylb zarządza logiem; usuń --log-file.")
+    real_home = Path.home()
+    config_path = real_home / ".config/agylb/config.json"
+
+    if args and args[0] == "quota":
+        url, key = configuration(real_home)
+        return run_quota(args, url, key)
+
+    if args and args[0] == "doctor":
+        json_mode = "--json" in args
+        command = find_agy_command(real_home)
+        if not command and not json_mode:
+            raise LauncherError("Nie znaleziono programu agy.")
+        try:
+            url, key = configuration(real_home)
+        except LauncherError:
+            if not json_mode:
+                raise
+            url, key = None, None
+        root = Path(os.environ.get("AGYLB_HOME", real_home / ".local/share/agylb")).expanduser().resolve()
+        private_dir(root)
+        workspace_id = hashlib.sha256(str(Path.cwd().resolve()).encode()).hexdigest()[:24]
+        profile = root / "workspaces" / workspace_id
+        private_dir(profile)
+        return run_doctor(args, command, profile, url, key, config_path)
+
+    command = find_agy_command(real_home)
+    if not command:
+        raise LauncherError("Nie znaleziono programu agy.")
+    url, key = configuration(real_home)
+    root = Path(os.environ.get("AGYLB_HOME", real_home / ".local/share/agylb")).expanduser().resolve()
+    private_dir(root)
+    workspace_id = hashlib.sha256(str(Path.cwd().resolve()).encode()).hexdigest()[:24]
+    profile = root / ("vscode" if vscode else "workspaces") / workspace_id
+    private_dir(profile)
+    with profile_lock(profile) as lock, PoolClient(url, key) as pool_client:
+        state_path = profile / "state.json"
+        state = load_json(state_path)
+        resume = any(arg in ("-c", "--continue", "--conversation") or arg.startswith("--conversation=") for arg in args)
+        current = state.get("conversationAccountId") if resume else state.get("accountId")
+        endpoint = "/agy/credential" + ("?current=" + urllib.parse.quote(current, safe="") if isinstance(current, str) else "")
+        account = pool_request(url, key, endpoint, client=pool_client)
+        if resume and (state.get("rotationRequired") or (current and current != account["account"]["id"])):
+            raise LauncherError("Konto się zmieniło. Rozmowa pozostaje zapisana. Uruchom agylb bez --continue, aby zacząć nową.")
+        account_id = account["account"]["id"]
+        account_hash = hashlib.sha256(account_id.encode()).hexdigest()[:24]
+        profile_home = profile / "accounts" / account_hash / "home"
+        private_dir(profile_home)
+        seed_profile(profile_home, account, real_home=real_home)
+        if vscode:
+            args, workspace, port = prepare_vscode(profile, profile_home, account)
+            print(f'VS Code: Plik → Otwórz obszar roboczy z pliku: {workspace}', flush=True)
+            print(f'Serwer agylb: http://127.0.0.1:{port}. Zostaw ten terminal otwarty. Ctrl+C kończy serwer.', flush=True)
+            print('Remote SSH / WSL: otwórz plik na tym samym hoście. Po zmianie konta wybierz Nowa rozmowa.', flush=True)
+        conversational = not args or args[0].startswith("-")
+        launch_args = apply_permission_flags(args, skip_permissions, vscode)
+        state["accountId"] = account_id
+        state["workspace"] = str(Path.cwd())
+        if conversational:
+            state["conversationAccountId"] = account_id
+            state.pop("rotationRequired", None)
+        save_json(state_path, state)
+        logs = profile / "logs"
+        private_dir(logs)
+        log = logs / f"run-{time.time_ns()}.log"
+        fd = os.open(log, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        for stale in sorted(logs.glob("run-*.log"), reverse=True)[50:]:
+            stale.unlink(missing_ok=True)
+        print("agylb: konto z puli AgentLB; rozmowy są zapisywane.", file=sys.stderr)
+        status, message = run_agy(command, launch_args, profile_home, log, lock.fileno(), vscode=vscode)
+        if not message:
+            return status
+        state["rotationRequired"] = True
+        save_json(state_path, state)
+        print(f"\nagylb: limit konta wyczerpany. Rozmowa pozostaje w {profile_home}.", file=sys.stderr)
+        pool_request(
+            url,
+            key,
+            "/agy/quota",
+            {"accountId": account["account"]["id"], "resetSeconds": reset_seconds(message), "message": "AGY quota exhausted"},
+            client=pool_client,
+        )
+        if vscode:
+            print('VS Code: limit wyczerpany. Aby zmienić konto, uruchom ponownie agylb vscode i wybierz Nowa rozmowa w rozszerzeniu.', file=sys.stderr)
+            return 75
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            sys.stderr.flush()
+            sys.stdout.flush()
+            if os.name == "nt":
+                _restore_windows_console_state(None, emit_vt=False)
+            answer = input("Uruchomić nową rozmowę na kolejnym koncie? [t/N] ").strip().lower()
+            if answer in ("t", "tak"):
+                if skip_permissions:
+                    os.environ["AGYLB_SKIP_PERMISSIONS"] = "1"
+                # Drop prompt/resume arguments: never replay a turn or tool action.
+                return 76
+        return 75
+
+
+if __name__ == "__main__":
+    try:
+        next_args = None
+        while True:
+            result = main(next_args)
+            if result == 76:
+                if os.name == "nt":
+                    next_args = []
+                    continue
+                os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
+            sys.exit(result)
+    except (LauncherError, OSError, ValueError) as exc:
+        # Do not print raw network/config errors: they may contain credentials.
+        print(f"agylb: {exc if isinstance(exc, LauncherError) else 'Błąd lokalnego profilu; sprawdź uprawnienia i konfigurację.'}", file=sys.stderr)
+        sys.exit(1)
+    except (KeyboardInterrupt, EOFError):
+        sys.exit(130)

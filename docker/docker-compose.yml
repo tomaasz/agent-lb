@@ -1,0 +1,37 @@
+services:
+  agent-lb:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ghcr.io/tomaasz/agent-lb:latest
+    container_name: agent-lb
+    restart: unless-stopped
+    ports:
+      # Bind only to loopback on the host; terminate TLS in Caddy, Nginx, or Traefik.
+      - "127.0.0.1:${AGENT_LB_PORT:-3456}:${AGENT_LB_PORT:-3456}"
+    volumes:
+      # Named volume inherits node:node (uid 1000) ownership automatically.
+      # For a host bind mount instead, run `mkdir -p ./data && chown 1000:1000 ./data`
+      # and replace the line below with: - ./data:/data
+      - agent-lb-data:/data
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      - NODE_ENV=production
+      - AGENT_LB_BIND=${AGENT_LB_BIND:-0.0.0.0}
+      - AGENT_LB_PORT=${AGENT_LB_PORT:-3456}
+      - AGENT_LB_CONFIG=${AGENT_LB_CONFIG:-/data/agent-lb.json}
+      - AGENT_LB_ALLOWED_HOSTS
+      - AGENT_LB_PUBLIC_URL
+      - AGENT_LB_TRUSTED_PROXIES
+      - AGENT_LB_PRINT_INITIAL_KEY
+      - AGENT_LB_SMTP_HOST
+      - AGENT_LB_SMTP_PORT
+      - AGENT_LB_SMTP_TLS
+      - AGENT_LB_SMTP_FROM
+      - AGENT_LB_SMTP_USER
+      - AGENT_LB_SMTP_PASS
+
+volumes:
+  agent-lb-data:

@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Logs & temporary files
+*.log
+logs/
+*.tmp
+*.bak*
+
+# Environment & credentials (CRITICAL: ZERO SECRETS)
+.env
+*.env
+*.env.*
+!/.env.example
+*.credentials.json
+config.json
+data/
+
+# OS and Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Test & coverage
+coverage/
+.nyc_output/
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local AI tool & planning state
+.claude/settings.json
+.claude/settings.local.json
+.planning/

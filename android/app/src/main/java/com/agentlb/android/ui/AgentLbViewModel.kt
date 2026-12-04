@@ -1,0 +1,1057 @@
+package com.agentlb.android.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.agentlb.android.BuildConfig
+import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.AgyAccount
+import com.agentlb.android.core.AgyAccountsResponse
+import com.agentlb.android.core.AlertsResponse
+import com.agentlb.android.core.ApkInstaller
+import com.agentlb.android.core.AppUpdateInfo
+import com.agentlb.android.core.AppUpdateManager
+import com.agentlb.android.core.BasicActionResponse
+import com.agentlb.android.core.BillingReportSharer
+import com.agentlb.android.core.FleetAlert
+import com.agentlb.android.core.FleetAlertEvaluator
+import com.agentlb.android.core.InspectorEvent
+import com.agentlb.android.core.InstallLaunchResult
+import com.agentlb.android.core.PoolAccount
+import com.agentlb.android.core.SecureCredentialStore
+import com.agentlb.android.core.ServerConfig
+import com.agentlb.android.core.ServerProfile
+import com.agentlb.android.core.StatusResponse
+import com.agentlb.android.core.TestChatRequest
+import java.io.File
+import com.agentlb.android.widget.AgentLbWidgetProvider
+import com.agentlb.android.work.FleetMonitorWorker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class ChatEntry(
+    val id: Long,
+    val provider: String,
+    val accountLabel: String,
+    val modelLabel: String,
+    val prompt: String,
+    val reply: String,
+    val ok: Boolean,
+    val durationMs: Long?,
+    val totalTokens: Int?,
+)
+
+data class AgyLoginSession(
+    val loginId: String,
+    val url: String,
+    val expiresAt: Long?,
+)
+
+data class PoolReloginSession(
+    val accountName: String,
+    val provider: String,
+    val priority: Int,
+    val authUrl: String,
+    val state: String,
+    val deadRefreshToken: Boolean,
+)
+
+data class UpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val isDebugBuild: Boolean = BuildConfig.DEBUG,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val availableUpdate: AppUpdateInfo? = null,
+    val downloadedApkPath: String? = null,
+    val downloadedVersionTag: String? = null,
+    val dismissedTag: String? = null,
+    val lastCheckedMs: Long? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+) {
+    val hasVerifiedDownloadForAvailable: Boolean
+        get() = availableUpdate != null &&
+            !downloadedApkPath.isNullOrBlank() &&
+            downloadedVersionTag == availableUpdate.tagName
+}
+
+data class AgentLbUiState(
+    val config: ServerConfig = ServerConfig(),
+    val isConnecting: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val connectionError: String? = null,
+    val status: StatusResponse? = null,
+    val agy: AgyAccountsResponse? = null,
+    val serverAlerts: AlertsResponse? = null,
+    val alerts: List<FleetAlert> = emptyList(),
+    val inspectorEvents: List<InspectorEvent> = emptyList(),
+    val inspectorTotalBuffered: Int = 0,
+    val isInspectorLoading: Boolean = false,
+    val inspectorError: String? = null,
+    val busyKeys: Set<String> = emptySet(),
+    val lastUpdatedMs: Long? = null,
+    val snackbarMessage: String? = null,
+    val chatEntries: List<ChatEntry> = emptyList(),
+    val isSendingChat: Boolean = false,
+    val agyLoginSession: AgyLoginSession? = null,
+    val isAgyLoginBusy: Boolean = false,
+    val poolReloginSession: PoolReloginSession? = null,
+    val isPoolReloginBusy: Boolean = false,
+    val connectSuccessSeq: Int = 0,
+    val update: UpdateUiState = UpdateUiState(),
+)
+
+class AgentLbViewModel(application: Application) : AndroidViewModel(application) {
+    private val store = SecureCredentialStore(application)
+    private val api = AgentLbApiClient()
+    private val updater = AppUpdateManager(
+        githubRepo = BuildConfig.GITHUB_REPO,
+        currentVersion = BuildConfig.VERSION_NAME,
+        isDebugBuild = BuildConfig.DEBUG,
+    )
+
+    private val _uiState = MutableStateFlow(AgentLbUiState(config = store.loadConfig()))
+    val uiState: StateFlow<AgentLbUiState> = _uiState.asStateFlow()
+
+    private var pollingJob: Job? = null
+    private var inspectorJob: Job? = null
+    private var updateDownloadJob: Job? = null
+
+    private suspend fun <T> fetchOptional(block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun mergeAlertSnapshotKeys(
+        alerts: List<FleetAlert>,
+        previousKeys: Set<String>,
+        serverAlertsAvailable: Boolean,
+    ): Set<String> {
+        val next = alerts.mapTo(mutableSetOf()) { it.key }
+        if (!serverAlertsAvailable) {
+            previousKeys.filterTo(next) { it.startsWith("server:") }
+        }
+        return next
+    }
+
+    init {
+        if (_uiState.value.config.isConfigured) {
+            startPolling()
+        }
+        checkForUpdates(manual = false)
+    }
+
+    fun consumeSnackbar() {
+        _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    fun clearConnectionError() {
+        _uiState.update { it.copy(connectionError = null) }
+    }
+
+    fun connect(rawName: String, rawUrl: String, rawApiKey: String) {
+        viewModelScope.launch {
+            val normalizedUrl = try {
+                AgentLbApiClient.normalizeBaseUrl(rawUrl)
+            } catch (e: Exception) {
+                _uiState.update { it.copy(connectionError = e.message ?: "Nieprawidłowy adres URL") }
+                return@launch
+            }
+            val cleanKey = rawApiKey.trim()
+            if (cleanKey.isBlank()) {
+                _uiState.update { it.copy(connectionError = "Podaj klucz API administratora (x-api-key)") }
+                return@launch
+            }
+
+            val currentConfig = _uiState.value.config
+            val existingSameUrl = currentConfig.profiles.firstOrNull {
+                it.baseUrl.equals(normalizedUrl, ignoreCase = true)
+            }
+            val profile = ServerProfile(
+                id = existingSameUrl?.id ?: UUID.randomUUID().toString(),
+                name = rawName.trim().ifBlank { SecureCredentialStore.defaultProfileName(normalizedUrl) },
+                baseUrl = normalizedUrl,
+                apiKey = cleanKey,
+            )
+            val nextProfiles = currentConfig.profiles.filterNot { it.id == profile.id } + profile
+            val candidate = currentConfig.copy(
+                profiles = nextProfiles,
+                activeProfileId = profile.id,
+            )
+
+            _uiState.update { it.copy(isConnecting = true, connectionError = null) }
+            try {
+                val status = api.verifyConnection(candidate)
+                val agy = fetchOptional { api.fetchAgyAccounts(candidate) }
+                val serverAlerts = fetchOptional { api.fetchAlerts(candidate) }
+                inspectorJob?.cancel()
+                inspectorJob = null
+                store.saveConfig(candidate)
+                FleetMonitorWorker.syncSchedule(getApplication(), candidate.backgroundAlertsEnabled)
+                val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
+                val prevKeys = store.loadAlertSnapshot(profile.id)
+                store.saveAlertSnapshot(
+                    mergeAlertSnapshotKeys(alerts, prevKeys, serverAlerts != null),
+                    profile.id,
+                )
+                AgentLbWidgetProvider.saveAndUpdate(getApplication(), candidate.serverName, status, agy, serverAlerts)
+                _uiState.update {
+                    it.copy(
+                        config = candidate,
+                        isConnecting = false,
+                        connectionError = null,
+                        status = status,
+                        agy = agy,
+                        serverAlerts = serverAlerts,
+                        alerts = alerts,
+                        inspectorEvents = emptyList(),
+                        inspectorTotalBuffered = 0,
+                        isInspectorLoading = false,
+                        inspectorError = null,
+                        chatEntries = emptyList(),
+                        agyLoginSession = null,
+                        poolReloginSession = null,
+                        lastUpdatedMs = System.currentTimeMillis(),
+                        connectSuccessSeq = it.connectSuccessSeq + 1,
+                        snackbarMessage = "Połączono z ${profile.name}",
+                    )
+                }
+                startPolling(initialDelay = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isConnecting = false,
+                        connectionError = e.message ?: "Nie udało się połączyć z serwerem",
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchProfile(profileId: String) {
+        val currentConfig = _uiState.value.config
+        val target = currentConfig.profiles.firstOrNull { it.id == profileId } ?: return
+        if (target.id == currentConfig.activeProfileId) return
+        val updated = currentConfig.copy(activeProfileId = target.id)
+        inspectorJob?.cancel()
+        inspectorJob = null
+        store.saveConfig(updated)
+        _uiState.update {
+            it.copy(
+                config = updated,
+                status = null,
+                agy = null,
+                serverAlerts = null,
+                alerts = emptyList(),
+                inspectorEvents = emptyList(),
+                inspectorTotalBuffered = 0,
+                isInspectorLoading = false,
+                inspectorError = null,
+                chatEntries = emptyList(),
+                agyLoginSession = null,
+                poolReloginSession = null,
+                connectionError = null,
+                snackbarMessage = "Przełączono na ${target.name}",
+            )
+        }
+        startPolling(initialDelay = false)
+    }
+
+    fun deleteProfile(profileId: String) {
+        val currentConfig = _uiState.value.config
+        val remaining = currentConfig.profiles.filterNot { it.id == profileId }
+        if (remaining.isEmpty()) {
+            disconnectAll()
+            return
+        }
+        val nextActiveId = if (currentConfig.activeProfileId == profileId) {
+            remaining.first().id
+        } else {
+            currentConfig.activeProfileId
+        }
+        val updated = currentConfig.copy(profiles = remaining, activeProfileId = nextActiveId)
+        store.saveConfig(updated)
+        val switched = nextActiveId != currentConfig.activeProfileId
+        if (switched) {
+            inspectorJob?.cancel()
+            inspectorJob = null
+        }
+        _uiState.update {
+            it.copy(
+                config = updated,
+                status = if (switched) null else it.status,
+                agy = if (switched) null else it.agy,
+                serverAlerts = if (switched) null else it.serverAlerts,
+                alerts = if (switched) emptyList() else it.alerts,
+                inspectorEvents = if (switched) emptyList() else it.inspectorEvents,
+                inspectorTotalBuffered = if (switched) 0 else it.inspectorTotalBuffered,
+                isInspectorLoading = if (switched) false else it.isInspectorLoading,
+                inspectorError = if (switched) null else it.inspectorError,
+                chatEntries = if (switched) emptyList() else it.chatEntries,
+                agyLoginSession = if (switched) null else it.agyLoginSession,
+                poolReloginSession = if (switched) null else it.poolReloginSession,
+                snackbarMessage = "Usunięto profil serwera",
+            )
+        }
+        if (switched) startPolling(initialDelay = false)
+    }
+
+    fun disconnectAll() {
+        pollingJob?.cancel()
+        pollingJob = null
+        inspectorJob?.cancel()
+        inspectorJob = null
+        store.clearAllCredentials()
+        FleetMonitorWorker.syncSchedule(getApplication(), false)
+        AgentLbWidgetProvider.updateAllWidgets(getApplication(), null)
+        _uiState.update { current ->
+            AgentLbUiState(
+                config = store.loadConfig(),
+                snackbarMessage = "Wylogowano ze wszystkich serwerów",
+                update = current.update,
+            )
+        }
+    }
+
+    fun updateSettings(backgroundAlerts: Boolean, pollIntervalSeconds: Int) {
+        val updated = _uiState.value.config.copy(
+            backgroundAlertsEnabled = backgroundAlerts,
+            pollIntervalSeconds = pollIntervalSeconds.coerceIn(5, 120),
+        )
+        store.saveConfig(updated)
+        FleetMonitorWorker.syncSchedule(getApplication(), updated.isConfigured && updated.backgroundAlertsEnabled)
+        _uiState.update { it.copy(config = updated, snackbarMessage = "Zapisano ustawienia") }
+        if (updated.isConfigured) {
+            startPolling(initialDelay = true)
+        }
+    }
+
+    fun refreshNow() {
+        val config = _uiState.value.config
+        if (!config.isConfigured) return
+        viewModelScope.launch {
+            fetchSnapshot(config, showSpinner = true)
+        }
+    }
+
+    fun refreshInspector(showSpinner: Boolean = true) {
+        val config = _uiState.value.config
+        if (!config.isConfigured) return
+        inspectorJob?.cancel()
+        inspectorJob = viewModelScope.launch {
+            if (showSpinner) {
+                _uiState.update { it.copy(isInspectorLoading = true, inspectorError = null) }
+            }
+            try {
+                val res = api.fetchInspectorRequests(config, limit = 80)
+                if (_uiState.value.config.activeProfileId != config.activeProfileId) return@launch
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) it
+                    else it.copy(
+                        inspectorEvents = res.items,
+                        inspectorTotalBuffered = res.totalBuffered,
+                        isInspectorLoading = false,
+                        inspectorError = null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) it
+                    else it.copy(
+                        isInspectorLoading = false,
+                        inspectorError = e.message ?: "Nie udało się pobrać logów inspektora",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startPolling(initialDelay: Boolean = false) {
+        pollingJob?.cancel()
+        pollingJob = viewModelScope.launch {
+            if (initialDelay) {
+                delay(_uiState.value.config.pollIntervalSeconds.coerceIn(5, 120) * 1000L)
+            }
+            while (isActive) {
+                val cfg = _uiState.value.config
+                if (!cfg.isConfigured) break
+                fetchSnapshot(cfg, showSpinner = _uiState.value.status == null)
+                delay(cfg.pollIntervalSeconds.coerceIn(5, 120) * 1000L)
+            }
+        }
+    }
+
+    private suspend fun fetchSnapshot(config: ServerConfig, showSpinner: Boolean) {
+        if (showSpinner) {
+            _uiState.update { it.copy(isRefreshing = true) }
+        }
+        try {
+            val status = api.fetchStatus(config)
+            val agy = fetchOptional { api.fetchAgyAccounts(config) }
+            val serverAlerts = fetchOptional { api.fetchAlerts(config) }
+            if (_uiState.value.config.activeProfileId != config.activeProfileId) return
+            val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
+            val prevKeys = store.loadAlertSnapshot(config.activeProfileId)
+            store.saveAlertSnapshot(
+                mergeAlertSnapshotKeys(alerts, prevKeys, serverAlerts != null),
+                config.activeProfileId,
+            )
+            AgentLbWidgetProvider.saveAndUpdate(getApplication(), config.serverName, status, agy, serverAlerts)
+            _uiState.update {
+                if (it.config.activeProfileId != config.activeProfileId) it
+                else it.copy(
+                    isRefreshing = false,
+                    connectionError = null,
+                    status = status,
+                    agy = agy,
+                    serverAlerts = serverAlerts,
+                    alerts = alerts,
+                    lastUpdatedMs = System.currentTimeMillis(),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.update {
+                if (it.config.activeProfileId != config.activeProfileId) it
+                else it.copy(
+                    isRefreshing = false,
+                    connectionError = e.message ?: "Błąd odświeżania stanu floty",
+                )
+            }
+        }
+    }
+
+    private fun runAccountAction(busyKey: String, block: suspend (ServerConfig) -> String) {
+        val config = _uiState.value.config
+        if (!config.isConfigured || busyKey in _uiState.value.busyKeys) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyKeys = it.busyKeys + busyKey) }
+            try {
+                val msg = block(config)
+                _uiState.update { it.copy(snackbarMessage = msg) }
+                fetchSnapshot(config, showSpinner = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(snackbarMessage = e.message ?: "Operacja nie powiodła się") }
+            } finally {
+                _uiState.update { it.copy(busyKeys = it.busyKeys - busyKey) }
+            }
+        }
+    }
+
+    private fun requireOk(res: BasicActionResponse, fallback: String): BasicActionResponse {
+        if (!res.ok) throw IllegalStateException(res.error?.takeIf { it.isNotBlank() } ?: fallback)
+        return res
+    }
+
+    fun togglePoolAccount(account: PoolAccount) =
+        runAccountAction("pool:${account.stableId}") { cfg ->
+            val nextDisabled = !account.disabled
+            requireOk(api.togglePoolAccount(cfg, account.stableId, nextDisabled), "Nie udało się zmienić stanu konta")
+            if (nextDisabled) "Wyłączono ${account.name}" else "Włączono ${account.name}"
+        }
+
+    fun promotePoolAccount(account: PoolAccount) =
+        runAccountAction("pool:${account.stableId}") { cfg ->
+            requireOk(api.setPoolAccountPriority(cfg, account.stableId, 0), "Nie udało się zmienić priorytetu")
+            "Ustawiono najwyższy priorytet dla ${account.name}"
+        }
+
+    fun resetPoolCircuitBreaker(account: PoolAccount) =
+        runAccountAction("pool:${account.stableId}") { cfg ->
+            requireOk(api.resetCircuitBreaker(cfg, account.stableId), "Nie udało się zresetować bezpiecznika")
+            "Zresetowano bezpiecznik dla ${account.name}"
+        }
+
+    fun probePoolAccount(account: PoolAccount) =
+        runAccountAction("pool:${account.stableId}") { cfg ->
+            requireOk(api.probePoolAccount(cfg, account.name), "Nie udało się odświeżyć limitów")
+            "Odświeżono limity dla ${account.name}"
+        }
+
+    fun testPoolAccount(account: PoolAccount) =
+        runAccountAction("test:${account.stableId}") { cfg ->
+            val model = if (account.provider == "codex") "gpt-5.6-sol" else "claude-haiku-4-5-20251001"
+            val res = api.sendTestChat(
+                cfg,
+                TestChatRequest(
+                    provider = account.provider,
+                    account = account.name,
+                    model = model,
+                    message = "Reply with OK",
+                ),
+            )
+            if (res.ok) {
+                "Test OK (${account.name}, ${res.durationMs ?: 0} ms)"
+            } else {
+                "Test nieudany (${account.name}): ${res.error ?: "błąd"}"
+            }
+        }
+
+    fun runFleetHealthCheck() =
+        runAccountAction("fleet:health") { cfg ->
+            api.runFleetHealthCheck(cfg, force = true)
+            "Zakończono diagnostykę całej floty"
+        }
+
+    fun toggleDrain() =
+        runAccountAction("server:drain") { cfg ->
+            val currentlyDraining = _uiState.value.status?.draining == true
+            api.setDrain(cfg, enable = !currentlyDraining)
+            if (!currentlyDraining) "Włączono tryb opróżniania (drain)" else "Anulowano tryb opróżniania"
+        }
+
+    fun restartServer() =
+        runAccountAction("server:restart") { cfg ->
+            api.restartServer(cfg)
+            "Zlecono restart serwera Agent LB"
+        }
+
+    fun exportBillingReport(format: String, window: String) {
+        val config = _uiState.value.config
+        val busyKey = "analytics:export"
+        if (!config.isConfigured || busyKey in _uiState.value.busyKeys) return
+        val cleanFormat = if (format.equals("json", ignoreCase = true)) "json" else "csv"
+        val cleanWindow = if (window == "7d") "7d" else "24h"
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyKeys = it.busyKeys + busyKey) }
+            try {
+                val content = api.exportAnalyticsReport(config, cleanFormat, cleanWindow)
+                val shared = BillingReportSharer.saveAndShareReport(
+                    context = getApplication(),
+                    format = cleanFormat,
+                    window = cleanWindow,
+                    content = content,
+                )
+                val msg = if (shared) {
+                    "Przygotowano raport ${cleanFormat.uppercase()} ($cleanWindow)"
+                } else {
+                    "Nie udało się otworzyć udostępniania raportu"
+                }
+                _uiState.update { it.copy(snackbarMessage = msg) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(snackbarMessage = e.message ?: "Błąd eksportu raportu użycia")
+                }
+            } finally {
+                _uiState.update { it.copy(busyKeys = it.busyKeys - busyKey) }
+            }
+        }
+    }
+
+    fun checkAgyPool() =
+        runAccountAction("agy:pool") { cfg ->
+            val res = api.agyCheckAccount(cfg, null)
+            when {
+                (res.failed ?: 0) > 0 -> "Sprawdzenie puli AGY zakończone z błędami (${res.failed})"
+                (res.restricted ?: 0) > 0 -> "Sprawdzenie puli AGY wykryło ograniczenia (${res.restricted})"
+                else -> "Sprawdzenie puli AGY zakończone OK"
+            }
+        }
+
+    fun testAgyAccountFull(accountId: String, displayName: String) =
+        runAccountAction("agy:$accountId") { cfg ->
+            val (checkOutcome, subOutcome) = coroutineScope {
+                val checkDeferred = async {
+                    try {
+                        Result.success(api.agyCheckAccount(cfg, accountId))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                val subDeferred = async {
+                    try {
+                        Result.success(api.agyRefreshSubscription(cfg, accountId))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                checkDeferred.await() to subDeferred.await()
+            }
+            val testRes = api.agyTestAccount(cfg, accountId)
+
+            val checkRes = checkOutcome.getOrNull()
+            val subRes = subOutcome.getOrNull()
+            val issues = mutableListOf<String>()
+            if (checkRes == null || !checkRes.ok) {
+                val err = checkRes?.error ?: checkOutcome.exceptionOrNull()?.message ?: "błąd"
+                issues += "Dostęp: $err"
+            } else if ((checkRes.failed ?: 0) > 0) {
+                issues += "Dostęp: błąd sprawdzenia"
+            } else if ((checkRes.restricted ?: 0) > 0 || checkRes.diagnosticsStatus in AgyAccount.RESTRICTED_AGY_STATUSES) {
+                issues += "Dostęp: ${FleetAlertEvaluator.agyStatusLabel(checkRes.diagnosticsStatus)}"
+            }
+            if (subRes == null || !subRes.ok) {
+                val err = subRes?.error ?: subOutcome.exceptionOrNull()?.message ?: "błąd"
+                issues += "Subskrypcja: $err"
+            }
+            if (!testRes.ok) {
+                issues += "Test: ${testRes.error ?: "błąd"}"
+            }
+
+            if (issues.isEmpty()) {
+                "$displayName: dostęp, subskrypcja i test OK (${testRes.ms ?: 0} ms)"
+            } else {
+                val prefix = if (testRes.ok) "Test OK (${testRes.ms ?: 0} ms) · " else ""
+                "$displayName: $prefix${issues.joinToString(" · ")}"
+            }
+        }
+
+    fun toggleAgyEnabled(accountId: String, currentlyEnabled: Boolean, displayName: String) =
+        runAccountAction("agy:$accountId") { cfg ->
+            requireOk(api.agySetEnabled(cfg, accountId, !currentlyEnabled), "Nie udało się zmienić stanu konta AGY")
+            if (currentlyEnabled) "Wyłączono $displayName" else "Włączono $displayName"
+        }
+
+    fun toggleAgyPin(accountId: String, currentlyPinned: Boolean, displayName: String) =
+        runAccountAction("agy:$accountId") { cfg ->
+            requireOk(api.agyPin(cfg, if (currentlyPinned) null else accountId), "Nie udało się zmienić przypięcia konta AGY")
+            if (currentlyPinned) "Odpięto $displayName" else "Przypięto $displayName"
+        }
+
+    fun clearAgyQuota(accountId: String, displayName: String) =
+        runAccountAction("agy:$accountId") { cfg ->
+            requireOk(api.agyClearQuota(cfg, accountId), "Nie udało się wyczyścić limitu")
+            "Wyczyszczono blokadę limitu dla $displayName"
+        }
+
+    fun clearAgyHealth(accountId: String, displayName: String) =
+        runAccountAction("agy:$accountId") { cfg ->
+            requireOk(api.agyClearHealth(cfg, accountId), "Nie udało się wyczyścić błędu zdrowia")
+            "Wyczyszczono błąd zdrowia dla $displayName"
+        }
+
+    fun startAgyLogin() {
+        val config = _uiState.value.config
+        if (!config.isConfigured || _uiState.value.isAgyLoginBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAgyLoginBusy = true) }
+            try {
+                val res = api.agyLoginStart(config)
+                if (!res.ok || res.loginId.isNullOrBlank() || !AgentLbApiClient.isSafeGoogleOAuthUrl(res.url)) {
+                    throw IllegalStateException(res.error ?: "Nieprawidłowy lub niebezpieczny adres logowania Google")
+                }
+                _uiState.update {
+                    it.copy(
+                        isAgyLoginBusy = false,
+                        agyLoginSession = AgyLoginSession(
+                            loginId = res.loginId,
+                            url = res.url!!,
+                            expiresAt = res.expiresAt,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAgyLoginBusy = false,
+                        snackbarMessage = e.message ?: "Błąd uruchamiania logowania AGY",
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitAgyLogin(code: String) {
+        val config = _uiState.value.config
+        val session = _uiState.value.agyLoginSession ?: return
+        val trimmed = code.trim()
+        if (!config.isConfigured || trimmed.isBlank() || _uiState.value.isAgyLoginBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAgyLoginBusy = true) }
+            try {
+                val res = api.agyLoginSubmit(config, session.loginId, trimmed)
+                if (!res.ok) throw IllegalStateException(res.error ?: "Kod autoryzacyjny został odrzucony")
+                _uiState.update {
+                    it.copy(
+                        isAgyLoginBusy = false,
+                        agyLoginSession = null,
+                        snackbarMessage = "Zalogowano konto AGY: ${res.account?.email ?: "OK"}",
+                    )
+                }
+                fetchSnapshot(config, showSpinner = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isAgyLoginBusy = false,
+                        snackbarMessage = e.message ?: "Błąd potwierdzania logowania AGY",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAgyLogin() {
+        val config = _uiState.value.config
+        val session = _uiState.value.agyLoginSession
+        _uiState.update { it.copy(agyLoginSession = null, isAgyLoginBusy = false) }
+        if (config.isConfigured && session != null) {
+            viewModelScope.launch {
+                runCatching { api.agyLoginCancel(config, session.loginId) }
+            }
+        }
+    }
+
+    fun startPoolRelogin(account: PoolAccount) {
+        val config = _uiState.value.config
+        if (!config.isConfigured || _uiState.value.isPoolReloginBusy) return
+        val provider = if (account.provider == "codex") "codex" else "anthropic"
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPoolReloginBusy = true) }
+            try {
+                val res = api.startPoolOAuth(config, provider)
+                if (!res.ok || res.state.isNullOrBlank() || !AgentLbApiClient.isSafeProviderOAuthUrl(res.authUrl, provider)) {
+                    throw IllegalStateException(res.error ?: "Nieprawidłowy lub niebezpieczny adres logowania OAuth")
+                }
+                _uiState.update {
+                    it.copy(
+                        isPoolReloginBusy = false,
+                        poolReloginSession = PoolReloginSession(
+                            accountName = account.name,
+                            provider = provider,
+                            priority = account.priority,
+                            authUrl = res.authUrl!!,
+                            state = res.state,
+                            deadRefreshToken = account.deadRefreshToken,
+                        ),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPoolReloginBusy = false,
+                        snackbarMessage = e.message ?: "Nie udało się rozpocząć logowania OAuth",
+                    )
+                }
+            }
+        }
+    }
+
+    fun submitPoolRelogin(code: String) {
+        val config = _uiState.value.config
+        val session = _uiState.value.poolReloginSession ?: return
+        val trimmed = code.trim()
+        if (!config.isConfigured || trimmed.isBlank() || _uiState.value.isPoolReloginBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isPoolReloginBusy = true) }
+            try {
+                val res = api.completePoolOAuth(
+                    config = config,
+                    code = trimmed,
+                    state = session.state,
+                    name = session.accountName,
+                    priority = session.priority,
+                )
+                if (!res.ok) throw IllegalStateException(res.error ?: "Kod autoryzacyjny został odrzucony")
+                _uiState.update {
+                    it.copy(
+                        isPoolReloginBusy = false,
+                        poolReloginSession = null,
+                        snackbarMessage = "Odnowiono sesję OAuth: ${session.accountName}",
+                    )
+                }
+                fetchSnapshot(config, showSpinner = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isPoolReloginBusy = false,
+                        snackbarMessage = e.message ?: "Błąd odnawiania sesji OAuth",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelPoolRelogin() {
+        _uiState.update { it.copy(poolReloginSession = null, isPoolReloginBusy = false) }
+    }
+
+    fun sendChat(provider: String, account: String?, model: String?, message: String) {
+        val config = _uiState.value.config
+        val trimmed = message.trim()
+        if (!config.isConfigured || trimmed.isBlank() || _uiState.value.isSendingChat) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingChat = true) }
+            try {
+                val response = api.sendTestChat(
+                    config,
+                    TestChatRequest(
+                        provider = provider,
+                        account = account?.takeIf { it.isNotBlank() },
+                        model = model?.takeIf { it.isNotBlank() },
+                        message = trimmed,
+                    ),
+                )
+                val entry = ChatEntry(
+                    id = System.currentTimeMillis(),
+                    provider = response.provider ?: provider,
+                    accountLabel = response.account ?: account ?: "auto",
+                    modelLabel = response.model ?: model ?: "domyślny",
+                    prompt = trimmed,
+                    reply = if (response.ok) {
+                        response.reply.orEmpty().ifBlank { "(pusta odpowiedź)" }
+                    } else {
+                        response.error ?: "Błąd HTTP ${response.status ?: 500}"
+                    },
+                    ok = response.ok,
+                    durationMs = response.durationMs,
+                    totalTokens = response.usage?.totalTokens,
+                )
+                _uiState.update {
+                    it.copy(
+                        isSendingChat = false,
+                        chatEntries = listOf(entry) + it.chatEntries.take(29),
+                    )
+                }
+                fetchSnapshot(config, showSpinner = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val entry = ChatEntry(
+                    id = System.currentTimeMillis(),
+                    provider = provider,
+                    accountLabel = account ?: "auto",
+                    modelLabel = model ?: "domyślny",
+                    prompt = trimmed,
+                    reply = e.message ?: "Błąd połączenia z serwerem",
+                    ok = false,
+                    durationMs = null,
+                    totalTokens = null,
+                )
+                _uiState.update {
+                    it.copy(
+                        isSendingChat = false,
+                        chatEntries = listOf(entry) + it.chatEntries.take(29),
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (_uiState.value.update.isChecking || _uiState.value.update.isDownloading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(
+                        isChecking = true,
+                        errorMessage = null,
+                        statusMessage = if (manual) "Sprawdzanie nowych wydań na GitHub…" else it.update.statusMessage,
+                    ),
+                )
+            }
+            try {
+                val found = updater.checkForUpdate()
+                val now = System.currentTimeMillis()
+                _uiState.update { state ->
+                    val prev = state.update
+                    val keepDownloaded = found != null && prev.downloadedVersionTag == found.tagName
+                    val nextUpdate = prev.copy(
+                        isChecking = false,
+                        availableUpdate = found,
+                        downloadedApkPath = if (keepDownloaded) prev.downloadedApkPath else null,
+                        downloadedVersionTag = if (keepDownloaded) prev.downloadedVersionTag else null,
+                        dismissedTag = if (manual) null else prev.dismissedTag,
+                        lastCheckedMs = now,
+                        statusMessage = when {
+                            found != null -> "Dostępna nowa wersja: ${found.versionName} (${found.tagName})"
+                            manual -> "Masz najnowszą wersję (${prev.currentVersion})"
+                            else -> null
+                        },
+                        errorMessage = null,
+                    )
+                    state.copy(
+                        update = nextUpdate,
+                        snackbarMessage = if (manual) nextUpdate.statusMessage else state.snackbarMessage,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.update { state ->
+                    state.copy(
+                        update = state.update.copy(
+                            isChecking = false,
+                            errorMessage = if (manual) (e.message ?: "Nie udało się sprawdzić aktualizacji") else null,
+                            statusMessage = if (manual) null else state.update.statusMessage,
+                        ),
+                        snackbarMessage = if (manual) (e.message ?: "Błąd sprawdzania aktualizacji") else state.snackbarMessage,
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        val tag = _uiState.value.update.availableUpdate?.tagName ?: return
+        _uiState.update { it.copy(update = it.update.copy(dismissedTag = tag)) }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val currentUpdate = _uiState.value.update
+        val target = currentUpdate.availableUpdate ?: return
+        if (currentUpdate.isDownloading) return
+
+        if (currentUpdate.hasVerifiedDownloadForAvailable) {
+            installDownloadedUpdate()
+            return
+        }
+
+        if (!target.canInAppInstall) {
+            val msg = "Wydanie ${target.tagName} nie ma pliku .sha256 — otwórz release na GitHub"
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(errorMessage = msg),
+                    snackbarMessage = msg,
+                )
+            }
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    update = it.update.copy(
+                        isDownloading = true,
+                        downloadProgress = 0f,
+                        errorMessage = null,
+                        statusMessage = "Pobieranie ${target.apkName} i weryfikacja SHA-256…",
+                    ),
+                )
+            }
+            try {
+                val apkFile = updater.downloadVerifiedApk(
+                    update = target,
+                    updatesDir = ApkInstaller.updatesDir(getApplication()),
+                    onProgress = { progress ->
+                        _uiState.update { state ->
+                            state.copy(update = state.update.copy(downloadProgress = progress))
+                        }
+                    },
+                )
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = apkFile.absolutePath,
+                            downloadedVersionTag = target.tagName,
+                            statusMessage = "Zweryfikowano SHA-256 (${target.versionName})",
+                            errorMessage = null,
+                        ),
+                    )
+                }
+                triggerApkInstaller(apkFile, target.versionName)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val msg = e.message ?: "Nie udało się pobrać aktualizacji"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            isDownloading = false,
+                            downloadProgress = null,
+                            errorMessage = msg,
+                            statusMessage = null,
+                        ),
+                        snackbarMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val state = _uiState.value.update
+        val path = state.downloadedApkPath
+        val versionLabel = state.availableUpdate?.versionName ?: state.downloadedVersionTag ?: "nowa wersja"
+        if (path.isNullOrBlank()) {
+            downloadAndInstallUpdate()
+            return
+        }
+        triggerApkInstaller(File(path), versionLabel)
+    }
+
+    private fun triggerApkInstaller(apkFile: File, versionLabel: String) {
+        when (ApkInstaller.launchInstaller(getApplication(), apkFile)) {
+            InstallLaunchResult.LAUNCHED -> {
+                val msg = "Otwarto instalator Androida ($versionLabel)"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(statusMessage = msg, errorMessage = null),
+                        snackbarMessage = msg,
+                    )
+                }
+            }
+            InstallLaunchResult.PERMISSION_REQUIRED -> {
+                val msg = "Włącz „Zezwalaj z tego źródła” w Ustawieniach, a następnie wróć i stuknij „Zainstaluj”"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(statusMessage = msg, errorMessage = null),
+                        snackbarMessage = msg,
+                    )
+                }
+            }
+            InstallLaunchResult.FILE_MISSING -> {
+                val msg = "Plik aktualizacji wygasł — pobierz ponownie"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(
+                            downloadedApkPath = null,
+                            downloadedVersionTag = null,
+                            downloadProgress = null,
+                            errorMessage = msg,
+                        ),
+                        snackbarMessage = msg,
+                    )
+                }
+            }
+            InstallLaunchResult.ERROR -> {
+                val msg = "Nie udało się uruchomić instalatora APK"
+                _uiState.update {
+                    it.copy(
+                        update = it.update.copy(errorMessage = msg),
+                        snackbarMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+}

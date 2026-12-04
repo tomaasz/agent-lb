@@ -1,0 +1,150 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'android-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    outputs:
+      release_built: ${{ steps.build-release.outputs.built }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses and ensure API 37
+        run: |
+          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDK_MANAGER"
+          set +o pipefail
+          yes | "$SDK_MANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDK_MANAGER" "platforms;android-37.0" "build-tools;37.0.0"
+          if [ -d "${ANDROID_HOME}/platforms/android-37.0" ] && [ ! -e "${ANDROID_HOME}/platforms/android-37" ]; then
+            ln -sfn android-37.0 "${ANDROID_HOME}/platforms/android-37"
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: 9.1.0
+
+      - name: Run Android unit tests and build Debug APK
+        working-directory: android
+        env:
+          ANDROID_GITHUB_REPO: ${{ github.repository }}
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
+
+      - name: Generate Debug APK SHA-256 checksum
+        working-directory: android/app/build/outputs/apk/debug
+        run: sha256sum app-debug.apk > app-debug.apk.sha256
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-lb-android-debug
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/app-debug.apk.sha256
+          if-no-files-found: error
+
+      - name: Build signed Release APK (when keystore secrets are configured)
+        id: build-release
+        working-directory: android
+        env:
+          ANDROID_GITHUB_REPO: ${{ github.repository }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 not configured; skipping signed Release APK."
+            exit 0
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          ANDROID_KEYSTORE_PATH="$KEYSTORE_FILE" gradle assembleRelease --stacktrace
+          (
+            cd app/build/outputs/apk/release
+            sha256sum app-release.apk > app-release.apk.sha256
+          )
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release APK artifact
+        if: ${{ steps.build-release.outputs.built == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-lb-android-release
+          path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/app-release.apk.sha256
+          if-no-files-found: error
+
+  publish-release:
+    needs: build-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed Release APK artifact
+        if: ${{ needs.build-apk.outputs.release_built == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-lb-android-release
+          path: release-assets
+
+      - name: Download Debug APK fallback artifact (when release keystore is not configured)
+        if: ${{ needs.build-apk.outputs.release_built != 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-lb-android-debug
+          path: release-assets
+
+      - name: Verify APK SHA-256 checksums before publishing
+        working-directory: release-assets
+        run: |
+          shopt -s nullglob
+          sha_files=(*.sha256)
+          test "${#sha_files[@]}" -gt 0
+          for f in "${sha_files[@]}"; do
+            sha256sum -c "$f"
+          done
+
+      - name: Publish GitHub Release with APK and SHA-256
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          RELEASE_BUILT: ${{ needs.build-apk.outputs.release_built }}
+        run: |
+          if [ "$RELEASE_BUILT" = "true" ]; then
+            APK_FILE="release-assets/app-release.apk"
+            SHA_FILE="release-assets/app-release.apk.sha256"
+            NOTES_PREFIX="Podpisane wydanie Release APK (obsługuje automatyczną aktualizację w aplikacji z weryfikacją SHA-256)."
+          else
+            APK_FILE="release-assets/app-debug.apk"
+            SHA_FILE="release-assets/app-debug.apk.sha256"
+            NOTES_PREFIX="Wydanie Debug APK (brak skonfigurowanych sekretów ANDROID_KEYSTORE_* — do aktualizacji w miejscu bez utraty danych skonfiguruj klucz Release)."
+          fi
+
+          if gh release view "$TAG_NAME" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_FILE" "$SHA_FILE" --clobber --repo "$REPO"
+          else
+            gh release create "$TAG_NAME" "$APK_FILE" "$SHA_FILE" \
+              --repo "$REPO" \
+              --title "Agent LB Android $TAG_NAME" \
+              --notes "$NOTES_PREFIX" \
+              --generate-notes
+          fi

@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible bug in agent-lb (do NOT report security vulnerabilities here)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Security warning:** Never paste real API keys (`tc-...`), OAuth tokens, cookies, or private server credentials in public issues. For security vulnerabilities, use [GitHub Security Advisories](https://github.com/tomaasz/agent-lb/security/advisories/new).
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear, concise description of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands, config snippet (redacted), or dashboard steps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment method
+      options:
+        - Docker Compose
+        - Bare-metal systemd (Linux)
+        - Local CLI / TUI
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version & Node.js runtime
+      placeholder: "e.g. v2.7.0, Node 24.x, Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (redacted)
+      render: text
