@@ -480,10 +480,45 @@ export function resolveClientIp(req, trustedProxies) {
   return leftmostValid ? leftmostValid.canonical : peer.canonical;
 }
 
+export const CLIENT_METADATA_HEADERS = new Set([
+  'x-agentlb-host',
+  'x-agentlb-process',
+  'x-agentlb-pid',
+]);
+
+export function sanitizeClientHost(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const cleaned = safeLine(raw, 64);
+  return /^[a-zA-Z0-9._-]{1,64}$/.test(cleaned) ? cleaned : null;
+}
+
+export function sanitizeClientProcess(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const cleaned = safeLine(raw, 64);
+  return cleaned || null;
+}
+
+export function sanitizeClientPid(value) {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw === 'number') {
+    return Number.isInteger(raw) && raw >= 1 && raw <= 2_147_483_647 ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d{0,9}$/.test(trimmed)) return null;
+  const num = Number(trimmed);
+  return Number.isSafeInteger(num) && num >= 1 && num <= 2_147_483_647 ? num : null;
+}
+
 /**
- * Extract sanitized server-observed request source metadata (`ip`, `userAgent`)
- * for per-account usage attribution. Uses `resolveClientIp` so X-Forwarded-For
- * is honored only behind configured `trustedProxies`.
+ * Extract sanitized server-observed + optional client-declared source metadata
+ * (`ip`, `userAgent`, `host`, `processName`, `pid`) for per-account usage
+ * attribution. Uses `resolveClientIp` so X-Forwarded-For is honored only behind
+ * configured `trustedProxies`. Client-declared headers (`X-AgentLB-Host`,
+ * `X-AgentLB-Process`, `X-AgentLB-Pid`) are strictly stripped before forwarding
+ * upstream.
  */
 export function extractRequestSource(req, trustedProxies = []) {
   const rawIp = resolveClientIp(req, trustedProxies);
@@ -491,5 +526,8 @@ export function extractRequestSource(req, trustedProxies = []) {
   const rawUa = req?.headers?.['user-agent'];
   const uaStr = Array.isArray(rawUa) ? rawUa[0] : rawUa;
   const userAgent = typeof uaStr === 'string' && uaStr.trim() ? safeLine(uaStr, 80) || null : null;
-  return { ip, userAgent };
+  const host = sanitizeClientHost(req?.headers?.['x-agentlb-host']);
+  const processName = sanitizeClientProcess(req?.headers?.['x-agentlb-process']);
+  const pid = sanitizeClientPid(req?.headers?.['x-agentlb-pid']);
+  return { ip, userAgent, host, processName, pid };
 }

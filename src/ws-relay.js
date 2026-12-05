@@ -8,6 +8,7 @@ import {
   loopbackExempt,
   tailnetExempt,
   resolveClientAuth,
+  CLIENT_METADATA_HEADERS,
 } from "./access-control.js";
 import {
   CONNECTION_SPECIFIC_HEADERS,
@@ -134,7 +135,8 @@ export function relayUpgrade(
       lk.startsWith(":") ||
       lk === "host" ||
       lk === "x-api-key" ||
-      lk === "proxy-authorization"
+      lk === "proxy-authorization" ||
+      CLIENT_METADATA_HEADERS.has(lk)
     ) {
       continue;
     }

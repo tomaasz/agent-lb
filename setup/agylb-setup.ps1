@@ -55,7 +55,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import ssl
 import sys
 import urllib.error
@@ -63,7 +65,7 @@ import urllib.parse
 import urllib.request
 
 EXPECTED_SHA256 = {
-    'agylb.py': '8d7c23c6b840b25326700fe351ceea2245216c65edc05f87b4c7cc99f49c68d8',
+    'agylb.py': '9819b264696de470667eeab77e777ec0aa73fdbba3cc2c41833bb1cb2587741c',
     'install_agylb.py': 'ee52c23367cf69ca23d0311b12e1bc919457207d3f57aae47a6f2f45f2708b6f',
 }
 
@@ -106,7 +108,15 @@ opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(con
 stage = 'init'
 try:
     stage = 'credential'
-    request = urllib.request.Request(url + '/agy/credential', headers={'x-api-key': key})
+    _meta = {'x-api-key': key, 'X-AgentLB-Process': 'agylb-setup', 'X-AgentLB-Pid': str(os.getpid())}
+    try:
+        _raw_host = socket.gethostname() or ''
+    except OSError:
+        _raw_host = ''
+    _host = re.sub(r'[^A-Za-z0-9._-]', '', _raw_host)[:64]
+    if _host:
+        _meta['X-AgentLB-Host'] = _host
+    request = urllib.request.Request(url + '/agy/credential', headers=_meta)
     with opener.open(request, timeout=10) as response:
         # Check access without persisting or displaying Google credentials.
         reply = json.loads(response.read(1048576))

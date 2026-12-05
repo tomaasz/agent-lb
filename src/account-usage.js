@@ -3,6 +3,11 @@
 // mode normalization extracted from src/account-manager.js (Phase 23, MOD-01).
 
 import { safeLine } from './safe-text.js';
+import {
+  sanitizeClientHost,
+  sanitizeClientProcess,
+  sanitizeClientPid,
+} from './access-control.js';
 
 const EVEN_SPELLINGS = ['on', 'true', 'yes', '1', 'even'];
 const warnedDistributeValues = new Set();
@@ -232,6 +237,18 @@ export function mergeUsageEntry(target, source) {
   if (srcUa && (sourceNewer || !out.userAgent)) {
     out.userAgent = srcUa;
   }
+  const srcHost = sanitizeClientHost(source?.host);
+  if (srcHost && (sourceNewer || !out.host)) {
+    out.host = srcHost;
+  }
+  const srcProc = sanitizeClientProcess(source?.processName);
+  if (srcProc && (sourceNewer || !out.processName)) {
+    out.processName = srcProc;
+  }
+  const srcPid = sanitizeClientPid(source?.pid);
+  if (srcPid && (sourceNewer || !out.pid)) {
+    out.pid = srcPid;
+  }
   return out;
 }
 
@@ -243,7 +260,7 @@ export function mergeUsageEntry(target, source) {
  * @param {number} maxKeys
  * @param {{ requests: number, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, totalTokens: number }} delta
  * @param {string | null} now
- * @param {{ ip?: string | null, userAgent?: string | null } | null} [meta]
+ * @param {{ ip?: string | null, userAgent?: string | null, host?: string | null, processName?: string | null, pid?: number | string | null } | null} [meta]
  */
 export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now, meta = null) {
   let key = safeMapKey(rawKey, OVERFLOW_KEY);
@@ -273,6 +290,12 @@ export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now, meta = n
     if (ip) entry.lastIp = ip;
     const ua = typeof meta.userAgent === 'string' && meta.userAgent.trim() ? safeLine(meta.userAgent, 80) : null;
     if (ua) entry.userAgent = ua;
+    const host = sanitizeClientHost(meta.host);
+    if (host) entry.host = host;
+    const processName = sanitizeClientProcess(meta.processName);
+    if (processName) entry.processName = processName;
+    const pid = sanitizeClientPid(meta.pid);
+    if (pid) entry.pid = pid;
   }
   return entry;
 }

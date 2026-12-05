@@ -10,6 +10,7 @@ import { ROLLOVER_MIN_JUMP_MS, remapHeld } from './rollover.js';
 import { decideBand, decideSessionBurn, normalizeSessionBurn, decideWeeklyBurn, normalizeWeeklyBurn, pressureOf, pressureRank, assertNever } from './band-decision.js';
 import { BurnRateLearner, ConcurrencyLearner, scoreCandidate, ADAPTIVE_DEFAULTS } from './adaptive-distribution.js';
 import { safeLine } from './safe-text.js';
+import { sanitizeClientHost, sanitizeClientProcess, sanitizeClientPid } from './access-control.js';
 import { isAutoResetConfigured, resolveResetThreshold, isCodexAccountNearLimit, triggerCodexAutoReset } from './codex-reset.js';
 import { stableAccountKey } from './account-id.js';
 import { CircuitBreaker } from './circuit-breaker.js';
@@ -3903,6 +3904,9 @@ export class AccountManager {
       const project = details.project || null;
       const ip = typeof details.ip === 'string' && details.ip.trim() ? safeLine(details.ip, 64) || null : null;
       const userAgent = typeof details.userAgent === 'string' && details.userAgent.trim() ? safeLine(details.userAgent, 80) || null : null;
+      const host = sanitizeClientHost(details.host);
+      const processName = sanitizeClientProcess(details.processName);
+      const pid = sanitizeClientPid(details.pid);
       const delta = {
         requests: 1,
         inputTokens: input,
@@ -3914,7 +3918,7 @@ export class AccountManager {
 
       // Attribution byClient (bounded at MAX_CLIENTS_PER_ACCOUNT; overflow folds into OVERFLOW_KEY)
       if (!account.usage.byClient) account.usage.byClient = {};
-      addBoundedUsageBucket(account.usage.byClient, client, MAX_CLIENTS_PER_ACCOUNT, delta, now, { ip, userAgent });
+      addBoundedUsageBucket(account.usage.byClient, client, MAX_CLIENTS_PER_ACCOUNT, delta, now, { ip, userAgent, host, processName, pid });
 
       // Attribution byModel (bounded at MAX_MODELS_PER_ACCOUNT; overflow folds into OVERFLOW_KEY)
       if (!account.usage.byModel) account.usage.byModel = {};
@@ -3957,6 +3961,9 @@ export class AccountManager {
           if (project) sessStats.project = project;
           if (ip) sessStats.lastIp = ip;
           if (userAgent) sessStats.userAgent = userAgent;
+          if (host) sessStats.host = host;
+          if (processName) sessStats.processName = processName;
+          if (pid) sessStats.pid = pid;
           sessStats.lastUsed = now;
 
           account._sessionOrder.delete(safeSessId);
@@ -3978,6 +3985,9 @@ export class AccountManager {
         client,
         ...(ip ? { ip } : {}),
         ...(userAgent ? { userAgent } : {}),
+        ...(host ? { host } : {}),
+        ...(processName ? { processName } : {}),
+        ...(pid ? { pid } : {}),
         sessionId: sessionId || null,
         sessionTitle: sessionTitle || null,
         project: project || null,

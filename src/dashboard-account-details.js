@@ -121,6 +121,20 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
     if (src === 'dashboard-test') return 'dashboard-test';
     return null;
   }
+  function hostIpLabel(host, ip) {
+    const h = typeof host === 'string' && host.trim() ? host.trim() : null;
+    const a = typeof ip === 'string' && ip.trim() ? ip.trim() : null;
+    if (h && a && h !== a) return h + ' (' + a + ')';
+    return h || a || null;
+  }
+  function processLabel(processName, pid) {
+    const p = typeof processName === 'string' && processName.trim() ? processName.trim() : null;
+    const n = Number.isInteger(pid) && pid > 0 ? pid : null;
+    if (p && n) return p + ' (pid ' + n + ')';
+    if (p) return p;
+    if (n) return 'pid ' + n;
+    return null;
+  }
   function section(parent, title) {
     const node = el('section', 'account-details-section');
     node.appendChild(el('h4', '', title));
@@ -414,9 +428,12 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
         : (Array.isArray(a.usedBy) ? a.usedBy.map(c => ({ client: c, at: null })) : []);
       for (const lease of leases) {
         const parts = ['agylb lease', lease.client || '—'];
-        if (lease.ip) parts.push(lease.ip);
+        const hostIp = hostIpLabel(lease.host, lease.ip);
+        if (hostIp) parts.push(hostIp);
+        const proc = processLabel(lease.processName, lease.pid);
         const uaShort = shortAgent(lease.userAgent);
-        if (uaShort) parts.push(uaShort);
+        if (proc) parts.push(proc);
+        else if (uaShort) parts.push(uaShort);
         if (lease.at) parts.push(formatAgo(lease.at));
         liveBox.appendChild(el('span', 'account-details-tag live', parts.join(' · ')));
         liveItems++;
@@ -439,6 +456,9 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
             tokens: inTok + outTok,
             lastAt: stamp(c.lastAt),
             ip: c.lastIp || null,
+            host: c.host || null,
+            processName: c.processName || null,
+            pid: Number.isInteger(c.pid) ? c.pid : null,
             ua: shortAgent(c.userAgent),
             source: sourceLabel(c.source),
           });
@@ -447,12 +467,15 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
         const byName = new Map();
         for (const ev of agyAccountEvents) {
           const name = ev.client || '—';
-          const prev = byName.get(name) || { name, requests: 0, tokens: 0, lastAt: null, ip: null, ua: null, source: null };
+          const prev = byName.get(name) || { name, requests: 0, tokens: 0, lastAt: null, ip: null, host: null, processName: null, pid: null, ua: null, source: null };
           prev.requests += 1;
           const evTs = stamp(ev.at);
           if (evTs !== null && (prev.lastAt === null || evTs >= prev.lastAt)) {
             prev.lastAt = evTs;
             if (ev.ip) prev.ip = ev.ip;
+            if (ev.host) prev.host = ev.host;
+            if (ev.processName) prev.processName = ev.processName;
+            if (Number.isInteger(ev.pid)) prev.pid = ev.pid;
             const uaShort = shortAgent(ev.userAgent);
             if (uaShort) prev.ua = uaShort;
             const srcLbl = sourceLabel(ev.source);
@@ -472,6 +495,9 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
           tokens: tok,
           lastAt: stamp(c.lastUsed),
           ip: c.lastIp || null,
+          host: c.host || null,
+          processName: c.processName || null,
+          pid: Number.isInteger(c.pid) ? c.pid : null,
           ua: shortAgent(c.userAgent),
           source: null,
         });
@@ -500,8 +526,13 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
         track.appendChild(fill);
         item.appendChild(track);
         const metaRow = el('div', 'account-details-consumer-meta');
-        if (row.ip) metaRow.appendChild(el('span', 'account-details-tag', row.ip));
-        if (row.ua) metaRow.appendChild(el('span', 'account-details-tag', row.ua));
+        const hostIp = hostIpLabel(row.host, row.ip);
+        if (hostIp) metaRow.appendChild(el('span', 'account-details-tag', hostIp));
+        const proc = processLabel(row.processName, row.pid);
+        if (proc) metaRow.appendChild(el('span', 'account-details-tag', proc));
+        if (row.ua && (!row.processName || !row.ua.toLowerCase().startsWith(row.processName.toLowerCase()))) {
+          metaRow.appendChild(el('span', 'account-details-tag', row.ua));
+        }
         if (row.source) metaRow.appendChild(el('span', 'account-details-tag', row.source));
         if (row.lastAt !== null) metaRow.appendChild(el('span', '', formatAgo(row.lastAt)));
         if (metaRow.children.length) item.appendChild(metaRow);
@@ -533,7 +564,10 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
         info(sessBox, sessionEntries.slice(0, 8).map(([sid, s]) => {
           const title = s.title || s.project || sid.slice(0, 12);
           const parts = [s.client || '—'];
-          if (s.lastIp) parts.push(s.lastIp);
+          const hostIp = hostIpLabel(s.host, s.lastIp);
+          if (hostIp) parts.push(hostIp);
+          const proc = processLabel(s.processName, s.pid);
+          if (proc) parts.push(proc);
           if (s.project && s.title) parts.push(s.project);
           parts.push(formatNumber(s.totalTokens || 0) + ' tok');
           return [title, parts.join(' · ')];
@@ -605,9 +639,12 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
     for (const e of recent) {
       const item = el('div', 'account-details-event', e.model || tr('Zapytanie API', 'API request'));
       const parts = [date(e.at || e.timestamp), e.client || '—'];
-      if (e.ip) parts.push(e.ip);
+      const hostIp = hostIpLabel(e.host, e.ip);
+      if (hostIp) parts.push(hostIp);
+      const proc = processLabel(e.processName, e.pid);
       const uaShort = shortAgent(e.userAgent);
-      if (uaShort) parts.push(uaShort);
+      if (proc) parts.push(proc);
+      else if (uaShort) parts.push(uaShort);
       if (!agy && e.project) parts.push(e.project);
       parts.push(agy ? e.outcome : formatNumber(e.totalTokens || 0) + ' tok');
       item.appendChild(el('small', '', parts.join(' · ')));

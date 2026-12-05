@@ -257,8 +257,13 @@ if [ -n "$LB_KEY" ] && { [ -z "$LB_URL" ] || [ "$LB_URL" = "$_UNSET_URL_MARKER" 
 fi
 if [ -n "$LB_KEY" ]; then
   # Klucz w nagłówku przez stdin, nie w argumentach; tokenu konta nie wypisujemy.
-  POOL_REPLY="$(printf 'header = "x-api-key: %s"\n' "$LB_KEY" \
-    | curl -s -m 10 -K - -w '\n%{http_code}' "$LB_URL/agy/credential" 2>/dev/null || true)"
+  _AGY_HOST="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-64 || true)"
+  POOL_REPLY="$({
+    printf 'header = "x-api-key: %s"\n' "$LB_KEY"
+    printf 'header = "X-AgentLB-Process: agy-setup"\n'
+    printf 'header = "X-AgentLB-Pid: %s"\n' "$$"
+    [ -n "$_AGY_HOST" ] && printf 'header = "X-AgentLB-Host: %s"\n' "$_AGY_HOST"
+  } | curl -s -m 10 -K - -w '\n%{http_code}' "$LB_URL/agy/credential" 2>/dev/null || true)"
   POOL_CODE="$(printf '%s' "$POOL_REPLY" | tail -n 1)"
   case "$POOL_CODE" in
     200) POOL_ACCOUNT="$(printf '%s' "$POOL_REPLY" | sed '$d' | "$VENV/bin/python" -c 'import json,sys; print(json.load(sys.stdin)["account"]["email"])' 2>/dev/null || true)"
@@ -359,7 +364,7 @@ if [ "$POOL_SAVE" = "1" ] && [ -n "$LB_KEY" ]; then
   cat > "$REPORT" <<'PYREPORT'
 #!/usr/bin/env python3
 """Zgłasza agent-lb limity konta Google z 'agy' (bez wypisywania tokenów)."""
-import base64, json, os, re, subprocess, sys, time, urllib.request
+import base64, json, os, re, socket, subprocess, sys, time, urllib.request
 from datetime import datetime
 
 HOME = os.path.expanduser("~")
@@ -429,8 +434,15 @@ def main():
             continue
         reset = datetime.fromisoformat(q["resetTime"].replace("Z", "+00:00")).timestamp() * 1000
         models.append({"label": info["displayName"], "remaining": q["remainingFraction"], "resetAt": int(reset)})
-    post(LB + "/agy/usage", {"email": email, "models": models, "subscription": subscription},
-         {"x-api-key": KEY, "Content-Type": "application/json"})
+    lb_headers = {"x-api-key": KEY, "Content-Type": "application/json", "X-AgentLB-Process": "agybridge-quota", "X-AgentLB-Pid": str(os.getpid())}
+    try:
+        lb_raw_host = socket.gethostname() or ""
+    except OSError:
+        lb_raw_host = ""
+    lb_host = re.sub(r"[^A-Za-z0-9._-]", "", lb_raw_host)[:64]
+    if lb_host:
+        lb_headers["X-AgentLB-Host"] = lb_host
+    post(LB + "/agy/usage", {"email": email, "models": models, "subscription": subscription}, lb_headers)
 
 
 main()

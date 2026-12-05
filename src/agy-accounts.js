@@ -21,7 +21,13 @@ import { homedir, tmpdir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
 import { getConfigPath } from './config.js';
 import { readControlBody } from './control-body.js';
-import { relayPolicyAllowed, extractRequestSource } from './access-control.js';
+import {
+  relayPolicyAllowed,
+  extractRequestSource,
+  sanitizeClientHost,
+  sanitizeClientProcess,
+  sanitizeClientPid,
+} from './access-control.js';
 import { readAgyStorage, writeAgyStorage, readAgyStorageAsync, prepareAgyStorageWriteAsync, syncAgyDirAsync } from './agy-storage.js';
 import { safeAgyLink } from './agy-diagnostics.js';
 import { safeLine } from './safe-text.js';
@@ -80,6 +86,21 @@ function mergeAgyClientEntry(target, source) {
   const srcSource = sanitizeAgySource(source?.source);
   const finalSource = sourceNewer ? (srcSource || prevSource) : (prevSource || srcSource);
   if (finalSource) out.source = finalSource;
+
+  const prevHost = sanitizeClientHost(target?.host);
+  const srcHost = sanitizeClientHost(source?.host);
+  const finalHost = sourceNewer ? (srcHost || prevHost) : (prevHost || srcHost);
+  if (finalHost) out.host = finalHost;
+
+  const prevProc = sanitizeClientProcess(target?.processName);
+  const srcProc = sanitizeClientProcess(source?.processName);
+  const finalProc = sourceNewer ? (srcProc || prevProc) : (prevProc || srcProc);
+  if (finalProc) out.processName = finalProc;
+
+  const prevPid = sanitizeClientPid(target?.pid);
+  const srcPid = sanitizeClientPid(source?.pid);
+  const finalPid = sourceNewer ? (srcPid || prevPid) : (prevPid || srcPid);
+  if (finalPid) out.pid = finalPid;
 
   return out;
 }
@@ -478,6 +499,12 @@ export class AgyAccountStore {
       if (userAgent) row.userAgent = userAgent;
       const source = sanitizeAgySource(e?.source);
       if (source) row.source = source;
+      const host = sanitizeClientHost(e?.host);
+      if (host) row.host = host;
+      const processName = sanitizeClientProcess(e?.processName);
+      if (processName) row.processName = processName;
+      const pid = sanitizeClientPid(e?.pid);
+      if (pid) row.pid = pid;
       return row;
     });
   }
@@ -729,6 +756,9 @@ export class AgyAccountStore {
         at: s.at || null,
         ...(s.ip ? { ip: s.ip } : {}),
         ...(s.userAgent ? { userAgent: s.userAgent } : {}),
+        ...(s.host ? { host: s.host } : {}),
+        ...(s.processName ? { processName: s.processName } : {}),
+        ...(s.pid ? { pid: s.pid } : {}),
       });
     }
     return this.data.accounts.map((a, index) => ({
@@ -1007,6 +1037,9 @@ export class AgyAccountStore {
           lastIp: sanitizeAgyIp(meta.ip),
           userAgent: sanitizeAgyUa(meta.userAgent),
           source: sanitizeAgySource(meta.source),
+          host: sanitizeClientHost(meta.host),
+          processName: sanitizeClientProcess(meta.processName),
+          pid: sanitizeClientPid(meta.pid),
         },
       };
       stats.byClient = mergeAgyByClient(stats.byClient, clientDelta);
@@ -1056,11 +1089,17 @@ export class AgyAccountStore {
     const now = this.now();
     const ip = sanitizeAgyIp(meta?.ip);
     const userAgent = sanitizeAgyUa(meta?.userAgent);
+    const host = sanitizeClientHost(meta?.host);
+    const processName = sanitizeClientProcess(meta?.processName);
+    const pid = sanitizeClientPid(meta?.pid);
     this.stations.set(client || 'anonymous', {
       accountId: account.id,
       at: now,
       ...(ip ? { ip } : {}),
       ...(userAgent ? { userAgent } : {}),
+      ...(host ? { host } : {}),
+      ...(processName ? { processName } : {}),
+      ...(pid ? { pid } : {}),
     });
     account.lastUsedAt = now;
     return { account: { id: account.id, email: account.email }, token: account.token };

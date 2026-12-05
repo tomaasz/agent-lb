@@ -358,6 +358,9 @@ export async function handleAgyCompletion(req, res, {
         outcome, status, durationMs: Date.now() - started,
         ...(sourceMeta?.ip ? { ip: sourceMeta.ip } : {}),
         ...(sourceMeta?.userAgent ? { userAgent: sourceMeta.userAgent } : {}),
+        ...(sourceMeta?.host ? { host: sourceMeta.host } : {}),
+        ...(sourceMeta?.processName ? { processName: sourceMeta.processName } : {}),
+        ...(sourceMeta?.pid ? { pid: sourceMeta.pid } : {}),
         source: 'gateway',
         ...(retryAt ? { retryAt } : {}) }, { defer: true });
       try {
@@ -414,6 +417,9 @@ export async function handleAgyCompletion(req, res, {
           client,
           ip: sourceMeta?.ip || null,
           userAgent: sourceMeta?.userAgent || null,
+          host: sourceMeta?.host || null,
+          processName: sourceMeta?.processName || null,
+          pid: sourceMeta?.pid || null,
           source: 'gateway',
         });
         event('success', 200);

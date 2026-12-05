@@ -166,6 +166,24 @@ def create_ssl_context() -> ssl.SSLContext:
     return ctx
 
 
+def _client_metadata_headers(process_name: str = "agylb") -> dict[str, str]:
+    headers: dict[str, str] = {}
+    try:
+        raw_host = socket.gethostname() or ""
+    except OSError:
+        raw_host = ""
+    host = re.sub(r"[^A-Za-z0-9._-]", "", raw_host)[:64]
+    if host:
+        headers["X-AgentLB-Host"] = host
+    proc = re.sub(r"[\r\n\x00-\x1f\x7f]+", " ", process_name or "").strip()[:64]
+    if proc:
+        headers["X-AgentLB-Process"] = proc
+    pid = os.getpid()
+    if isinstance(pid, int) and pid > 0:
+        headers["X-AgentLB-Pid"] = str(pid)
+    return headers
+
+
 class PoolClient:
     """Persistent TLS/HTTP keep-alive client for AgentLB (zero redirects, 1 MiB cap)."""
 
@@ -227,6 +245,7 @@ class PoolClient:
             "x-api-key": self.key,
             "Connection": "keep-alive",
             "Accept": "application/json",
+            **_client_metadata_headers("agylb"),
         }
         if data is not None:
             headers["Content-Type"] = "application/json"

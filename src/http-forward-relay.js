@@ -4,7 +4,7 @@
 
 import http from "node:http";
 import https from "node:https";
-import { safeKeyEqual } from "./access-control.js";
+import { safeKeyEqual, CLIENT_METADATA_HEADERS } from "./access-control.js";
 import {
   forwardRefusal,
   guardedLookup,
@@ -121,7 +121,13 @@ export function relayStream(req, res, upstream, sx, proxyConfig) {
       continue;
     }
     // Proxy-only headers never belong to the upstream identity.
-    if (lk === "x-api-key" || lk === "proxy-authorization") continue;
+    if (
+      lk === "x-api-key" ||
+      lk === "proxy-authorization" ||
+      CLIENT_METADATA_HEADERS.has(lk)
+    ) {
+      continue;
+    }
     const forwarded = relayHeaderValue(lk, value, proxyConfig);
     if (forwarded !== undefined) headers[key] = forwarded;
   }
@@ -245,7 +251,13 @@ export function relayHttpForward(req, res) {
     ) {
       continue;
     }
-    if (lk === "x-api-key" || lk === "proxy-authorization") continue;
+    if (
+      lk === "x-api-key" ||
+      lk === "proxy-authorization" ||
+      CLIENT_METADATA_HEADERS.has(lk)
+    ) {
+      continue;
+    }
     headers[key] = value;
   }
 

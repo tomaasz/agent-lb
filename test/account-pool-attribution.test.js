@@ -3,10 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { EventEmitter } from 'node:events';
-import { extractRequestSource } from '../src/access-control.js';
+import { extractRequestSource, CLIENT_METADATA_HEADERS } from '../src/access-control.js';
 import { AccountManager } from '../src/account-manager.js';
 import { AgyAccountStore, handleAgyRoute } from '../src/agy-accounts.js';
+import { createProxyServer } from '../src/server.js';
+import { relayStream } from '../src/http-forward-relay.js';
 import { sanitizeAgyForViewer, sanitizeStatusForViewer } from '../src/viewer-sanitizer.js';
 
 function makeAgyToken(email) {
@@ -51,6 +54,38 @@ test('extractRequestSource respects trustedProxies and sanitizes user-agent', ()
   assert.equal(s2.ip, '198.51.100.42');
   assert.equal(s2.userAgent.length, 80);
   assert.ok(s2.userAgent.startsWith('jcode/0.5.0 '));
+  assert.equal(s2.host, null);
+  assert.equal(s2.processName, null);
+  assert.equal(s2.pid, null);
+
+  const metaReq = {
+    socket: { remoteAddress: '10.0.0.5' },
+    headers: {
+      'user-agent': 'Python-urllib/3.12',
+      'x-agentlb-host': 'dev-node-01.lan',
+      'x-agentlb-process': 'agylb\r\n/run',
+      'x-agentlb-pid': '4242',
+    },
+  };
+  const s3 = extractRequestSource(metaReq, []);
+  assert.equal(s3.host, 'dev-node-01.lan');
+  assert.equal(s3.processName, 'agylb /run');
+  assert.equal(s3.pid, 4242);
+
+  // Reject malformed hostnames and invalid PIDs
+  const badReq = {
+    socket: { remoteAddress: '10.0.0.5' },
+    headers: {
+      'x-agentlb-host': 'bad host/<script>',
+      'x-agentlb-pid': '0',
+    },
+  };
+  const s4 = extractRequestSource(badReq, []);
+  assert.equal(s4.host, null);
+  assert.equal(s4.pid, null);
+  assert.ok(CLIENT_METADATA_HEADERS.has('x-agentlb-host'));
+  assert.ok(CLIENT_METADATA_HEADERS.has('x-agentlb-process'));
+  assert.ok(CLIENT_METADATA_HEADERS.has('x-agentlb-pid'));
 });
 
 test('AccountManager tracks IP and userAgent per client, session, and recent entry and restores them', () => {
@@ -65,16 +100,28 @@ test('AccountManager tracks IP and userAgent per client, session, and recent ent
     sessionTitle: 'Pool attribution',
     ip: '100.64.0.12',
     userAgent: 'claude-cli/2.1.280 (external, sdk-cli)',
+    host: 'workstation-host-01',
+    processName: 'claude',
+    pid: 13579,
   });
 
   const status = mgr.getStatus();
   const usage = status.accounts[0].usage;
   assert.equal(usage.byClient['workstation-a'].lastIp, '100.64.0.12');
   assert.equal(usage.byClient['workstation-a'].userAgent, 'claude-cli/2.1.280 (external, sdk-cli)');
+  assert.equal(usage.byClient['workstation-a'].host, 'workstation-host-01');
+  assert.equal(usage.byClient['workstation-a'].processName, 'claude');
+  assert.equal(usage.byClient['workstation-a'].pid, 13579);
   assert.equal(usage.bySession['sess-1'].lastIp, '100.64.0.12');
   assert.equal(usage.bySession['sess-1'].userAgent, 'claude-cli/2.1.280 (external, sdk-cli)');
+  assert.equal(usage.bySession['sess-1'].host, 'workstation-host-01');
+  assert.equal(usage.bySession['sess-1'].processName, 'claude');
+  assert.equal(usage.bySession['sess-1'].pid, 13579);
   assert.equal(usage.recent[0].ip, '100.64.0.12');
   assert.equal(usage.recent[0].userAgent, 'claude-cli/2.1.280 (external, sdk-cli)');
+  assert.equal(usage.recent[0].host, 'workstation-host-01');
+  assert.equal(usage.recent[0].processName, 'claude');
+  assert.equal(usage.recent[0].pid, 13579);
 
   const exported = mgr.exportQuotaState();
   const mgr2 = new AccountManager([{ name: 'claude-1', token: 'tok', provider: 'anthropic' }]);
@@ -82,11 +129,14 @@ test('AccountManager tracks IP and userAgent per client, session, and recent ent
   const restored = mgr2.getStatus().accounts[0].usage;
   assert.equal(restored.byClient['workstation-a'].lastIp, '100.64.0.12');
   assert.equal(restored.byClient['workstation-a'].userAgent, 'claude-cli/2.1.280 (external, sdk-cli)');
+  assert.equal(restored.byClient['workstation-a'].host, 'workstation-host-01');
+  assert.equal(restored.byClient['workstation-a'].processName, 'claude');
+  assert.equal(restored.byClient['workstation-a'].pid, 13579);
 
-  // Viewer sanitizer must never expose client usage, IPs, or user agents.
+  // Viewer sanitizer must never expose client usage, IPs, hostnames, processes, or user agents.
   const viewerStatus = sanitizeStatusForViewer(status, { viewerUser: { username: 'v' } });
   const viewerJson = JSON.stringify(viewerStatus);
-  assert.doesNotMatch(viewerJson, /100\.64\.0\.12|workstation-a|claude-cli/);
+  assert.doesNotMatch(viewerJson, /100\.64\.0\.12|workstation-a|workstation-host-01|13579|claude-cli/);
 });
 
 test('AgyAccountStore persists per-client stats with IP/UA, bounds cardinality, and survives async flush', async () => {
@@ -107,6 +157,9 @@ test('AgyAccountStore persists per-client stats with IP/UA, bounds cardinality, 
       client: 'jcode-workstation',
       ip: '100.64.1.9',
       userAgent: 'jcode/0.6.0',
+      host: 'build-box-02',
+      processName: 'jcode',
+      pid: 7788,
       source: 'gateway',
     });
     store.recordRequest(acc.id, { inputTokens: 10, outputTokens: 5 }, {
@@ -129,6 +182,9 @@ test('AgyAccountStore persists per-client stats with IP/UA, bounds cardinality, 
     assert.equal(listed.stats.byClient['jcode-workstation'].outputTokens, 60);
     assert.equal(listed.stats.byClient['jcode-workstation'].lastIp, '100.64.1.9');
     assert.equal(listed.stats.byClient['jcode-workstation'].userAgent, 'jcode/0.6.0');
+    assert.equal(listed.stats.byClient['jcode-workstation'].host, 'build-box-02');
+    assert.equal(listed.stats.byClient['jcode-workstation'].processName, 'jcode');
+    assert.equal(listed.stats.byClient['jcode-workstation'].pid, 7788);
     assert.equal(listed.stats.byClient['jcode-workstation'].source, 'gateway');
 
     // Enforce 64-client cap; excess clients fold into (other)
@@ -168,6 +224,9 @@ test('AGY credential relay records activeLeases with IP/UA without corrupting ev
     req.headers = {
       'x-forwarded-for': '100.64.9.15',
       'user-agent': 'Python-urllib/3.12',
+      'x-agentlb-host': 'station-b-host',
+      'x-agentlb-process': 'agylb',
+      'x-agentlb-pid': '9001',
     };
     const res = captureRes();
 
@@ -188,20 +247,137 @@ test('AGY credential relay records activeLeases with IP/UA without corrupting ev
     assert.equal(listed.activeLeases[0].client, 'workstation-b');
     assert.equal(listed.activeLeases[0].ip, '100.64.9.15');
     assert.equal(listed.activeLeases[0].userAgent, 'Python-urllib/3.12');
+    assert.equal(listed.activeLeases[0].host, 'station-b-host');
+    assert.equal(listed.activeLeases[0].processName, 'agylb');
+    assert.equal(listed.activeLeases[0].pid, 9001);
 
     // Credential relay must not overwrite the latest gateway health outcome.
     assert.equal(store.data.events.at(-1).outcome, 'success');
 
-    // Viewer sanitizer must strip activeLeases, byClient, IPs, UAs, and events.
+    // Viewer sanitizer must strip activeLeases, byClient, IPs, hostnames, processes, UAs, and events.
     const viewerPayload = sanitizeAgyForViewer({
       accounts: [listed],
       events: store.data.events,
       queue: [{ accountId: acc.id, active: 1, queued: 0, clients: ['workstation-b'] }],
     });
     const viewerJson = JSON.stringify(viewerPayload);
-    assert.doesNotMatch(viewerJson, /workstation-b|100\.64\.9\.15|Python-urllib|activeLeases/);
+    assert.doesNotMatch(viewerJson, /workstation-b|station-b-host|9001|100\.64\.9\.15|Python-urllib|activeLeases/);
   } finally {
     await store.flush();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('proxy strips X-AgentLB-Host/Process/Pid before forwarding upstream while recording them locally', async () => {
+  let receivedUpstreamHeaders = null;
+  const upstream = http.createServer((req, res) => {
+    receivedUpstreamHeaders = { ...req.headers };
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-4-6',
+      content: [{ type: 'text', text: 'ok' }],
+      usage: { input_tokens: 12, output_tokens: 8 },
+    }));
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const mgr = new AccountManager([{
+    name: 'mock-claude',
+    provider: 'anthropic',
+    type: 'apikey',
+    apiKey: 'sk-ant-test-key',
+    upstream: upstreamUrl,
+  }]);
+  const proxy = createProxyServer(mgr, {
+    proxy: {
+      apiKey: 'admin-key',
+      clientKeys: [{ name: 'ws-meta', key: 'ck-meta' }],
+    },
+  }, {});
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+
+  try {
+    const resp = await fetch(`http://127.0.0.1:${proxy.address().port}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': 'ck-meta',
+        'user-agent': 'claude-cli/2.1.280',
+        'x-agentlb-host': 'dev-host-secret',
+        'x-agentlb-process': 'claude',
+        'x-agentlb-pid': '54321',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-6',
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(resp.status, 200);
+    await resp.json();
+
+    assert.ok(receivedUpstreamHeaders);
+    assert.equal(receivedUpstreamHeaders['x-agentlb-host'], undefined);
+    assert.equal(receivedUpstreamHeaders['x-agentlb-process'], undefined);
+    assert.equal(receivedUpstreamHeaders['x-agentlb-pid'], undefined);
+
+    const acc = mgr.getStatus().accounts[0];
+    assert.equal(acc.usage.byClient['ws-meta'].host, 'dev-host-secret');
+    assert.equal(acc.usage.byClient['ws-meta'].processName, 'claude');
+    assert.equal(acc.usage.byClient['ws-meta'].pid, 54321);
+    assert.equal(acc.usage.recent[0].host, 'dev-host-secret');
+    assert.equal(acc.usage.recent[0].processName, 'claude');
+    assert.equal(acc.usage.recent[0].pid, 54321);
+  } finally {
+    proxy.healthChecker?.stop?.();
+    proxy.closeAllConnections?.();
+    upstream.closeAllConnections?.();
+    await new Promise((r) => proxy.close(r));
+    await new Promise((r) => upstream.close(r));
+  }
+});
+
+test('relayStream strips X-AgentLB-Host/Process/Pid before relaying upstream', async () => {
+  let receivedHeaders = null;
+  const upstream = http.createServer((req, res) => {
+    receivedHeaders = { ...req.headers };
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('ok');
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const relayServer = http.createServer((req, res) => {
+    relayStream(req, res, upstreamUrl, null, {});
+  });
+  await new Promise((r) => relayServer.listen(0, '127.0.0.1', r));
+
+  try {
+    const resp = await fetch(`http://127.0.0.1:${relayServer.address().port}/v1/test`, {
+      headers: {
+        'x-api-key': 'ck-secret',
+        'x-agentlb-host': 'relay-host',
+        'x-agentlb-process': 'relay-proc',
+        'x-agentlb-pid': '999',
+        'x-custom-pass': 'keep-me',
+      },
+    });
+    assert.equal(resp.status, 200);
+    assert.equal(await resp.text(), 'ok');
+    assert.ok(receivedHeaders);
+    assert.equal(receivedHeaders['x-api-key'], undefined);
+    assert.equal(receivedHeaders['x-agentlb-host'], undefined);
+    assert.equal(receivedHeaders['x-agentlb-process'], undefined);
+    assert.equal(receivedHeaders['x-agentlb-pid'], undefined);
+    assert.equal(receivedHeaders['x-custom-pass'], 'keep-me');
+  } finally {
+    relayServer.closeAllConnections?.();
+    upstream.closeAllConnections?.();
+    await new Promise((r) => relayServer.close(r));
+    await new Promise((r) => upstream.close(r));
   }
 });

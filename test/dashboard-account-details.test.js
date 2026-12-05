@@ -336,6 +336,9 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
             outputTokens: 1500,
             lastAt: time - 60_000,
             lastIp: '100.64.0.10',
+            host: 'build-box-01',
+            processName: 'jcode',
+            pid: 4321,
             userAgent: 'jcode/0.6.0 (linux-x64)',
             source: 'gateway',
           },
@@ -350,7 +353,7 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
           },
         },
       },
-      activeLeases: [{ client: 'workstation-b', at: time - 30_000, ip: '100.64.0.99', userAgent: 'Python-urllib/3.12' }],
+      activeLeases: [{ client: 'workstation-b', at: time - 30_000, ip: '100.64.0.99', host: 'workstation-b.lan', processName: 'agylb', pid: 8812, userAgent: 'Python-urllib/3.12' }],
     }],
     anthropic: [{
       id: 'claude-1',
@@ -423,11 +426,11 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
   const agyText = nodes.accountDetailsBody.textContent;
   assert.match(agyText, /Kto zużywa to konto/);
   assert.match(agyText, /W toku \(1\), Kolejka \(2\): jcode-workstation/);
-  assert.match(agyText, /agylb lease · workstation-b · 100\.64\.0\.99 · Python-urllib\/3\.12/);
+  assert.match(agyText, /agylb lease · workstation-b · workstation-b\.lan \(100\.64\.0\.99\) · agylb \(pid 8812\)/);
   assert.match(agyText, /jcode-workstation/);
   assert.match(agyText, /85% · 8500 tok · 10 zap\./);
-  assert.match(agyText, /100\.64\.0\.10/);
-  assert.match(agyText, /jcode\/0\.6\.0/);
+  assert.match(agyText, /build-box-01 \(100\.64\.0\.10\)/);
+  assert.match(agyText, /jcode \(pid 4321\)/);
   assert.match(agyText, /ci-runner/);
   assert.match(agyText, /15% · 1500 tok · 2 zap\./);
   assert.match(agyText, /Dzierżawy agylb łączą się bezpośrednio z Google/);

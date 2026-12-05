@@ -780,6 +780,40 @@ class Phase10AgylbTests(unittest.TestCase):
         finally:
             self._stop_server(server, thread)
 
+    def test_pool_client_sends_agentlb_metadata_headers(self):
+        seen_headers = []
+
+        class MetaHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                seen_headers.append({
+                    "host": self.headers.get("X-AgentLB-Host"),
+                    "process": self.headers.get("X-AgentLB-Process"),
+                    "pid": self.headers.get("X-AgentLB-Pid"),
+                })
+                payload = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server, thread, url = self._start_http11_server(MetaHandler)
+        try:
+            with patch.object(agylb.socket, "gethostname", return_value="workstation-01.lan"):
+                with agylb.PoolClient(url, "station-meta-key") as client:
+                    client.request_json("/agy/credential")
+            self.assertEqual(len(seen_headers), 1)
+            self.assertEqual(seen_headers[0]["host"], "workstation-01.lan")
+            self.assertEqual(seen_headers[0]["process"], "agylb")
+            self.assertEqual(seen_headers[0]["pid"], str(os.getpid()))
+        finally:
+            self._stop_server(server, thread)
+
     def test_pool_client_handles_http10_will_close_cleanly(self):
         class Http10Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.0"

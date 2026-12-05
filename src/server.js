@@ -103,6 +103,7 @@ import {
   resolveTrustedProxies,
   resolveClientIp,
   extractRequestSource,
+  CLIENT_METADATA_HEADERS,
 } from "./access-control.js";
 export {
   safeKeyEqual,
@@ -6230,6 +6231,9 @@ export function createProxyRequestListener({
         project,
         ip: requestSource.ip,
         userAgent: requestSource.userAgent,
+        host: requestSource.host,
+        processName: requestSource.processName,
+        pid: requestSource.pid,
         sessionTitle:
           (sessionId && hooks.sessionTitles?.get?.(sessionId)) || null,
       };
@@ -7288,10 +7292,9 @@ export async function forwardRequest(
     // Strip accept-encoding: Node fetch auto-decompresses, which would
     // mismatch the Content-Encoding header we forward to the client
     if (lk === "accept-encoding") continue;
-    // Headers configured as usage dimensions are addressed to this proxy and
-    // carry the operator's own labels (project, branch, team). They are
-    // consumed here, so they do not travel upstream.
-    if (ctx.stripHeaders?.has(lk)) continue;
+    // Proxy-only client metadata and usage-dimension headers are consumed here
+    // and must never travel upstream to Anthropic/OpenAI/Google.
+    if (CLIENT_METADATA_HEADERS.has(lk) || ctx.stripHeaders?.has(lk)) continue;
     headers[key] = value;
   }
 
