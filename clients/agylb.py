@@ -34,7 +34,7 @@ else:
     ctypes = None
     msvcrt = None
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 MAX_RESPONSE_BYTES = 1_048_576
 QUOTA = re.compile(r"RESOURCE_EXHAUSTED \(code 429\):\s*([^()\r\n]*quota[^()\r\n]*)", re.IGNORECASE)
 TOKEN_REL = Path(".gemini/antigravity-cli/antigravity-oauth-token")
@@ -625,6 +625,7 @@ def run_foreground_agy(command: str, args: list[str], env: dict, log: Path, lock
         os.close(gate_read)
         gate_read = None
         os.setpgid(pid, pid)
+        _write_lock_owner(lock_fd, child_pid=pid)
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             previous_handlers[sig] = signal.signal(sig, interrupted)
         foreground(pid)
@@ -644,10 +645,22 @@ def run_foreground_agy(command: str, args: list[str], env: dict, log: Path, lock
                 if waited:
                     if os.WIFSTOPPED(status):
                         # Preserve normal shell job control for Ctrl+Z / fg.
+                        child_termios = None
+                        with contextlib.suppress(OSError):
+                            child_termios = termios.tcgetattr(terminal)
+                            termios.tcsetattr(terminal, termios.TCSADRAIN, original)
                         foreground(previous_group)
                         os.kill(os.getpid(), signal.SIGSTOP)
-                        foreground(pid)
-                        send(signal.SIGCONT)
+                        if cancelled:
+                            # Woken up by SIGTERM+SIGCONT (e.g. from another agylb
+                            # closing a suspended session): never steal the TTY.
+                            send(signal.SIGCONT)
+                        else:
+                            if child_termios is not None:
+                                with contextlib.suppress(OSError):
+                                    termios.tcsetattr(terminal, termios.TCSADRAIN, child_termios)
+                            foreground(pid)
+                            send(signal.SIGCONT)
                     else:
                         quota = quota or (None if cancelled else watcher.check(drain=True))
                         code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
@@ -721,6 +734,7 @@ def run_agy(command: str, args: list[str], profile_home: Path, log: Path, lock_f
     else:
         proc = subprocess.Popen([command, "--log-file", str(log), *args], env=env, start_new_session=True, pass_fds=(lock_fd,))
         pid = proc.pid
+    _write_lock_owner(lock_fd, child_pid=pid)
     stop_at = None
     cancelled = None
     quota = None
@@ -864,6 +878,138 @@ def find_agy_command(real_home: Path) -> str | None:
     return None
 
 
+def _write_lock_owner(lock_fd: int, child_pid: int | None = None) -> None:
+    if os.name == "nt":
+        return
+    try:
+        payload = {
+            "pid": os.getpid(),
+            "pgid": os.getpgrp(),
+            "childPid": child_pid,
+            "startedAt": int(time.time()),
+        }
+        data = (json.dumps(payload) + "\n").encode("utf-8")
+        os.lseek(lock_fd, 0, os.SEEK_SET)
+        os.ftruncate(lock_fd, 0)
+        os.write(lock_fd, data)
+    except OSError:
+        pass
+
+
+def _read_lock_owner(profile: Path) -> dict | None:
+    lock_path = profile / "run.lock"
+    try:
+        raw = lock_path.read_bytes()[:4096].decode("utf-8", errors="ignore").strip()
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _posix_process_state(pid: int) -> str | None:
+    if os.name == "nt" or not isinstance(pid, int) or pid <= 1:
+        return None
+    proc_dir = Path(f"/proc/{pid}")
+    if proc_dir.exists():
+        try:
+            if proc_dir.stat().st_uid != os.getuid():
+                return None
+            stat_text = (proc_dir / "stat").read_text(encoding="utf-8", errors="ignore")
+            rparen = stat_text.rfind(")")
+            if rparen == -1:
+                return None
+            rest = stat_text[rparen + 1:].strip().split()
+            if not rest:
+                return None
+            # Defense-in-depth against PID reuse: verify cmdline looks like agylb/agy/python.
+            cmdline = (proc_dir / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").lower()
+            if cmdline and not any(tok in cmdline for tok in ("agylb", "agy", "python")):
+                return None
+            return rest[0]
+        except OSError:
+            return None
+    # Non-/proc POSIX fallback (e.g., macOS)
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "uid=,state=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        line = (out.stdout or "").strip()
+        if not line:
+            return None
+        parts = line.split()
+        if len(parts) < 2 or int(parts[0]) != os.getuid():
+            return None
+        return parts[1][0]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _find_stopped_lock_pids(owner: dict | None) -> list[int]:
+    if not isinstance(owner, dict):
+        return []
+    stopped: list[int] = []
+    for key in ("pid", "childPid"):
+        val = owner.get(key)
+        if isinstance(val, int) and val > 1 and val != os.getpid() and val not in stopped:
+            state = _posix_process_state(val)
+            if state in ("T", "t"):
+                stopped.append(val)
+    return stopped
+
+
+def _terminate_stopped_lock_holder(owner: dict | None, lock_file) -> bool:
+    if os.name == "nt" or not isinstance(owner, dict):
+        return False
+    targets: list[int] = []
+    for key in ("pid", "childPid"):
+        val = owner.get(key)
+        if isinstance(val, int) and val > 1 and val != os.getpid() and val not in targets:
+            if _posix_process_state(val) is not None:
+                targets.append(val)
+    if not targets:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+
+    # Send SIGTERM + SIGCONT so suspended agylb/agy wakes up, flushes state, and exits cleanly.
+    for target in targets:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(target, signal.SIGTERM)
+            os.kill(target, signal.SIGCONT)
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            time.sleep(0.05)
+
+    # Escalate to SIGKILL if still wedged after 3s.
+    for target in targets:
+        if _posix_process_state(target) is not None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(target, signal.SIGKILL)
+                os.kill(target, signal.SIGCONT)
+
+    kill_deadline = time.monotonic() + 1.5
+    while time.monotonic() < kill_deadline:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            time.sleep(0.05)
+    return False
+
+
 @contextlib.contextmanager
 def profile_lock(profile: Path):
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -888,8 +1034,110 @@ def profile_lock(profile: Path):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise LauncherError("agylb już działa w tym katalogu. Zakończ poprzednią sesję.") from None
+                owner = _read_lock_owner(profile)
+                stopped_pids = _find_stopped_lock_pids(owner)
+                if stopped_pids:
+                    primary_pid = stopped_pids[0]
+                    if sys.stdin.isatty() and sys.stdout.isatty():
+                        print(f"agylb: poprzednia sesja w tym katalogu jest wstrzymana w tle (Ctrl+Z, PID {primary_pid}).", file=sys.stderr)
+                        print("agylb: aby wrócić dokładnie do tamtej sesji, wpisz w terminalu: fg", file=sys.stderr)
+                        sys.stderr.flush()
+                        sys.stdout.flush()
+                        answer = input("Zakończyć wstrzymaną sesję i uruchomić agylb tutaj? [t/N] ").strip().lower()
+                        if answer in ("t", "tak", "y", "yes"):
+                            if not _terminate_stopped_lock_holder(owner, lock):
+                                raise LauncherError(
+                                    f"agylb już działa w tym katalogu — nie udało się zamknąć wstrzymanej sesji (PID {primary_pid})."
+                                ) from None
+                        else:
+                            raise LauncherError(
+                                f"agylb już działa w tym katalogu — poprzednia sesja jest wstrzymana (Ctrl+Z, PID {primary_pid}). Wpisz 'fg', aby wrócić."
+                            ) from None
+                    else:
+                        raise LauncherError(
+                            f"agylb już działa w tym katalogu — poprzednia sesja jest wstrzymana (Ctrl+Z, PID {primary_pid}). Wpisz 'fg', aby wrócić, albo zamknij ją (kill -TERM {primary_pid} && kill -CONT {primary_pid})."
+                        ) from None
+                else:
+                    holder_pid = owner.get("pid") if isinstance(owner, dict) and isinstance(owner.get("pid"), int) else None
+                    if holder_pid and _posix_process_state(holder_pid) is not None:
+                        raise LauncherError(f"agylb już działa w tym katalogu (PID {holder_pid}). Zakończ poprzednią sesję.") from None
+                    raise LauncherError("agylb już działa w tym katalogu. Zakończ poprzednią sesję.") from None
+            _write_lock_owner(lock.fileno())
             yield lock
+
+
+def normalize_resume_args(args: list[str]) -> tuple[list[str], bool, str | None]:
+    """Normalize --resume / -r / resume subcommand so bare resume continues the
+    most recent conversation (--continue), while explicit IDs pin the right account."""
+    out = list(args)
+    is_resume = False
+    conv_id: str | None = None
+
+    if out and out[0] == "resume":
+        is_resume = True
+        if len(out) >= 2 and not out[1].startswith("-"):
+            out[0] = "--resume"
+            conv_id = out[1]
+        else:
+            out[0] = "--continue"
+        return out, is_resume, conv_id
+
+    normalized: list[str] = []
+    i = 0
+    while i < len(out):
+        arg = out[i]
+        if arg in ("-c", "--continue"):
+            is_resume = True
+            normalized.append(arg)
+            i += 1
+            continue
+        if arg in ("-r", "--resume", "--conversation"):
+            is_resume = True
+            if i + 1 < len(out) and not out[i + 1].startswith("-"):
+                conv_id = out[i + 1]
+                normalized.append(arg)
+                normalized.append(out[i + 1])
+                i += 2
+            else:
+                # Bare --resume / -r without a conversation ID would make agy exit with
+                # "flag needs an argument"; map it seamlessly to --continue.
+                normalized.append("--continue")
+                i += 1
+            continue
+        matched_eq = False
+        for prefix in ("--resume=", "-r=", "--conversation="):
+            if arg.startswith(prefix):
+                is_resume = True
+                val = arg[len(prefix):].strip()
+                if val:
+                    conv_id = val
+                    normalized.append(arg)
+                else:
+                    normalized.append("--continue")
+                matched_eq = True
+                break
+        if matched_eq:
+            i += 1
+            continue
+        normalized.append(arg)
+        i += 1
+
+    return normalized, is_resume, conv_id
+
+
+def resolve_conversation_account(profile: Path, state: dict, conv_id: str | None) -> str | None:
+    if conv_id and "/" not in conv_id and "\\" not in conv_id and ".." not in conv_id and len(conv_id) <= 128:
+        known = state.get("knownAccountIds")
+        if isinstance(known, dict):
+            accounts_dir = profile / "accounts"
+            for acct_hash, acct_id in known.items():
+                if not isinstance(acct_hash, str) or not isinstance(acct_id, str):
+                    continue
+                conv_path = accounts_dir / acct_hash / "home" / ".gemini" / "antigravity-cli" / "brain" / conv_id
+                if conv_path.exists():
+                    return acct_id
+    current = state.get("conversationAccountId")
+    return current if isinstance(current, str) else None
 
 
 def skip_permissions_enabled(argv0: str | None = None) -> bool:
@@ -1360,12 +1608,12 @@ def main(args: list[str] | None = None) -> int:
     with profile_lock(profile) as lock, PoolClient(url, key) as pool_client:
         state_path = profile / "state.json"
         state = load_json(state_path)
-        resume = any(arg in ("-c", "--continue", "--conversation") or arg.startswith("--conversation=") for arg in args)
-        current = state.get("conversationAccountId") if resume else state.get("accountId")
+        args, resume, conv_id = normalize_resume_args(args)
+        current = resolve_conversation_account(profile, state, conv_id) if resume else state.get("accountId")
         endpoint = "/agy/credential" + ("?current=" + urllib.parse.quote(current, safe="") if isinstance(current, str) else "")
         account = pool_request(url, key, endpoint, client=pool_client)
         if resume and (state.get("rotationRequired") or (current and current != account["account"]["id"])):
-            raise LauncherError("Konto się zmieniło. Rozmowa pozostaje zapisana. Uruchom agylb bez --continue, aby zacząć nową.")
+            raise LauncherError("Konto się zmieniło. Rozmowa pozostaje zapisana. Uruchom agylb bez --continue/--resume, aby zacząć nową.")
         account_id = account["account"]["id"]
         account_hash = hashlib.sha256(account_id.encode()).hexdigest()[:24]
         profile_home = profile / "accounts" / account_hash / "home"
@@ -1380,6 +1628,14 @@ def main(args: list[str] | None = None) -> int:
         launch_args = apply_permission_flags(args, skip_permissions, vscode)
         state["accountId"] = account_id
         state["workspace"] = str(Path.cwd())
+        known_ids = state.get("knownAccountIds")
+        if not isinstance(known_ids, dict):
+            known_ids = {}
+        known_ids[account_hash] = account_id
+        if len(known_ids) > 20:
+            for stale_key in list(known_ids.keys())[:-20]:
+                known_ids.pop(stale_key, None)
+        state["knownAccountIds"] = known_ids
         if conversational:
             state["conversationAccountId"] = account_id
             state.pop("rotationRequired", None)

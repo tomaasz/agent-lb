@@ -411,6 +411,96 @@ else:
                 proc.kill()
             proc.communicate(timeout=5)
 
+    def test_bare_resume_and_resume_subcommand_continue_conversation_on_pinned_account(self):
+        first = self.run_cli()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        resumed_flag = self.run_cli('--resume')
+        self.assertEqual(resumed_flag.returncode, 0, resumed_flag.stderr)
+        resumed_short = self.run_cli('-r')
+        self.assertEqual(resumed_short.returncode, 0, resumed_short.stderr)
+        resumed_sub = self.run_cli('resume')
+        self.assertEqual(resumed_sub.returncode, 0, resumed_sub.stderr)
+        # Exhaust quota so pool rotates, and verify --resume refuses silently switching
+        self.assertEqual(self.run_cli(mode='quota').returncode, 75)
+        blocked = self.run_cli('--resume')
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn('Konto się zmieniło', blocked.stderr)
+
+    def test_suspended_ctrl_z_session_is_detected_and_recoverable_interactively(self):
+        # Seed a saved conversation first so --resume -> --continue verifies history continuity
+        self.assertEqual(self.run_cli().returncode, 0)
+        pid_file = self.root / 'stopped-child.pid'
+        proc = subprocess.Popen(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.work,
+            env={**self.env, 'STUB_MODE': 'hang', 'PID_FILE': str(pid_file)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while (not pid_file.exists() or not pid_file.read_text().strip()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(pid_file.exists())
+            child_pid = int(pid_file.read_text().strip())
+
+            # Simulate Ctrl+Z suspending both launcher and child in state T
+            os.kill(proc.pid, signal.SIGSTOP)
+            os.kill(child_pid, signal.SIGSTOP)
+            time.sleep(0.1)
+
+            # 1) Non-TTY duplicate reports Stopped (Ctrl+Z) + fg guidance
+            dup = self.run_cli('--resume')
+            self.assertEqual(dup.returncode, 1)
+            self.assertIn('już działa', dup.stderr)
+            self.assertIn('wstrzymana', dup.stderr)
+            self.assertIn('fg', dup.stderr)
+
+            # 2) Interactive TTY duplicate offers to terminate the stopped session and resume cleanly
+            master, slave = pty.openpty()
+            recovered = subprocess.Popen(
+                [sys.executable, str(SCRIPT), '--resume'],
+                cwd=self.work,
+                env=self.env,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+            )
+            os.close(slave)
+            output = b''
+            answered = False
+            try:
+                rec_deadline = time.monotonic() + 8
+                while time.monotonic() < rec_deadline:
+                    if select.select([master], [], [], 0.1)[0]:
+                        try:
+                            chunk = os.read(master, 65536)
+                        except OSError:
+                            break
+                        if not chunk:
+                            break
+                        output += chunk
+                        if not answered and b'[t/N]' in output:
+                            os.write(master, b't\n')
+                            answered = True
+                    if recovered.poll() is not None:
+                        break
+                recovered.wait(timeout=5)
+            finally:
+                os.close(master)
+
+            text = output.decode('utf-8', errors='replace')
+            self.assertTrue(answered, text)
+            self.assertIn('wstrzymana', text)
+            self.assertEqual(recovered.returncode, 0, text)
+            proc.wait(timeout=5)
+        finally:
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    os.kill(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=5)
+
     def run_terminal(self, mode, until, answer):
         master, slave = pty.openpty()
         original = termios.tcgetattr(slave)
@@ -1258,6 +1348,18 @@ class Phase10AgylbTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("quota", quota.lower())
             self.assertEqual(restore_calls, [(saved_marker, True)])
+
+    def test_normalize_resume_args_maps_bare_resume_to_continue_and_keeps_explicit_ids(self):
+        self.assertEqual(agylb.normalize_resume_args(["--resume"]), (["--continue"], True, None))
+        self.assertEqual(agylb.normalize_resume_args(["-r"]), (["--continue"], True, None))
+        self.assertEqual(agylb.normalize_resume_args(["resume"]), (["--continue"], True, None))
+        self.assertEqual(agylb.normalize_resume_args(["--resume", "--model", "opus"]), (["--continue", "--model", "opus"], True, None))
+        self.assertEqual(agylb.normalize_resume_args(["resume", "conv-123"]), (["--resume", "conv-123"], True, "conv-123"))
+        self.assertEqual(agylb.normalize_resume_args(["--resume", "conv-123"]), (["--resume", "conv-123"], True, "conv-123"))
+        self.assertEqual(agylb.normalize_resume_args(["--resume=conv-456"]), (["--resume=conv-456"], True, "conv-456"))
+        self.assertEqual(agylb.normalize_resume_args(["-r=conv-789"]), (["-r=conv-789"], True, "conv-789"))
+        self.assertEqual(agylb.normalize_resume_args(["-c"]), (["-c"], True, None))
+        self.assertEqual(agylb.normalize_resume_args(["--model", "opus"]), (["--model", "opus"], False, None))
 
 
 if __name__ == '__main__':
