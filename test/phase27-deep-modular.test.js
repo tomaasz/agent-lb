@@ -57,7 +57,7 @@ describe('Phase 27 deep server decomposition & typecheck CI (ARCH-01..ARCH-03)',
     );
   });
 
-  it('lists all 10 @ts-check modules in tsconfig.checkjs.json and passes npm run typecheck', async () => {
+  it('keeps the required @ts-check modules and checks every configured module', async () => {
     const tsconfig = JSON.parse(await readFile('tsconfig.checkjs.json', 'utf8'));
     for (const expected of [
       'src/http-forward-relay.js',
@@ -74,7 +74,7 @@ describe('Phase 27 deep server decomposition & typecheck CI (ARCH-01..ARCH-03)',
       encoding: 'utf8',
       timeout: 30_000,
     });
-    assert.match(out, /PASS \(10 modules/);
+    assert.ok(out.includes(`PASS (${tsconfig.files.length} modules`), out);
   });
 
   it('wires blocking npm run typecheck into .github/workflows/ci.yml', async () => {

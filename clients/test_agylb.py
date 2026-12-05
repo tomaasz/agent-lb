@@ -22,6 +22,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("agylb.py")
+# Each test starts its own server. Avoid the default 0.5 s shutdown poll.
+SERVER_POLL_INTERVAL = 0.02
 spec = importlib.util.spec_from_file_location("agylb", SCRIPT)
 agylb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(agylb)
@@ -68,7 +70,11 @@ class Pool:
                 self.wfile.write(raw)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": SERVER_POLL_INTERVAL},
+            daemon=True,
+        )
         self.thread.start()
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -739,7 +745,11 @@ class Phase10AgylbTests(unittest.TestCase):
                 return conn, addr
 
         server = CountingHTTPServer(("127.0.0.1", 0), handler_cls)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(
+            target=server.serve_forever,
+            kwargs={"poll_interval": SERVER_POLL_INTERVAL},
+            daemon=True,
+        )
         thread.start()
         return server, thread, f"http://127.0.0.1:{server.server_port}"
 

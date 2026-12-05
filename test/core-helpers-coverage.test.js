@@ -235,13 +235,13 @@ describe('sync-accounts disk-to-memory synchronization', () => {
     };
 
     const managerAccounts = [
-      { index: 0, id: 'id-oauth', name: 'OAuthOld', accountUuid: 'u-1', credential: 'old-at', refreshToken: 'old-rt', expiresAt: 1000, disabled: false, priority: 1 },
-      { index: 1, id: 'id-imp', name: 'Imported', accountUuid: 'u-2', credential: 'imp-old', refreshToken: 'imp-rt-old', expiresAt: 1000, disabled: false },
-      { index: 2, id: 'id-imp-err', name: 'ImportErr', accountUuid: 'u-3', credential: 'keep', disabled: false },
-      { index: 3, id: 'id-key', name: 'KeyAcct', credential: 'sk-old', status: 'error', disabled: false },
-      { index: 4, id: 'id-stale', name: 'StaleAcct', accountUuid: 'u-4', credential: 'fresh-mem', refreshToken: 'rt-mem', expiresAt: 9_999_999, disabled: false },
-      { index: 5, id: 'id-nocred', name: 'NoCredAcct', accountUuid: 'u-5', credential: 'keep-nc', disabled: false },
-      { index: 6, id: 'id-prune', name: 'ToDelete', credential: 'del', disabled: false },
+      { index: 0, id: 'id-oauth', type: 'oauth', name: 'OAuthOld', accountUuid: 'u-1', credential: 'old-at', refreshToken: 'old-rt', expiresAt: 1000, disabled: false, priority: 1 },
+      { index: 1, id: 'id-imp', type: 'oauth', name: 'Imported', accountUuid: 'u-2', credential: 'imp-old', refreshToken: 'imp-rt-old', expiresAt: 1000, disabled: false },
+      { index: 2, id: 'id-imp-err', type: 'oauth', name: 'ImportErr', accountUuid: 'u-3', credential: 'keep', disabled: false },
+      { index: 3, id: 'id-key', type: 'apikey', name: 'KeyAcct', credential: 'sk-old', status: 'error', disabled: false },
+      { index: 4, id: 'id-stale', type: 'oauth', name: 'StaleAcct', accountUuid: 'u-4', credential: 'fresh-mem', refreshToken: 'rt-mem', expiresAt: 9_999_999, disabled: false },
+      { index: 5, id: 'id-nocred', type: 'oauth', name: 'NoCredAcct', accountUuid: 'u-5', credential: 'keep-nc', disabled: false },
+      { index: 6, id: 'id-prune', type: 'apikey', name: 'ToDelete', credential: 'del', disabled: false },
     ];
 
     const accountManager = {
