@@ -614,6 +614,20 @@
             </div>
           </form>
 
+          <details id="vaultSetupGuide" class="vault-guide mt-2">
+            <summary class="vault-guide-summary" data-i18n="vaultGuideSummary">Instrukcja krok po kroku: skąd wziąć token 1Password i jak skonfigurować sejfy</summary>
+            <div class="vault-guide-body">
+              <ol class="vault-guide-steps">
+                <li data-i18n="vaultGuideStep1">Zaloguj się do 1Password w przeglądarce (my.1password.com lub my.1password.eu) i przejdź do Developer → Service Accounts → Create Service Account.</li>
+                <li data-i18n="vaultGuideStep2">Nadaj nazwę (np. AgentLB-ReadOnly), wybierz wyłącznie techniczne sejfy z kontami AI (np. osobny sejf Google i osobny Codex) i ustaw dla każdego uprawnienie tylko Read Items (bez dostępu do sejfu Personal).</li>
+                <li data-i18n="vaultGuideStep3">Skopiuj jednorazowy token zaczynający się od ops_... i wklej go powyżej w pole Service Account Token (albo ustaw zmienną OP_SERVICE_ACCOUNT_TOKEN na serwerze).</li>
+                <li data-i18n="vaultGuideStep4">W polu Sejfy techniczne wpisz nazwy sejfów oddzielone przecinkami (np. Google, Codex) albo zostaw puste, aby skanować wszystkie sejfy widoczne dla tokenu.</li>
+                <li data-i18n="vaultGuideStep5">Kliknij Zapisz konfigurację sejfu, następnie Testuj połączenie i Skanuj i przetestuj konta. Wpisy z kluczami API / tokenami OAuth dodasz jednym kliknięciem, a zwykłe konta email + hasło uruchomią oficjalne logowanie OAuth.</li>
+              </ol>
+              <p class="vault-guide-note" data-i18n="vaultGuideConnectNote">Tryb Docker / zdalny serwer: zamiast CLI op możesz wybrać 1Password Connect Server, wpisać jego adres URL (https://...) oraz token z uprawnieniami tylko do odczytu wybranych sejfów.</p>
+            </div>
+          </details>
+
           <div id="vaultConnStatus" class="col-hint mt-2" aria-live="polite"></div>
           <div id="vaultSummaryBar" class="vault-summary-bar mt-2 is-hidden" aria-live="polite"></div>
           <div id="vaultCandidatesList" class="vault-candidates-list mt-2" aria-live="polite"></div>
