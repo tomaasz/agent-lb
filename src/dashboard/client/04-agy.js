@@ -590,6 +590,11 @@
       nextBadge.title = agyT('Konto, które routing wybierze jako następne (szacunek z danych na dashboardzie)', 'Account routing will pick next (estimated from dashboard data)');
       titleGroup.appendChild(nextBadge);
     }
+    if (a.enabled && !isRestricted && a.modelCatalog && !(a.modelCatalog.models && a.modelCatalog.models.length) && a.modelCatalog.error) {
+      var noCatalogBadge = el('span', 'badge throttled', agyT('Brak katalogu', 'No catalog'));
+      noCatalogBadge.title = agyT('Błąd odczytu katalogu modeli (proxy pomija konto): ', 'Model catalog error (proxy skips this account): ') + a.modelCatalog.error;
+      titleGroup.appendChild(noCatalogBadge);
+    }
     if ((a.busy > 0) || (a.usedBy && a.usedBy.length)) {
       var inUseParts = [];
       if (a.busy > 0) inUseParts.push(t('agyBusy', { n: a.busy }));
@@ -778,6 +783,7 @@
         (a.modelCatalog.stale ? agyT(' · ostatnia znana lista', ' · last known list') : '')));
       modelBox.appendChild(el('div', 'dim', agyT('Nazwy używane przy wyborze modelu. Mogą różnić się od nazw na liście limitów Google.', 'Names used when selecting a model. They may differ from names in Google’s quota list.')));
       if (modelIds.length) modelIds.forEach(function (id) { modelBox.appendChild(el('code', 'agy-model-id', id)); });
+      else if (a.modelCatalog.error) modelBox.appendChild(el('div', 'agy-state-line spent', agyT('Błąd odczytu katalogu: ', 'Catalog error: ') + a.modelCatalog.error));
       else modelBox.appendChild(el('div', 'dim', agyT('Lista jeszcze niedostępna', 'Model list not available yet')));
       more.appendChild(modelBox);
     }
@@ -1112,13 +1118,20 @@
   // Mirrors AgyAccounts.pick(): pinned first, else the available account whose quota resets soonest, then list order.
   // shortcut: ignores per-model quota and live busy counts the server uses, upgrade if the hint misleads.
   function agyNextAccount(list) {
-    var pinned = list.find(function (a) { return a.pinned && agyAvailable(a) && !agyBlocks(a).length; });
+    function catalogReady(a) {
+      if (!a || !a.modelCatalog) return true;
+      return Array.isArray(a.modelCatalog.models) && a.modelCatalog.models.length > 0;
+    }
+    var ready = list.filter(function (a) { return agyAvailable(a) && catalogReady(a); });
+    var pool = ready.length
+      ? ready
+      : list.filter(function (a) { return agyAvailable(a) && !(a.modelCatalog && a.modelCatalog.error); });
+    var pinned = pool.find(function (a) { return a.pinned && !agyBlocks(a).length; });
     if (pinned) return pinned.id;
     var best = null, bestReset = Infinity;
     // Prefer accounts with no active per-model block; use blocked ones only when nothing else is left.
-    var clean = list.filter(function (a) { return agyAvailable(a) && !agyBlocks(a).length; });
-    (clean.length ? clean : list).forEach(function (a) {
-      if (!agyAvailable(a)) return;
+    var clean = pool.filter(function (a) { return !agyBlocks(a).length; });
+    (clean.length ? clean : pool).forEach(function (a) {
       var reset = Math.min.apply(null, (a.usage && a.usage.models || []).map(function (m) { return Number(m.resetAt); }).filter(isFinite).concat([Infinity]));
       if (!best || reset < bestReset) { best = a; bestReset = reset; }
     });

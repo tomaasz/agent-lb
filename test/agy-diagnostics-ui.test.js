@@ -179,6 +179,11 @@ test('AGY next-account hint follows pin, then soonest reset and skips unusable a
  assert.equal(ctx.agyNextAccount([acc[2]]),null);
  assert.equal(ctx.agyNextAccount([{...acc[1],blocks:['m']},acc[0]]),'a'); // model-blocked account is skipped
  assert.equal(ctx.agyNextAccount([{...acc[1],blocks:['m']}]),'b'); // ...unless nothing else is left
+ // A pinned account whose model catalog is empty is skipped by proxy routing in favor of a ready account.
+ const emptyPinned = { ...acc[0], pinned: true, modelCatalog: { models: [], available: false, error: 'Please sign in' } };
+ const readySecond = { ...acc[1], modelCatalog: { models: ['gemini-4-hydrogen-high'], available: true, error: null } };
+ assert.equal(ctx.agyNextAccount([emptyPinned, readySecond]), 'b');
+ assert.equal(ctx.agyNextAccount([emptyPinned]), null);
 });
 
 test('transient health cooldown is a self-clearing cooldown, not a needs-review error', () => {

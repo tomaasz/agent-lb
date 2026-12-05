@@ -78,6 +78,19 @@ describe('AgyWorkerPool', () => {
     assert.equal(fs.statSync(tokenFile()).mode & 0o777, 0o600);
   });
 
+  it('ensureHome with force: true overwrites a corrupted or stale token file even when seededAt >= updatedAt', () => {
+    make();
+    pool.ensureHome(account.id);
+    fs.writeFileSync(tokenFile(), '{"corrupted":true}', { mode: 0o600 });
+    // Default ensureHome does not overwrite existing token file when updatedAt <= seededAt.
+    pool.ensureHome(account.id);
+    assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile(), 'utf8')), { corrupted: true });
+    // Forced re-seed restores the stored account token with 0600 permissions.
+    pool.ensureHome(account.id, { force: true });
+    assert.equal(fs.statSync(tokenFile()).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(fs.readFileSync(tokenFile(), 'utf8')), agyToken('a@example.com'));
+  });
+
   it('first acquire seeds the token file 0600 and starts one worker', async () => {
     const prevApiKey = process.env.AGENT_LB_API_KEY;
     process.env.AGENT_LB_API_KEY = 'parent-secret-key';

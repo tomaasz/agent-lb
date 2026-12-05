@@ -652,8 +652,16 @@ export async function testAgyAccount({ store, pool, catalog, id, timeoutMs = TES
   if (!account.enabled) return { ok: false, error: 'konto wyłączone (disabled)' };
   if (account.quotaUntil) return { ok: false, error: `limit wyczerpany (quota spent)${account.quotaMessage ? `: ${cleanError(account.quotaMessage)}` : ''}` };
   let model;
-  try { model = pickAgyTestModel(await (catalog.listForAccount ? catalog.listForAccount(id) : catalog.list())); } catch (err) { return { ok: false, error: cleanError(`model list failed: ${err.message}`) }; }
-  if (!model) return { ok: false, error: 'brak modeli Gemini w katalogu (no models)' };
+  try { model = pickAgyTestModel(await (catalog.listForAccount ? catalog.listForAccount(id, { force: true }) : catalog.list({ force: true }))); } catch (err) { return { ok: false, error: cleanError(`model list failed: ${err.message}`) }; }
+  if (!model) {
+    const catalogError = catalog.forAccount?.(id)?.error;
+    return {
+      ok: false,
+      error: catalogError
+        ? `brak modeli Gemini w katalogu (${cleanError(catalogError)})`
+        : 'brak modeli Gemini w katalogu (no models)',
+    };
+  }
 
   const started = Date.now();
   let lease;

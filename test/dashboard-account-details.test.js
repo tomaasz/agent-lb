@@ -481,3 +481,32 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
   assert.match(claudeText, /Attribution UI/);
   assert.match(claudeText, /agent-lb/);
 });
+
+test('AGY account details show catalog discovery error and proxy-skip hint when catalog is empty', () => {
+  const f = harness();
+  f.accounts.agy = [{
+    id: 'agy-no-cat',
+    email: 'pinned@example.invalid',
+    enabled: true,
+    pinned: true,
+    subscription: { name: 'Google AI Ultra' },
+    modelCatalog: {
+      models: [],
+      available: false,
+      stale: false,
+      updatedAt: null,
+      error: 'Error: Please sign in to view available models.',
+      failedAt: f.time,
+    },
+  }];
+  f.controller.open('agy', 'agy-no-cat', f.opener);
+  const textPl = f.nodes.accountDetailsBody.textContent;
+  assert.match(textPl, /Błąd odczytu katalogu: Error: Please sign in to view available models\./);
+  assert.match(textPl, /Proxy pomija to konto, dopóki katalog modeli jest pusty/);
+
+  f.language('en');
+  f.controller.refresh();
+  const textEn = f.nodes.accountDetailsBody.textContent;
+  assert.match(textEn, /Catalog discovery error: Error: Please sign in to view available models\./);
+  assert.match(textEn, /Proxy skips this account while its model catalog is empty/);
+});

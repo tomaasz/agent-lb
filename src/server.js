@@ -396,7 +396,7 @@ export function createProxyServer(
     agyModelCatalog ||= new AgyAccountModelCatalog({
       run: createAgyModelsRunner(config),
       accounts: () => agyStore.catalogAccounts(),
-      homeFor: id => agyPool.ensureHome(id),
+      homeFor: (id, opts) => agyPool.ensureHome(id, opts),
     });
     agySubscriptionRefresh ||= hooks.agySubscriptionRefresh || createAgySubscriptionRefresh({
       store: agyStore, pool: agyPool, run: createAgyModelsRunner(config),

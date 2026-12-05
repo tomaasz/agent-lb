@@ -102,10 +102,10 @@ export class AgyWorkerPool {
     return this.states.get(accountId)?.active || 0;
   }
 
-  ensureHome(accountId) {
+  ensureHome(accountId, { force = false } = {}) {
     const account = this.store._find(accountId);
     if (!account) throw new Error(`unknown AGY account: ${accountId}`);
-    return this._seed(account);
+    return this._seed(account, { force });
   }
 
   snapshot() {
@@ -205,13 +205,13 @@ export class AgyWorkerPool {
     w.dead = true;
   }
 
-  _seed(account) {
+  _seed(account, { force = false } = {}) {
     const home = accountHome(this.baseDir, account.id);
     mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
     mkdirSync(home, { recursive: true, mode: 0o700 });
     chmodSync(home, 0o700);
     const file = join(home, ...TOKEN_PATH);
-    if (!existsSync(file) || (account.updatedAt || 0) > (account.seededAt || 0)) {
+    if (force || !existsSync(file) || (account.updatedAt || 0) > (account.seededAt || 0)) {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(file, JSON.stringify(account.token), { mode: 0o600 });
       chmodSync(file, 0o600);

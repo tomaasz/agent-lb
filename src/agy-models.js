@@ -27,6 +27,32 @@ export function parseAgyModels(stdout) {
   return models;
 }
 
+export function sanitizeCatalogError(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ');
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^fetching available models\.{0,3}$/i.test(line));
+  if (!lines.length) return null;
+  const preferred = lines.find((line) => /^error\s*:/i.test(line)) || lines[0];
+  const redacted = preferred
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\bya29\.[A-Za-z0-9._-]{8,}/g, '[redacted-token]')
+    .replace(/\b1\/\/[A-Za-z0-9._-]{8,}/g, '[redacted-token]')
+    .replace(/\bAIza[0-9A-Za-z_-]{16,}/g, '[redacted-key]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!redacted) return null;
+  return redacted.length > 180 ? `${redacted.slice(0, 177)}...` : redacted;
+}
+
+export function isAgySignInError(text) {
+  return typeof text === 'string' && /please\s+sign\s+in|not\s+signed\s+in|launch\s+the\s+cli\s+without\s+arguments\s+to\s+sign\s+in|unauthenticated|invalid_grant/i.test(text);
+}
+
 /** Default `run`: `agy models` with a minimal environment, never touching token files. */
 export function createAgyModelsRunner(config) {
   return (homeDir) => new Promise((resolve, reject) => {
@@ -34,7 +60,27 @@ export function createAgyModelsRunner(config) {
       resolveAgyCommand(config),
       ['models'],
       { env: { PATH: process.env.PATH, HOME: homeDir }, timeout: LIST_TIMEOUT_MS, maxBuffer: 1024 * 1024 },
-      (err, stdout) => (err ? reject(err) : resolve(String(stdout))),
+      (err, stdout, stderr) => {
+        const out = String(stdout || '');
+        const errOut = String(stderr || '');
+        if (err) {
+          const detail = sanitizeCatalogError(errOut) || sanitizeCatalogError(out) || sanitizeCatalogError(err.message);
+          if (detail) err.detail = detail;
+          reject(err);
+          return;
+        }
+        if (!parseAgyModels(out).length && errOut) {
+          const detail = sanitizeCatalogError(errOut);
+          if (detail) {
+            const e = new Error(detail);
+            e.detail = detail;
+            e.stderr = errOut;
+            reject(e);
+            return;
+          }
+        }
+        resolve(out);
+      },
     );
   });
 }
@@ -56,59 +102,93 @@ export async function listAgyModelsBounded(catalog, waitMs = AGY_LIST_WAIT_MS) {
 }
 
 export class AgyModelCatalog {
-  constructor({ run, homeFor, ttlMs = DEFAULT_TTL_MS, retryMs = AGY_RETRY_BACKOFF_MS, maxRetryMs = AGY_RETRY_BACKOFF_MAX_MS, now = Date.now }) {
+  constructor({ run, homeFor, reseedHome = null, ttlMs = DEFAULT_TTL_MS, retryMs = AGY_RETRY_BACKOFF_MS, maxRetryMs = AGY_RETRY_BACKOFF_MAX_MS, now = Date.now }) {
     this.run = run;
     this.homeFor = homeFor;
+    this.reseedHome = reseedHome;
     this.ttlMs = ttlMs;
     this.retryMs = retryMs;
     this.maxRetryMs = maxRetryMs;
     this.failures = 0;
     this.failedAt = null;
+    this.lastError = null;
     this.now = now;
     this.models = [];
     this.fetchedAt = null;
     this.inflight = null;
   }
 
-  async list() {
+  async _discoverOnce(home) {
+    try {
+      const stdout = String(await this.run(home) || '');
+      const models = parseAgyModels(stdout);
+      if (models.length) return { models, error: null, rawError: null };
+      const detail = sanitizeCatalogError(stdout);
+      return { models: [], error: detail || 'empty model list', rawError: stdout || detail || '' };
+    } catch (err) {
+      const rawParts = [err?.stderr, err?.stdout, err?.detail, err?.message]
+        .filter((part) => typeof part === 'string' && part.trim())
+        .join('\n');
+      const primary = err?.detail || err?.stderr || err?.stdout || err?.message || '';
+      const detail = sanitizeCatalogError(String(primary)) || sanitizeCatalogError(rawParts) || 'catalog discovery failed';
+      return { models: [], error: detail, rawError: rawParts || String(primary) };
+    }
+  }
+
+  async list({ force = false } = {}) {
+    if (force && this.inflight) {
+      await this.inflight;
+      if (this.models.length && this.fetchedAt !== null && this.now() - this.fetchedAt < this.ttlMs) {
+        return this.models;
+      }
+    }
     const t = this.now();
     const fresh = this.fetchedAt !== null && t - this.fetchedAt < this.ttlMs;
     // Consecutive failures double the wait (30 s, 1 min, 2 min ... 15 min):
     // every retry starts a language server and calls Google from this account.
     const delay = Math.min(this.retryMs * 2 ** Math.max(0, this.failures - 1), this.maxRetryMs);
     const backingOff = this.failedAt !== null && t - this.failedAt < delay;
-    if (fresh || backingOff) return this.models;
-    let home;
-    try { home = this.homeFor(); }
-    catch {
-      this.failedAt = this.now();
-      this.failures++;
-      return this.models;
-    }
-    if (!home) return this.models;
+    if (!force && (fresh || backingOff)) return this.models;
     if (!this.inflight) {
+      let home;
+      try { home = this.homeFor(); }
+      catch (err) {
+        this.failedAt = this.now();
+        this.failures++;
+        this.lastError = sanitizeCatalogError(err?.message) || 'account home unavailable';
+        return this.models;
+      }
+      if (!home) return this.models;
       this.inflight = (async () => {
         try {
-          const models = parseAgyModels(await this.run(home));
-          if (models.length) {
-            this.models = models;
+          let attempt = await this._discoverOnce(home);
+          // Self-heal stale/corrupted agy-homes/<id> token file once when `agy models`
+          // reports a sign-in error while the encrypted account store may hold a valid token.
+          if (!attempt.models.length && this.reseedHome && isAgySignInError(attempt.rawError)) {
+            let reseededHome = null;
+            try { reseededHome = this.reseedHome(); } catch { /* reseed unavailable; keep original error */ }
+            if (reseededHome) {
+              attempt = await this._discoverOnce(reseededHome);
+            }
+          }
+          if (attempt.models.length) {
+            this.models = attempt.models;
             this.fetchedAt = this.now();
             this.failedAt = null;
             this.failures = 0;
+            this.lastError = null;
           } else {
-            this.failedAt = this.now(); // empty result counts as a failure
+            this.failedAt = this.now(); // empty or error result counts as a failure
             this.failures++;
+            this.lastError = attempt.error;
           }
-        } catch {
-          this.failedAt = this.now(); // keep last known models, retry after backoff
-          this.failures++;
         } finally {
           this.inflight = null;
         }
       })();
     }
-    // A previous list is served immediately; the refresh continues in the background.
-    if (this.models.length) return this.models;
+    // A previous list is served immediately unless the caller forced a fresh read.
+    if (!force && this.models.length) return this.models;
     await this.inflight;
     return this.models;
   }
@@ -141,7 +221,9 @@ export class AgyAccountModelCatalog {
       let entry = this.catalogs.get(account.id);
       if (!entry || entry.key !== key) {
         entry = { key, catalog: new AgyModelCatalog({ ...this.options, run: this.run,
-          homeFor: () => this.homeFor(account.id), now: this.now, ttlMs: this.ttlMs }) };
+          homeFor: () => this.homeFor(account.id),
+          reseedHome: () => this.homeFor(account.id, { force: true }),
+          now: this.now, ttlMs: this.ttlMs }) };
         this.catalogs.set(account.id, entry);
       }
       return { id: account.id, ...entry };
@@ -163,10 +245,10 @@ export class AgyAccountModelCatalog {
     return this.models;
   }
 
-  async listForAccount(id) {
+  async listForAccount(id, { force = false } = {}) {
     const entry = this.entries().find(e => e.id === id);
     if (!entry) return [];
-    await entry.catalog.list();
+    await entry.catalog.list({ force });
     // Account removal, token rotation and subscription changes during discovery
     // must invalidate the result before it can be used for a test or routing.
     const current = this.entries().find(e => e.id === id);
@@ -185,7 +267,9 @@ export class AgyAccountModelCatalog {
     const models = catalog ? this.current(catalog) : [];
     return { models: models.map(m => m.id), updatedAt: catalog?.fetchedAt ?? null,
       stale: !!catalog && catalog.fetchedAt !== null && this.now() - catalog.fetchedAt >= this.ttlMs,
-      available: !!catalog && catalog.fetchedAt !== null && this.now() - catalog.fetchedAt < this.maxAgeMs };
+      available: !!catalog && catalog.fetchedAt !== null && this.now() - catalog.fetchedAt < this.maxAgeMs,
+      error: catalog?.lastError || null,
+      failedAt: catalog?.failedAt ?? null };
   }
 
   supportsAccount(id, model) {

@@ -705,9 +705,12 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
         const chips = el('div', 'account-details-chips');
         for (const id of catalog.models) chips.appendChild(el('span', 'account-details-chip', id));
         models.appendChild(chips);
+      } else if (catalog?.error) {
+        note(models, tr('Błąd odczytu katalogu: ', 'Catalog discovery error: ') + catalog.error + (catalog.failedAt != null ? ' · ' + date(catalog.failedAt) : ''));
+        note(models, tr('Proxy pomija to konto, dopóki katalog modeli jest pusty. Kliknij Test, aby wymusić odświeżenie.', 'Proxy skips this account while its model catalog is empty. Click Test to force a refresh.'));
       } else note(models, tr('Katalog jeszcze niedostępny.', 'Catalog not available yet.'));
       if (catalog?.updatedAt != null) note(models, tr('Katalog odczytano: ', 'Catalog fetched: ') + date(catalog.updatedAt));
-      if (catalog?.stale) note(models, tr('Ostatnia znana lista — trwa ponawianie odczytu.', 'Last known list — discovery will retry.'));
+      if (catalog?.stale && catalog?.models?.length) note(models, tr('Ostatnia znana lista — trwa ponawianie odczytu.', 'Last known list — discovery will retry.') + (catalog?.error ? ' (' + catalog.error + ')' : ''));
       if (stats.byModel && typeof stats.byModel === 'object' && Object.keys(stats.byModel).length) {
         const usedModels = section(right, tr('Modele używane przez to konto', 'Models used by this account'));
         const rows = Object.entries(stats.byModel)

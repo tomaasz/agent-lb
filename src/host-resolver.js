@@ -32,7 +32,7 @@ export function normalizeLookupIp(rawIp) {
 
 /**
  * Extract a concise, safe short hostname label from a PTR record.
- * E.g. `debianovh.tail1234.ts.net.` -> `debianovh`.
+ * E.g. `workstation-a.tail1234.ts.net.` -> `workstation-a`.
  *
  * @param {unknown} ptrName
  * @returns {string | null}

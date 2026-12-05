@@ -478,3 +478,38 @@ test('testAgyAccount clears persisted health on successful model test', async ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('testAgyAccount forces catalog refresh bypassing backoff and surfaces sanitized catalog errors', async () => {
+  const { AgyAccountModelCatalog } = await import('../src/agy-models.js');
+  let time = 10_000;
+  let calls = 0;
+  const accounts = [{ id: 'a1', enabled: true, email: 'a1@example.com' }];
+  const catalog = new AgyAccountModelCatalog({
+    accounts: () => accounts,
+    homeFor: id => id,
+    run: async () => {
+      calls++;
+      const err = new Error('agy models failed');
+      err.detail = 'Error: Please sign in to view available models.';
+      throw err;
+    },
+    now: () => time,
+    retryMs: 60_000,
+  });
+
+  // Initial failure puts catalog into 60s backoff (1 initial + 1 reseed attempt = 2 calls).
+  assert.deepEqual(await catalog.listForAccount('a1'), []);
+  assert.equal(calls, 2);
+
+  // Clicking Test 1s later bypasses backoff and returns the actual catalog error.
+  time += 1000;
+  const result = await testAgyAccount({
+    store: { list: () => accounts },
+    pool: { acquire: async () => { throw new Error('should not acquire without model'); } },
+    catalog,
+    id: 'a1',
+  });
+  assert.equal(result.ok, false);
+  assert.equal(calls, 4);
+  assert.match(result.error, /Please sign in to view available models/);
+});
