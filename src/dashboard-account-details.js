@@ -49,6 +49,19 @@ export const ACCOUNT_DETAILS_CSS = `
 .account-details-event { padding: var(--space-3) 0; border-bottom: 1px solid var(--line); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .account-details-event:last-child { border-bottom: 0; padding-bottom: 0; }
 .account-details-event small { display: block; color: var(--dim); margin-top: var(--space-1); font-size: var(--fs-xs); }
+.account-details-live-box { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.account-details-consumers { display: flex; flex-direction: column; }
+.account-details-consumer { padding: var(--space-3) 0; border-bottom: 1px solid var(--line); }
+.account-details-consumer:first-child { padding-top: 0; }
+.account-details-consumer:last-child { border-bottom: 0; padding-bottom: 0; }
+.account-details-consumer-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); font-size: var(--fs-xs); }
+.account-details-consumer-name { font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.account-details-consumer-stats { color: var(--dim); font-variant-numeric: tabular-nums; text-align: right; flex-shrink: 0; }
+.account-details-consumer-track { height: 4px; border-radius: var(--radius-pill); background: var(--line); overflow: hidden; margin-top: var(--space-2); }
+.account-details-consumer-track i { display: block; height: 100%; border-radius: var(--radius-pill); background: var(--accent); }
+.account-details-consumer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--fs-xs); color: var(--dim); }
+.account-details-tag { font-size: var(--fs-xs); font-family: var(--font-mono); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); overflow-wrap: anywhere; max-width: 100%; }
+.account-details-tag.live { border-color: var(--ok); color: var(--ok); }
 .account-details-footer { border-top: 1px solid var(--line); padding: var(--space-3) var(--space-6); display: flex; gap: var(--space-3); justify-content: space-between; align-items: center; font-size: var(--fs-xs); color: var(--dim); }
 .account-details-footer button { white-space: normal; }
 @media (max-width: 640px) { .account-details-body { padding: var(--space-4); } .account-details-topbar { padding: var(--space-4); } .account-details-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); } .account-details-grid { grid-template-columns: 1fr; } .account-details-hero { padding: var(--space-4); } .account-details-footer { padding: var(--space-3) var(--space-4); } }
@@ -69,7 +82,7 @@ export const ACCOUNT_DETAILS_HTML = `
 
 // Stringified into the dashboard so it shares its existing polling and locale.
 export function installAccountDetails({ document, getAccounts, getLanguage, getAgyEvents,
-  formatNumber, formatAgo, accountTokens, scopedWeeklyRows, accountError, openHistory, now = Date.now }) {
+  getAgyQueue = () => [], formatNumber, formatAgo, accountTokens, scopedWeeklyRows, accountError, openHistory, now = Date.now }) {
   const backdrop = document.getElementById('accountDetailsBackdrop');
   const dialog = document.getElementById('accountDetailsDialog');
   const body = document.getElementById('accountDetailsBody');
@@ -93,6 +106,20 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
   function date(value) {
     const t = stamp(value);
     return t === null ? '—' : new Date(t).toLocaleString(getLanguage() === 'pl' ? 'pl-PL' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+  }
+  function shortAgent(ua) {
+    if (typeof ua !== 'string') return null;
+    const trimmed = ua.trim();
+    if (!trimmed) return null;
+    const token = trimmed.split(/\s+/)[0];
+    return token.length > 32 ? token.slice(0, 32) : token;
+  }
+  function sourceLabel(src) {
+    if (src === 'lease') return 'agylb lease';
+    if (src === 'gateway') return 'gateway';
+    if (src === 'dashboard-chat') return 'dashboard-chat';
+    if (src === 'dashboard-test') return 'dashboard-test';
+    return null;
   }
   function section(parent, title) {
     const node = el('section', 'account-details-section');
@@ -368,6 +395,153 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       if (q.spend?.limitMinor > 0) meter(limits, tr('Budżet dodatkowego użycia', 'Additional usage budget'), (q.spend.usedMinor || 0) / q.spend.limitMinor, null);
       if (q.backend?.text) note(limits, (q.backend.label || tr('Saldo', 'Balance')) + ': ' + q.backend.text);
     }
+    const agyAccountEvents = agy ? getAgyEvents().filter(e => e.accountId === a.id) : [];
+    const consumersSection = section(left, tr('Kto zużywa to konto', 'Who uses this account'));
+    const liveBox = el('div', 'account-details-live-box');
+    let liveItems = 0;
+    let hasLeases = false;
+    if (agy) {
+      const qEntry = (typeof getAgyQueue === 'function' ? getAgyQueue() : []).find(q => q && q.accountId === a.id);
+      if (qEntry && (qEntry.active > 0 || qEntry.queued > 0) && Array.isArray(qEntry.clients) && qEntry.clients.length) {
+        const parts = [];
+        if (qEntry.active > 0) parts.push(tr('W toku', 'In flight') + ' (' + qEntry.active + ')');
+        if (qEntry.queued > 0) parts.push(tr('Kolejka', 'Queued') + ' (' + qEntry.queued + ')');
+        liveBox.appendChild(el('span', 'account-details-tag live', parts.join(', ') + ': ' + qEntry.clients.join(', ')));
+        liveItems++;
+      }
+      const leases = Array.isArray(a.activeLeases) && a.activeLeases.length
+        ? a.activeLeases
+        : (Array.isArray(a.usedBy) ? a.usedBy.map(c => ({ client: c, at: null })) : []);
+      for (const lease of leases) {
+        const parts = ['agylb lease', lease.client || '—'];
+        if (lease.ip) parts.push(lease.ip);
+        const uaShort = shortAgent(lease.userAgent);
+        if (uaShort) parts.push(uaShort);
+        if (lease.at) parts.push(formatAgo(lease.at));
+        liveBox.appendChild(el('span', 'account-details-tag live', parts.join(' · ')));
+        liveItems++;
+        hasLeases = true;
+      }
+    }
+    if (liveItems > 0) consumersSection.appendChild(liveBox);
+
+    const consumerRows = [];
+    if (agy) {
+      const byClient = stats.byClient && typeof stats.byClient === 'object' ? stats.byClient : null;
+      if (byClient && Object.keys(byClient).length) {
+        for (const [name, c] of Object.entries(byClient)) {
+          if (!c || typeof c !== 'object') continue;
+          const inTok = Number(c.inputTokens) || 0;
+          const outTok = Number(c.outputTokens) || 0;
+          consumerRows.push({
+            name,
+            requests: Number(c.requests) || 0,
+            tokens: inTok + outTok,
+            lastAt: stamp(c.lastAt),
+            ip: c.lastIp || null,
+            ua: shortAgent(c.userAgent),
+            source: sourceLabel(c.source),
+          });
+        }
+      } else if (agyAccountEvents.length) {
+        const byName = new Map();
+        for (const ev of agyAccountEvents) {
+          const name = ev.client || '—';
+          const prev = byName.get(name) || { name, requests: 0, tokens: 0, lastAt: null, ip: null, ua: null, source: null };
+          prev.requests += 1;
+          const evTs = stamp(ev.at);
+          if (evTs !== null && (prev.lastAt === null || evTs >= prev.lastAt)) {
+            prev.lastAt = evTs;
+            if (ev.ip) prev.ip = ev.ip;
+            const uaShort = shortAgent(ev.userAgent);
+            if (uaShort) prev.ua = uaShort;
+            const srcLbl = sourceLabel(ev.source);
+            if (srcLbl) prev.source = srcLbl;
+          }
+          byName.set(name, prev);
+        }
+        consumerRows.push(...byName.values());
+      }
+    } else if (u.byClient && typeof u.byClient === 'object') {
+      for (const [name, c] of Object.entries(u.byClient)) {
+        if (!c || typeof c !== 'object') continue;
+        const tok = Number(c.totalTokens) || ((Number(c.inputTokens) || 0) + (Number(c.outputTokens) || 0) + (Number(c.cacheReadTokens) || 0) + (Number(c.cacheCreationTokens) || 0));
+        consumerRows.push({
+          name,
+          requests: Number(c.requests) || 0,
+          tokens: tok,
+          lastAt: stamp(c.lastUsed),
+          ip: c.lastIp || null,
+          ua: shortAgent(c.userAgent),
+          source: null,
+        });
+      }
+    }
+
+    consumerRows.sort((x, y) => (y.tokens - x.tokens) || (y.requests - x.requests) || ((y.lastAt || 0) - (x.lastAt || 0)));
+    if (consumerRows.length) {
+      const totalTok = consumerRows.reduce((s, r) => s + r.tokens, 0);
+      const totalReq = consumerRows.reduce((s, r) => s + r.requests, 0);
+      const listNode = el('div', 'account-details-consumers');
+      for (const row of consumerRows.slice(0, 8)) {
+        const item = el('div', 'account-details-consumer');
+        const share = totalTok > 0 ? (row.tokens / totalTok) : (totalReq > 0 ? (row.requests / totalReq) : 0);
+        const pct = Math.round(share * 100);
+        const head = el('div', 'account-details-consumer-head');
+        head.appendChild(el('span', 'account-details-consumer-name', row.name));
+        const statParts = [pct + '%'];
+        if (row.tokens > 0) statParts.push(formatNumber(row.tokens) + ' tok');
+        statParts.push(formatNumber(row.requests) + ' ' + tr('zap.', 'req'));
+        head.appendChild(el('span', 'account-details-consumer-stats', statParts.join(' · ')));
+        item.appendChild(head);
+        const track = el('div', 'account-details-consumer-track');
+        const fill = el('i');
+        fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+        track.appendChild(fill);
+        item.appendChild(track);
+        const metaRow = el('div', 'account-details-consumer-meta');
+        if (row.ip) metaRow.appendChild(el('span', 'account-details-tag', row.ip));
+        if (row.ua) metaRow.appendChild(el('span', 'account-details-tag', row.ua));
+        if (row.source) metaRow.appendChild(el('span', 'account-details-tag', row.source));
+        if (row.lastAt !== null) metaRow.appendChild(el('span', '', formatAgo(row.lastAt)));
+        if (metaRow.children.length) item.appendChild(metaRow);
+        listNode.appendChild(item);
+      }
+      consumersSection.appendChild(listNode);
+      if (consumerRows.length > 8) {
+        note(consumersSection, '+' + (consumerRows.length - 8) + ' ' + tr('więcej klientów', 'more clients'));
+      }
+    } else if (liveItems === 0) {
+      note(consumersSection, tr(
+        'Brak jeszcze rozbicia per klient — pojawi się od kolejnych zapytań przez AgentLB. Ruch spoza AgentLB nie jest tu widoczny.',
+        'No per-client breakdown recorded yet — it will populate on new requests through AgentLB. Traffic outside AgentLB is not visible here.',
+      ));
+    }
+    if (agy && hasLeases) {
+      note(consumersSection, tr(
+        'Dzierżawy agylb łączą się bezpośrednio z Google ze stacji roboczej — AgentLB widzi stację i IP, ale nie zlicza ich pojedynczych tokenów.',
+        'agylb leases connect directly from the workstation to Google — AgentLB sees the station and IP, but does not meter individual tokens.',
+      ));
+    }
+    if (!agy && u.bySession && typeof u.bySession === 'object' && Object.keys(u.bySession).length) {
+      const sessionEntries = Object.entries(u.bySession)
+        .filter(([, s]) => s && typeof s === 'object')
+        .sort(([, x], [, y]) => (stamp(y.lastUsed) || 0) - (stamp(x.lastUsed) || 0));
+      if (sessionEntries.length) {
+        const sessBox = el('details', 'account-details-raw');
+        sessBox.appendChild(el('summary', '', tr('Sesje na tym koncie', 'Sessions on this account') + ' (' + sessionEntries.length + ')'));
+        info(sessBox, sessionEntries.slice(0, 8).map(([sid, s]) => {
+          const title = s.title || s.project || sid.slice(0, 12);
+          const parts = [s.client || '—'];
+          if (s.lastIp) parts.push(s.lastIp);
+          if (s.project && s.title) parts.push(s.project);
+          parts.push(formatNumber(s.totalTokens || 0) + ' tok');
+          return [title, parts.join(' · ')];
+        }));
+        consumersSection.appendChild(sessBox);
+      }
+    }
+
     const tokens = section(left, tr('Struktura zużycia tokenów', 'Token usage breakdown'));
     const tokenRows = [[tr('Wejście', 'Input'), input], [tr('Wyjście', 'Output'), output]];
     if (!agy) tokenRows.push([tr('Odczyt cache', 'Cache reads'), u.totalCacheReadTokens], [tr('Zapis cache', 'Cache writes'), u.totalCacheCreationTokens]);
@@ -426,11 +600,17 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       if (catalog?.stale) note(models, tr('Ostatnia znana lista — trwa ponawianie odczytu.', 'Last known list — discovery will retry.'));
     }
     const events = section(left, tr('Ostatnia aktywność', 'Recent activity'));
-    const recent = agy ? getAgyEvents().filter(e => e.accountId === a.id).slice(-8).reverse() : (u.recent || []).slice(0, 8);
+    const recent = agy ? agyAccountEvents.slice(-8).reverse() : (u.recent || []).slice(0, 8);
     if (!recent.length) note(events, tr('Brak zarejestrowanej historii dla tego konta.', 'No recorded history for this account.'));
     for (const e of recent) {
       const item = el('div', 'account-details-event', e.model || tr('Zapytanie API', 'API request'));
-      item.appendChild(el('small', '', [date(e.at || e.timestamp), e.client || '—', agy ? e.outcome : formatNumber(e.totalTokens || 0) + ' tok'].join(' · ')));
+      const parts = [date(e.at || e.timestamp), e.client || '—'];
+      if (e.ip) parts.push(e.ip);
+      const uaShort = shortAgent(e.userAgent);
+      if (uaShort) parts.push(uaShort);
+      if (!agy && e.project) parts.push(e.project);
+      parts.push(agy ? e.outcome : formatNumber(e.totalTokens || 0) + ' tok');
+      item.appendChild(el('small', '', parts.join(' · ')));
       events.appendChild(item);
     }
     if (!agy && Object.keys(u.byModel || {}).length) {

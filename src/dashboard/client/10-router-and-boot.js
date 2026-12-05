@@ -314,6 +314,7 @@
     },
     getLanguage: function () { return currentLang; },
     getAgyEvents: function () { return agyData.events || []; },
+    getAgyQueue: function () { return agyData.queue || []; },
     formatNumber: fmtNum, formatAgo: fmtAgo, accountTokens: accountTokens,
     scopedWeeklyRows: scopedWeeklyRows,
     accountError: function (a) { return a.lastError && a.lastError.error ? a.lastError : a.lastTest && !a.lastTest.ok ? a.lastTest : null; },

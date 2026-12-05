@@ -265,6 +265,7 @@ function attempt(req, res, lease, body, stream, onUsage, timeoutMs, signal, retr
 
 export async function handleAgyCompletion(req, res, {
   body, model, store, pool, catalog, usageRecorder, hooks = {}, client = '(unattributed)',
+  sourceMeta = null,
   attemptTimeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS,
   onAgyComplete = null,
 }) {
@@ -354,7 +355,11 @@ export async function handleAgyCompletion(req, res, {
       let finalUsage = null;
       const started = Date.now();
       const event = (outcome, status, retryAt) => store.recordEvent?.({ accountId: account.id, client, model: resolved,
-        outcome, status, durationMs: Date.now() - started, ...(retryAt ? { retryAt } : {}) }, { defer: true });
+        outcome, status, durationMs: Date.now() - started,
+        ...(sourceMeta?.ip ? { ip: sourceMeta.ip } : {}),
+        ...(sourceMeta?.userAgent ? { userAgent: sourceMeta.userAgent } : {}),
+        source: 'gateway',
+        ...(retryAt ? { retryAt } : {}) }, { defer: true });
       try {
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw Object.assign(new Error(), { code: 'AGY_ATTEMPT_TIMEOUT' });
@@ -405,7 +410,12 @@ export async function handleAgyCompletion(req, res, {
           };
         }
         store.recordSuccess?.(account.id);
-        store.recordRequest(account.id, finalUsage || { inputTokens: 0, outputTokens: 0 });
+        store.recordRequest(account.id, finalUsage || { inputTokens: 0, outputTokens: 0 }, {
+          client,
+          ip: sourceMeta?.ip || null,
+          userAgent: sourceMeta?.userAgent || null,
+          source: 'gateway',
+        });
         event('success', 200);
         if (finalUsage && parsed.stream === false) usageRecorder?.onUsage?.(finalUsage.inputTokens, finalUsage.outputTokens);
         finalStatus = res.statusCode || 200;

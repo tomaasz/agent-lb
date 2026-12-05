@@ -21,12 +21,107 @@ import { homedir, tmpdir } from 'node:os';
 import { join, dirname, delimiter } from 'node:path';
 import { getConfigPath } from './config.js';
 import { readControlBody } from './control-body.js';
-import { relayPolicyAllowed } from './access-control.js';
+import { relayPolicyAllowed, extractRequestSource } from './access-control.js';
 import { readAgyStorage, writeAgyStorage, readAgyStorageAsync, prepareAgyStorageWriteAsync, syncAgyDirAsync } from './agy-storage.js';
 import { safeAgyLink } from './agy-diagnostics.js';
+import { safeLine } from './safe-text.js';
 
 const AGY_REVIEW_REASONS = ['auth_required', 'access_denied', 'tos_violation', 'validation_required'];
 const AGY_HEALTH_REASONS = [...AGY_REVIEW_REASONS, 'transport', 'timeout', 'bridge_auth', 'overloaded'];
+const MAX_AGY_CLIENTS_PER_ACCOUNT = 64;
+const AGY_CLIENT_OVERFLOW_KEY = '(other)';
+const AGY_UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const AGY_EVENT_SOURCES = new Set(['gateway', 'lease', 'dashboard-chat', 'dashboard-test']);
+
+function sanitizeAgyIp(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const cleaned = safeLine(value, 64);
+  return /^[a-fA-F0-9.:_-]{1,64}$/.test(cleaned) ? cleaned : null;
+}
+
+function sanitizeAgyUa(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const cleaned = safeLine(value, 80);
+  return cleaned || null;
+}
+
+function sanitizeAgySource(value) {
+  return typeof value === 'string' && AGY_EVENT_SOURCES.has(value) ? value : null;
+}
+
+function sanitizeAgyClientKey(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const cleaned = safeLine(raw, 100);
+  if (!cleaned || AGY_UNSAFE_KEYS.has(cleaned)) return null;
+  return cleaned;
+}
+
+function mergeAgyClientEntry(target, source) {
+  const prevLastAt = typeof target?.lastAt === 'number' && Number.isFinite(target.lastAt) ? target.lastAt : null;
+  const srcLastAt = typeof source?.lastAt === 'number' && Number.isFinite(source.lastAt) ? source.lastAt : null;
+  const sourceNewer = srcLastAt !== null && (prevLastAt === null || srcLastAt >= prevLastAt);
+  const out = {
+    requests: (Number(target?.requests) || 0) + (Number(source?.requests) || 0),
+    inputTokens: (Number(target?.inputTokens) || 0) + (Number(source?.inputTokens) || 0),
+    outputTokens: (Number(target?.outputTokens) || 0) + (Number(source?.outputTokens) || 0),
+    lastAt: sourceNewer ? srcLastAt : prevLastAt,
+  };
+  const prevIp = sanitizeAgyIp(target?.lastIp);
+  const srcIp = sanitizeAgyIp(source?.lastIp ?? source?.ip);
+  const finalIp = sourceNewer ? (srcIp || prevIp) : (prevIp || srcIp);
+  if (finalIp) out.lastIp = finalIp;
+
+  const prevUa = sanitizeAgyUa(target?.userAgent);
+  const srcUa = sanitizeAgyUa(source?.userAgent);
+  const finalUa = sourceNewer ? (srcUa || prevUa) : (prevUa || srcUa);
+  if (finalUa) out.userAgent = finalUa;
+
+  const prevSource = sanitizeAgySource(target?.source);
+  const srcSource = sanitizeAgySource(source?.source);
+  const finalSource = sourceNewer ? (srcSource || prevSource) : (prevSource || srcSource);
+  if (finalSource) out.source = finalSource;
+
+  return out;
+}
+
+function mergeAgyByClient(baseMap, deltaMap) {
+  const out = {};
+  const addEntry = (rawKey, entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    let key = sanitizeAgyClientKey(rawKey) || AGY_CLIENT_OVERFLOW_KEY;
+    if (!Object.hasOwn(out, key) && key !== AGY_CLIENT_OVERFLOW_KEY) {
+      const hasOverflow = Object.hasOwn(out, AGY_CLIENT_OVERFLOW_KEY);
+      const distinct = Object.keys(out).length - (hasOverflow ? 1 : 0);
+      if (distinct >= MAX_AGY_CLIENTS_PER_ACCOUNT) key = AGY_CLIENT_OVERFLOW_KEY;
+    }
+    out[key] = mergeAgyClientEntry(Object.hasOwn(out, key) ? out[key] : null, entry);
+  };
+  if (baseMap && typeof baseMap === 'object') {
+    for (const [k, v] of Object.entries(baseMap)) addEntry(k, v);
+  }
+  if (deltaMap && typeof deltaMap === 'object') {
+    for (const [k, v] of Object.entries(deltaMap)) addEntry(k, v);
+  }
+  return out;
+}
+
+function mergeAgyStats(oldStats, pending) {
+  const old = oldStats && typeof oldStats === 'object' ? oldStats : {};
+  const pend = pending && typeof pending === 'object' ? pending : null;
+  const merged = {
+    requests: (Number(old.requests) || 0) + (Number(pend?.requests) || 0),
+    inputTokens: (Number(old.inputTokens) || 0) + (Number(pend?.inputTokens) || 0),
+    outputTokens: (Number(old.outputTokens) || 0) + (Number(pend?.outputTokens) || 0),
+    lastAt: pend?.lastAt ?? old.lastAt ?? null,
+  };
+  const hasOldClients = old.byClient && typeof old.byClient === 'object' && Object.keys(old.byClient).length > 0;
+  const hasPendClients = pend?.byClient && typeof pend.byClient === 'object' && Object.keys(pend.byClient).length > 0;
+  if (hasOldClients || hasPendClients) {
+    const byClient = mergeAgyByClient(hasOldClients ? old.byClient : null, hasPendClients ? pend.byClient : null);
+    if (Object.keys(byClient).length > 0) merged.byClient = byClient;
+  }
+  return merged;
+}
 
 export const TOKEN_FILE = 'antigravity-oauth-token';
 // Relative to HOME. (~/.gemini/jetski-standalone-oauth-token has the same
@@ -165,12 +260,15 @@ export class AgyAccountStore {
       a.modelQuotas = Object.fromEntries(Object.entries(a.modelQuotas || {}).filter(([k, v]) => /^[a-zA-Z0-9._:-]{1,100}$/.test(k) && Number.isFinite(v) && v > this.now()).slice(-100));
       const pending = pendingStats?.get(a.id);
       if (pending) {
-        const old = a.stats || {};
+        a.stats = mergeAgyStats(a.stats, pending);
+      } else if (a.stats?.byClient && typeof a.stats.byClient === 'object') {
+        const sanitizedClients = mergeAgyByClient(a.stats.byClient, null);
         a.stats = {
-          requests: (old.requests || 0) + pending.requests,
-          inputTokens: (old.inputTokens || 0) + pending.inputTokens,
-          outputTokens: (old.outputTokens || 0) + pending.outputTokens,
-          lastAt: pending.lastAt ?? old.lastAt ?? null,
+          requests: Number(a.stats.requests) || 0,
+          inputTokens: Number(a.stats.inputTokens) || 0,
+          outputTokens: Number(a.stats.outputTokens) || 0,
+          lastAt: a.stats.lastAt ?? null,
+          ...(Object.keys(sanitizedClients).length > 0 ? { byClient: sanitizedClients } : {}),
         };
       }
       ids.add(a.id);
@@ -228,13 +326,7 @@ export class AgyAccountStore {
       for (const a of committedData.accounts) {
         const pending = this.pendingStats.get(a.id);
         if (!pending) continue;
-        const old = a.stats || {};
-        a.stats = {
-          requests: (old.requests || 0) + pending.requests,
-          inputTokens: (old.inputTokens || 0) + pending.inputTokens,
-          outputTokens: (old.outputTokens || 0) + pending.outputTokens,
-          lastAt: pending.lastAt ?? old.lastAt ?? null,
-        };
+        a.stats = mergeAgyStats(a.stats, pending);
       }
     }
     if (this.pendingEvents?.length) {
@@ -267,7 +359,13 @@ export class AgyAccountStore {
       // Freshly snapshot on every retry so concurrent _transaction() flushes are never double-counted.
       const statsSnap = new Map();
       for (const [id, delta] of this.pendingStats) {
-        statsSnap.set(id, { ...delta });
+        const snapEntry = { ...delta };
+        if (delta.byClient && typeof delta.byClient === 'object') {
+          snapEntry.byClient = Object.fromEntries(
+            Object.entries(delta.byClient).map(([k, v]) => [k, { ...v }]),
+          );
+        }
+        statsSnap.set(id, snapEntry);
       }
       const eventsSnap = this.pendingEvents.slice();
       const flushedMaxSeq = eventsSnap.length ? eventsSnap[eventsSnap.length - 1].seq : 0;
@@ -303,7 +401,21 @@ export class AgyAccountStore {
               cur.requests -= flushed.requests;
               cur.inputTokens -= flushed.inputTokens;
               cur.outputTokens -= flushed.outputTokens;
-              if (cur.requests <= 0 && cur.inputTokens <= 0 && cur.outputTokens <= 0) {
+              if (flushed.byClient && cur.byClient) {
+                for (const [clientKey, fc] of Object.entries(flushed.byClient)) {
+                  const cc = cur.byClient[clientKey];
+                  if (!cc) continue;
+                  cc.requests -= fc.requests;
+                  cc.inputTokens -= fc.inputTokens;
+                  cc.outputTokens -= fc.outputTokens;
+                  if (cc.requests <= 0 && cc.inputTokens <= 0 && cc.outputTokens <= 0) {
+                    delete cur.byClient[clientKey];
+                  }
+                }
+                if (Object.keys(cur.byClient).length === 0) delete cur.byClient;
+              }
+              const hasClients = Boolean(cur.byClient && Object.keys(cur.byClient).length > 0);
+              if (cur.requests <= 0 && cur.inputTokens <= 0 && cur.outputTokens <= 0 && !hasClients) {
                 this.pendingStats.delete(id);
               }
             }
@@ -360,6 +472,12 @@ export class AgyAccountStore {
       for (const k of ['at', 'durationMs', 'status', 'retryAt']) {
         if (typeof e?.[k] === 'number' && Number.isFinite(e[k]) && e[k] >= 0) row[k] = e[k];
       }
+      const ip = sanitizeAgyIp(e?.ip);
+      if (ip) row.ip = ip;
+      const userAgent = sanitizeAgyUa(e?.userAgent);
+      if (userAgent) row.userAgent = userAgent;
+      const source = sanitizeAgySource(e?.source);
+      if (source) row.source = source;
       return row;
     });
   }
@@ -603,7 +721,16 @@ export class AgyAccountStore {
     if (!this.inTransaction) this.data = this._load();
     const now = this.now();
     const usedBy = {};
-    for (const [client, s] of this.stations) (usedBy[s.accountId] ||= []).push(client);
+    const activeLeases = {};
+    for (const [client, s] of this.stations) {
+      (usedBy[s.accountId] ||= []).push(client);
+      (activeLeases[s.accountId] ||= []).push({
+        client,
+        at: s.at || null,
+        ...(s.ip ? { ip: s.ip } : {}),
+        ...(s.userAgent ? { userAgent: s.userAgent } : {}),
+      });
+    }
     return this.data.accounts.map((a, index) => ({
       id: a.id,
       email: a.email,
@@ -621,6 +748,7 @@ export class AgyAccountStore {
       subscription: a.subscription ? { ...normalizeAgySubscription(a.subscription), updatedAt: a.subscription.updatedAt || null } : null,
       stats: a.stats || { requests: 0, inputTokens: 0, outputTokens: 0, lastAt: null },
       usedBy: (usedBy[a.id] || []).sort(),
+      activeLeases: (activeLeases[a.id] || []).sort((x, y) => (y.at || 0) - (x.at || 0)),
       diagnostics: a.diagnostics || null,
       nextCheckAt: a.nextCheckAt || null,
       failures: a.failures || 0,
@@ -853,19 +981,37 @@ export class AgyAccountStore {
   }
 
   /** Persist aggregate request stats, with disk writes throttled to at most once per 10 seconds. */
-  recordRequest(id, { inputTokens = 0, outputTokens = 0 } = {}) {
+  recordRequest(id, { inputTokens = 0, outputTokens = 0 } = {}, meta = null) {
     const account = this._find(id);
     if (!account) return false;
+    const inTok = Number(inputTokens) || 0;
+    const outTok = Number(outputTokens) || 0;
     const stats = account.stats ||= { requests: 0, inputTokens: 0, outputTokens: 0, lastAt: null };
     stats.requests++;
-    stats.inputTokens += Number(inputTokens) || 0;
-    stats.outputTokens += Number(outputTokens) || 0;
+    stats.inputTokens += inTok;
+    stats.outputTokens += outTok;
     stats.lastAt = this.now();
     const pending = this.pendingStats.get(id) || { requests: 0, inputTokens: 0, outputTokens: 0 };
     pending.requests++;
-    pending.inputTokens += Number(inputTokens) || 0;
-    pending.outputTokens += Number(outputTokens) || 0;
+    pending.inputTokens += inTok;
+    pending.outputTokens += outTok;
     pending.lastAt = stats.lastAt;
+    const clientKey = meta && typeof meta === 'object' ? sanitizeAgyClientKey(meta.client) : null;
+    if (clientKey) {
+      const clientDelta = {
+        [clientKey]: {
+          requests: 1,
+          inputTokens: inTok,
+          outputTokens: outTok,
+          lastAt: stats.lastAt,
+          lastIp: sanitizeAgyIp(meta.ip),
+          userAgent: sanitizeAgyUa(meta.userAgent),
+          source: sanitizeAgySource(meta.source),
+        },
+      };
+      stats.byClient = mergeAgyByClient(stats.byClient, clientDelta);
+      pending.byClient = mergeAgyByClient(pending.byClient, clientDelta);
+    }
     this.pendingStats.set(id, pending);
     const saveSync = () => {
       this._transaction(() => this._save());
@@ -904,18 +1050,26 @@ export class AgyAccountStore {
   }
 
   /** Hand a station its account; records who uses what for the dashboard. */
-  credentialFor(client, current = null) {
+  credentialFor(client, current = null, meta = null) {
     const account = this.select(current);
     if (!account) return null;
-    this.stations.set(client || 'anonymous', { accountId: account.id, at: this.now() });
-    account.lastUsedAt = this.now();
+    const now = this.now();
+    const ip = sanitizeAgyIp(meta?.ip);
+    const userAgent = sanitizeAgyUa(meta?.userAgent);
+    this.stations.set(client || 'anonymous', {
+      accountId: account.id,
+      at: now,
+      ...(ip ? { ip } : {}),
+      ...(userAgent ? { userAgent } : {}),
+    });
+    account.lastUsedAt = now;
     return { account: { id: account.id, email: account.email }, token: account.token };
   }
 
   /** A station found its account's quota spent: record it and pick the next one. */
-  reportQuota(client, accountId, resetSeconds, message) {
+  reportQuota(client, accountId, resetSeconds, message, meta = null) {
     if (accountId) this.markQuota(accountId, resetSeconds, message);
-    return this.credentialFor(client, null);
+    return this.credentialFor(client, null, meta);
   }
 }
 
@@ -1692,7 +1846,7 @@ export function buildAgyQuotaStatus(accounts = [], events = [], { now = Date.now
   };
 }
 
-export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = false, clientKey, clientUsage, analyticsStore = null, store = null, logins = null, pool = null, catalog = null, testAccount = null, refreshSubscription = null, checks = null, availability = null }) {
+export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = false, clientKey, clientUsage, analyticsStore = null, store = null, logins = null, pool = null, catalog = null, testAccount = null, refreshSubscription = null, checks = null, availability = null, trustedProxies = [] }) {
   const agyDisabled = availability?.enabled === false;
   if (normApiPath === '/agy/quota-status') {
     if (req.method !== 'GET') {
@@ -1737,9 +1891,10 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       return true;
     }
     const client = auth.client || 'admin';
+    const sourceMeta = extractRequestSource(req, trustedProxies);
     if (normApiPath === '/agy/credential' && req.method === 'GET') {
       const current = new URL(req.url, 'http://x').searchParams.get('current');
-      const cred = store.credentialFor(client, current);
+      const cred = store.credentialFor(client, current, sourceMeta);
       if (!cred) { sendJson(res, 404, { ok: false, error: 'no AGY account with free quota' }); return true; }
       clientUsage?.record?.(client, { requests: 1 });
       analyticsStore?.recordRequest?.({
@@ -1765,7 +1920,7 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
     if (normApiPath === '/agy/quota' && req.method === 'POST') {
       const body = await readJson(req, res);
       if (!body) return true;
-      const cred = store.reportQuota(client, typeof body.accountId === 'string' ? body.accountId : null, body.resetSeconds, body.message);
+      const cred = store.reportQuota(client, typeof body.accountId === 'string' ? body.accountId : null, body.resetSeconds, body.message, sourceMeta);
       clientUsage?.record?.(client, { requests: 1 });
       analyticsStore?.recordRequest?.({
         account: cred?.account?.email || body.accountId || 'agy',

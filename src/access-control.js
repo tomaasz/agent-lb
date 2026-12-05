@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { ClientUsageTracker } from './client-usage.js';
+import { safeLine } from './safe-text.js';
 
 // Constant-time proxy-API-key comparison (both the HTTP gate and the CONNECT
 // gate use it). Returns false on any type/length mismatch without leaking timing.
@@ -477,4 +478,18 @@ export function resolveClientIp(req, trustedProxies) {
     if (!matchesAnyCidr(hop, cidrs)) return hop.canonical;
   }
   return leftmostValid ? leftmostValid.canonical : peer.canonical;
+}
+
+/**
+ * Extract sanitized server-observed request source metadata (`ip`, `userAgent`)
+ * for per-account usage attribution. Uses `resolveClientIp` so X-Forwarded-For
+ * is honored only behind configured `trustedProxies`.
+ */
+export function extractRequestSource(req, trustedProxies = []) {
+  const rawIp = resolveClientIp(req, trustedProxies);
+  const ip = rawIp && rawIp !== 'unknown' ? safeLine(rawIp, 64) || null : null;
+  const rawUa = req?.headers?.['user-agent'];
+  const uaStr = Array.isArray(rawUa) ? rawUa[0] : rawUa;
+  const userAgent = typeof uaStr === 'string' && uaStr.trim() ? safeLine(uaStr, 80) || null : null;
+  return { ip, userAgent };
 }

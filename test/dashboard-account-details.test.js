@@ -300,3 +300,147 @@ test('embedded details controller remains covered by the dashboard CSP hash', ()
   const hash = createHash('sha256').update(script).digest('base64');
   assert.ok(dashboardCsp().includes(`'sha256-${hash}'`));
 });
+
+test('account details drawer renders per-client attribution, IPs, user agents, active AGY leases, and sessions', () => {
+  let document;
+  class Element {
+    constructor() { this.children = []; this.style = {}; this.events = {}; this.hidden = false; this.attrs = {}; this.isConnected = true; this._text = ''; }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(' '); }
+    appendChild(child) { this.children.push(child); return child; }
+    setAttribute(key, value) { this.attrs[key] = value; }
+    addEventListener(type, callback) { this.events[type] = callback; }
+    focus() { document.activeElement = this; }
+    querySelectorAll() { return [nodes.accountDetailsClose]; }
+  }
+  const nodes = Object.fromEntries(['accountDetailsBackdrop', 'accountDetailsDialog', 'accountDetailsBody', 'accountDetailsClose', 'accountDetailsHistory', 'accountDetailsTitle', 'accountDetailsUpdated'].map(id => [id, new Element()]));
+  nodes.accountDetailsBackdrop.hidden = true;
+  const opener = new Element();
+  document = { body: new Element(), activeElement: null, querySelectorAll: () => [opener], getElementById: id => nodes[id], createElement: () => new Element() };
+  const time = Date.parse('2026-12-05T15:00:00Z');
+  const accounts = {
+    agy: [{
+      id: 'agy-1',
+      email: 'gemini@example.invalid',
+      enabled: true,
+      busy: 1,
+      stats: {
+        requests: 12,
+        inputTokens: 8000,
+        outputTokens: 2000,
+        lastAt: time - 60_000,
+        byClient: {
+          'jcode-workstation': {
+            requests: 10,
+            inputTokens: 7000,
+            outputTokens: 1500,
+            lastAt: time - 60_000,
+            lastIp: '100.64.0.10',
+            userAgent: 'jcode/0.6.0 (linux-x64)',
+            source: 'gateway',
+          },
+          'ci-runner': {
+            requests: 2,
+            inputTokens: 1000,
+            outputTokens: 500,
+            lastAt: time - 120_000,
+            lastIp: '100.64.0.22',
+            userAgent: 'node/22.0',
+            source: 'gateway',
+          },
+        },
+      },
+      activeLeases: [{ client: 'workstation-b', at: time - 30_000, ip: '100.64.0.99', userAgent: 'Python-urllib/3.12' }],
+    }],
+    anthropic: [{
+      id: 'claude-1',
+      name: 'Claude Primary',
+      provider: 'anthropic',
+      usage: {
+        totalRequests: 5,
+        totalInputTokens: 300,
+        totalOutputTokens: 200,
+        byClient: {
+          'dev-box': {
+            requests: 5,
+            totalTokens: 500,
+            lastUsed: new Date(time - 60_000).toISOString(),
+            lastIp: '10.0.1.5',
+            userAgent: 'claude-cli/2.1.280 (external, sdk-cli)',
+          },
+        },
+        bySession: {
+          'sess-abcdef123456': {
+            client: 'dev-box',
+            project: 'agent-lb',
+            title: 'Attribution UI',
+            totalTokens: 500,
+            lastIp: '10.0.1.5',
+            lastUsed: new Date(time - 60_000).toISOString(),
+          },
+        },
+        recent: [{
+          timestamp: time - 60_000,
+          client: 'dev-box',
+          ip: '10.0.1.5',
+          userAgent: 'claude-cli/2.1.280 (external, sdk-cli)',
+          project: 'agent-lb',
+          model: 'claude-sonnet-4-6',
+          totalTokens: 500,
+        }],
+      },
+    }],
+    codex: [],
+  };
+  const agyEvents = [{
+    accountId: 'agy-1',
+    client: 'jcode-workstation',
+    model: 'gemini-4-hydrogen-high',
+    outcome: 'success',
+    at: time - 60_000,
+    ip: '100.64.0.10',
+    userAgent: 'jcode/0.6.0 (linux-x64)',
+    source: 'gateway',
+  }];
+  const agyQueue = [{ accountId: 'agy-1', active: 1, queued: 2, clients: ['jcode-workstation'] }];
+  let locale = 'pl';
+  const controller = installAccountDetails({
+    document,
+    getAccounts: p => accounts[p],
+    getLanguage: () => locale,
+    getAgyEvents: () => agyEvents,
+    getAgyQueue: () => agyQueue,
+    formatNumber: n => String(n),
+    formatAgo: () => '1m temu',
+    accountTokens,
+    scopedWeeklyRows,
+    accountError: () => null,
+    openHistory: () => {},
+    now: () => time,
+  });
+
+  controller.open('agy', 'agy-1', opener);
+  const agyText = nodes.accountDetailsBody.textContent;
+  assert.match(agyText, /Kto zużywa to konto/);
+  assert.match(agyText, /W toku \(1\), Kolejka \(2\): jcode-workstation/);
+  assert.match(agyText, /agylb lease · workstation-b · 100\.64\.0\.99 · Python-urllib\/3\.12/);
+  assert.match(agyText, /jcode-workstation/);
+  assert.match(agyText, /85% · 8500 tok · 10 zap\./);
+  assert.match(agyText, /100\.64\.0\.10/);
+  assert.match(agyText, /jcode\/0\.6\.0/);
+  assert.match(agyText, /ci-runner/);
+  assert.match(agyText, /15% · 1500 tok · 2 zap\./);
+  assert.match(agyText, /Dzierżawy agylb łączą się bezpośrednio z Google/);
+
+  locale = 'en';
+  controller.open('anthropic', 'claude-1', opener);
+  const claudeText = nodes.accountDetailsBody.textContent;
+  assert.match(claudeText, /Who uses this account/);
+  assert.match(claudeText, /dev-box/);
+  assert.match(claudeText, /100% · 500 tok · 5 req/);
+  assert.match(claudeText, /10\.0\.1\.5/);
+  assert.match(claudeText, /claude-cli\/2\.1\.280/);
+  assert.match(claudeText, /Sessions on this account \(1\)/);
+  assert.match(claudeText, /Attribution UI/);
+  assert.match(claudeText, /agent-lb/);
+});

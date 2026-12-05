@@ -102,6 +102,7 @@ import {
   isTrustedProxy,
   resolveTrustedProxies,
   resolveClientIp,
+  extractRequestSource,
 } from "./access-control.js";
 export {
   safeKeyEqual,
@@ -1081,6 +1082,7 @@ export function createProxyServer(
             refreshSubscription: agySubscriptionRefresh,
             checks: agyChecks,
             availability: agyAvailability,
+            trustedProxies: resolveTrustedProxies(config.proxy),
           })
         )
           return;
@@ -6117,6 +6119,10 @@ export function createProxyRequestListener({
               res.end(JSON.stringify({ error: { type: "api_error", message: "AGY gateway is unavailable on this listener" } }));
               return;
             }
+            const agySourceMeta = extractRequestSource(
+              req,
+              resolveTrustedProxies(config.proxy),
+            );
             await handleAgyCompletion(req, res, {
               body,
               model,
@@ -6125,6 +6131,7 @@ export function createProxyRequestListener({
               catalog: agy.catalog,
               usageRecorder,
               client: client || "(unattributed)",
+              sourceMeta: agySourceMeta,
               hooks,
               onAgyComplete: (agyMeta) => {
                 emitObservability({
@@ -6214,9 +6221,15 @@ export function createProxyRequestListener({
             : req.headers?.["x-api-key"]
               ? "Master Key"
               : "Bez klucza");
+      const requestSource = extractRequestSource(
+        req,
+        resolveTrustedProxies(config.proxy),
+      );
       const usageDetails = {
         client: clientLabel,
         project,
+        ip: requestSource.ip,
+        userAgent: requestSource.userAgent,
         sessionTitle:
           (sessionId && hooks.sessionTitles?.get?.(sessionId)) || null,
       };

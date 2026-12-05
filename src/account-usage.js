@@ -208,11 +208,13 @@ export function emptyUsageEntry() {
 /**
  * Merge a usage delta/source entry into target (or a new entry).
  *
- * @param {ReturnType<typeof emptyUsageEntry> | null} target
+ * @param {Record<string, any> | null} target
  * @param {Record<string, any> | null | undefined} source
  */
 export function mergeUsageEntry(target, source) {
   const out = target || emptyUsageEntry();
+  const prevLastUsed = out.lastUsed;
+  const sourceNewer = Boolean(source?.lastUsed && (!prevLastUsed || String(source.lastUsed) >= String(prevLastUsed)));
   out.requests += Number(source?.requests) || 0;
   out.inputTokens += Number(source?.inputTokens) || 0;
   out.outputTokens += Number(source?.outputTokens) || 0;
@@ -222,19 +224,28 @@ export function mergeUsageEntry(target, source) {
   if (source?.lastUsed && (!out.lastUsed || String(source.lastUsed) > String(out.lastUsed))) {
     out.lastUsed = source.lastUsed;
   }
+  const srcIp = typeof source?.lastIp === 'string' && source.lastIp.trim() ? safeLine(source.lastIp, 64) : null;
+  if (srcIp && (sourceNewer || !out.lastIp)) {
+    out.lastIp = srcIp;
+  }
+  const srcUa = typeof source?.userAgent === 'string' && source.userAgent.trim() ? safeLine(source.userAgent, 80) : null;
+  if (srcUa && (sourceNewer || !out.userAgent)) {
+    out.userAgent = srcUa;
+  }
   return out;
 }
 
 /**
  * Increment a bounded usage map bucket, folding excess keys into `OVERFLOW_KEY`.
  *
- * @param {Record<string, ReturnType<typeof emptyUsageEntry>>} map
+ * @param {Record<string, Record<string, any>>} map
  * @param {unknown} rawKey
  * @param {number} maxKeys
  * @param {{ requests: number, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheCreationTokens: number, totalTokens: number }} delta
  * @param {string | null} now
+ * @param {{ ip?: string | null, userAgent?: string | null } | null} [meta]
  */
-export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now) {
+export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now, meta = null) {
   let key = safeMapKey(rawKey, OVERFLOW_KEY);
   if (!Object.hasOwn(map, key) && key !== OVERFLOW_KEY) {
     const hasOverflow = Object.hasOwn(map, OVERFLOW_KEY);
@@ -256,6 +267,12 @@ export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now) {
   entry.totalTokens += delta.totalTokens;
   if (now && (!entry.lastUsed || now > entry.lastUsed)) {
     entry.lastUsed = now;
+  }
+  if (meta) {
+    const ip = typeof meta.ip === 'string' && meta.ip.trim() ? safeLine(meta.ip, 64) : null;
+    if (ip) entry.lastIp = ip;
+    const ua = typeof meta.userAgent === 'string' && meta.userAgent.trim() ? safeLine(meta.userAgent, 80) : null;
+    if (ua) entry.userAgent = ua;
   }
   return entry;
 }
