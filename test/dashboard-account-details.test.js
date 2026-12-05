@@ -326,8 +326,8 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
       busy: 1,
       stats: {
         requests: 12,
-        inputTokens: 8000,
-        outputTokens: 2000,
+        inputTokens: 80000,
+        outputTokens: 20000,
         lastAt: time - 60_000,
         byClient: {
           'jcode-workstation': {
@@ -341,6 +341,10 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
             pid: 4321,
             userAgent: 'jcode/0.6.0 (linux-x64)',
             source: 'gateway',
+            sources: {
+              'build-box-01|jcode': { requests: 6, tokens: 5500, ip: '100.64.0.10', host: 'build-box-01', processName: 'jcode', pid: 4321 },
+              'build-box-01|OpenAI/Python': { requests: 4, tokens: 3000, ip: '100.64.0.10', host: 'build-box-01', userAgent: 'OpenAI/Python' },
+            },
           },
           'ci-runner': {
             requests: 2,
@@ -352,6 +356,12 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
             source: 'gateway',
           },
         },
+        byModel: {
+          'gemini-4-hydrogen-high': { requests: 10, inputTokens: 7000, outputTokens: 1500 },
+        },
+      },
+      burnRate: {
+        'jcode-workstation': { requests5m: 10, tokens5m: 8500, reqPerMin: 5, tokPerMin: 4250 },
       },
       activeLeases: [{ client: 'workstation-b', at: time - 30_000, ip: '100.64.0.99', host: 'workstation-b.lan', processName: 'agylb', pid: 8812, userAgent: 'Python-urllib/3.12' }],
     }],
@@ -401,11 +411,16 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
     model: 'gemini-4-hydrogen-high',
     outcome: 'success',
     at: time - 60_000,
+    durationMs: 8400,
+    inputTokens: 1200,
+    outputTokens: 300,
+    summary: 'Summarize pull request changes',
     ip: '100.64.0.10',
     userAgent: 'jcode/0.6.0 (linux-x64)',
     source: 'gateway',
   }];
   const agyQueue = [{ accountId: 'agy-1', active: 1, queued: 2, clients: ['jcode-workstation'] }];
+  const inspectorJumps = [];
   let locale = 'pl';
   const controller = installAccountDetails({
     document,
@@ -419,6 +434,7 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
     scopedWeeklyRows,
     accountError: () => null,
     openHistory: () => {},
+    openInspector: f => inspectorJumps.push(f),
     now: () => time,
   });
 
@@ -431,9 +447,27 @@ test('account details drawer renders per-client attribution, IPs, user agents, a
   assert.match(agyText, /85% · 8500 tok · 10 zap\./);
   assert.match(agyText, /build-box-01 \(100\.64\.0\.10\)/);
   assert.match(agyText, /jcode \(pid 4321\)/);
+  assert.match(agyText, /~4250 tok\/min · 5 zap\.\/min/);
+  assert.match(agyText, /OpenAI\/Python/);
+  assert.match(agyText, /Rozbicie obejmuje 10000 z 100000 tokenów/);
+  assert.match(agyText, /Modele używane przez to konto/);
+  assert.match(agyText, /1500 tok · 8\.4s · success/);
+  assert.match(agyText, /Summarize pull request changes/);
   assert.match(agyText, /ci-runner/);
   assert.match(agyText, /15% · 1500 tok · 2 zap\./);
   assert.match(agyText, /Dzierżawy agylb łączą się bezpośrednio z Google/);
+
+  // Clicking the first Inspector jump button closes the drawer and passes account + client filter
+  const findButtons = (node, out = []) => {
+    if (node.className === 'account-details-jump') out.push(node);
+    for (const c of node.children || []) findButtons(c, out);
+    return out;
+  };
+  const jumpButtons = findButtons(nodes.accountDetailsBody);
+  assert.ok(jumpButtons.length >= 2);
+  jumpButtons[0].events.click();
+  assert.equal(nodes.accountDetailsBackdrop.hidden, true);
+  assert.deepEqual(inspectorJumps[0], { account: 'gemini@example.invalid', query: 'jcode-workstation' });
 
   locale = 'en';
   controller.open('anthropic', 'claude-1', opener);

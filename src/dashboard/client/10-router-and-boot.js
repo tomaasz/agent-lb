@@ -1,4 +1,4 @@
-/* global accountTokens:readonly, activeRenameAccount:readonly, agyData:readonly, agyRenaming:readonly, cachedClientKeys:readonly, checkAuthAndStart:readonly, closeModal:readonly, currentLang:readonly, dashboardRole:readonly, draggedCard:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtNum:readonly, installAccountDetails:readonly, lastStatus:readonly, openAccountUsageModal:readonly, openWorkstationSetup:readonly, primaryAdminKey:readonly, registerDashboardHook:readonly, scopedWeeklyRows:readonly, setModalKeyVisible:readonly, t:readonly */
+/* global accountTokens:readonly, activeRenameAccount:readonly, agyData:readonly, agyRenaming:readonly, cachedClientKeys:readonly, checkAuthAndStart:readonly, closeModal:readonly, currentLang:readonly, dashboardRole:readonly, draggedCard:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtNum:readonly, installAccountDetails:readonly, lastStatus:readonly, openAccountUsageModal:readonly, openInspectorFiltered:readonly, openWorkstationSetup:readonly, primaryAdminKey:readonly, registerDashboardHook:readonly, scopedWeeklyRows:readonly, setModalKeyVisible:readonly, t:readonly */
 /* exported switchMainTab, routeModalOpened, routeModalClosed, routeRetryPending, bindAccountDetailsCard, accountDetails */
   // Main navigation tabs.
   var LEGACY_MAIN_TABS = ['Accounts', 'Workstations', 'Setup'];
@@ -319,6 +319,13 @@
     scopedWeeklyRows: scopedWeeklyRows,
     accountError: function (a) { return a.lastError && a.lastError.error ? a.lastError : a.lastTest && !a.lastTest.ok ? a.lastTest : null; },
     openHistory: openAccountUsageModal,
+    openInspector: function (filter) {
+      if (typeof dashboardRole !== 'undefined' && dashboardRole === 'viewer') return;
+      if (typeof openInspectorFiltered === 'function') openInspectorFiltered(filter);
+    },
+    canOpenInspector: function () {
+      return typeof dashboardRole === 'undefined' || dashboardRole !== 'viewer';
+    },
   });
 
   checkAuthAndStart();

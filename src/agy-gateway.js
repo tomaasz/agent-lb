@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
 import { classifyAgyFailure, AGY_ACCESS_DENIED } from './agy-failures.js';
 import { safeAgyLink } from './agy-diagnostics.js';
+import { extractPromptSummary } from './request-rewrite.js';
 
 const BLOCKED_DIAGNOSTIC_STATUSES = new Set([
   'auth_invalid',
@@ -326,6 +327,7 @@ export async function handleAgyCompletion(req, res, {
       return;
     }
     parsed.model = resolved;
+    const promptSummary = extractPromptSummary(parsed);
     const outgoing = Buffer.from(JSON.stringify(parsed));
     const excluded = new Set();
     let lastFailure;
@@ -354,8 +356,11 @@ export async function handleAgyCompletion(req, res, {
       let lease;
       let finalUsage = null;
       const started = Date.now();
-      const event = (outcome, status, retryAt) => store.recordEvent?.({ accountId: account.id, client, model: resolved,
+      const event = (outcome, status, retryAt, usage = null) => store.recordEvent?.({ accountId: account.id, client, model: resolved,
         outcome, status, durationMs: Date.now() - started,
+        ...(usage && Number(usage.inputTokens) > 0 ? { inputTokens: Number(usage.inputTokens) } : {}),
+        ...(usage && Number(usage.outputTokens) > 0 ? { outputTokens: Number(usage.outputTokens) } : {}),
+        ...(promptSummary ? { summary: promptSummary } : {}),
         ...(sourceMeta?.ip ? { ip: sourceMeta.ip } : {}),
         ...(sourceMeta?.userAgent ? { userAgent: sourceMeta.userAgent } : {}),
         ...(sourceMeta?.host ? { host: sourceMeta.host } : {}),
@@ -415,6 +420,7 @@ export async function handleAgyCompletion(req, res, {
         store.recordSuccess?.(account.id);
         store.recordRequest(account.id, finalUsage || { inputTokens: 0, outputTokens: 0 }, {
           client,
+          model: resolved,
           ip: sourceMeta?.ip || null,
           userAgent: sourceMeta?.userAgent || null,
           host: sourceMeta?.host || null,
@@ -422,7 +428,7 @@ export async function handleAgyCompletion(req, res, {
           pid: sourceMeta?.pid || null,
           source: 'gateway',
         });
-        event('success', 200);
+        event('success', 200, null, finalUsage);
         if (finalUsage && parsed.stream === false) usageRecorder?.onUsage?.(finalUsage.inputTokens, finalUsage.outputTokens);
         finalStatus = res.statusCode || 200;
         return;

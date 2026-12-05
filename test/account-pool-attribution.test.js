@@ -6,6 +6,8 @@ import path from 'node:path';
 import http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { extractRequestSource, CLIENT_METADATA_HEADERS } from '../src/access-control.js';
+import { AccountBurnTracker } from '../src/account-usage.js';
+import { HostResolver, shortHostFromPtr } from '../src/host-resolver.js';
 import { AccountManager } from '../src/account-manager.js';
 import { AgyAccountStore, handleAgyRoute } from '../src/agy-accounts.js';
 import { createProxyServer } from '../src/server.js';
@@ -379,5 +381,151 @@ test('relayStream strips X-AgentLB-Host/Process/Pid before relaying upstream', a
     upstream.closeAllConnections?.();
     await new Promise((r) => relayServer.close(r));
     await new Promise((r) => upstream.close(r));
+  }
+});
+
+test('HostResolver caches PTR short hostnames, deduplicates inflight lookups, and skips loopback', async () => {
+  let calls = 0;
+  let now = 10_000;
+  const resolver = new HostResolver({
+    now: () => now,
+    positiveTtlMs: 60_000,
+    negativeTtlMs: 10_000,
+    reverseFn: async (ip) => {
+      calls++;
+      if (ip === '100.64.20.30') return ['workstation-alpha.tail9999.ts.net.'];
+      throw Object.assign(new Error('NXDOMAIN'), { code: 'ENOTFOUND' });
+    },
+  });
+
+  assert.equal(shortHostFromPtr('node-1.internal.'), 'node-1');
+  assert.equal(shortHostFromPtr('12345.in-addr.arpa'), null);
+  assert.equal(await resolver.resolve('127.0.0.1'), null);
+  assert.equal(calls, 0);
+
+  // Concurrent lookups deduplicate to a single PTR call
+  const [a, b] = await Promise.all([
+    resolver.resolve('::ffff:100.64.20.30'),
+    resolver.resolve('100.64.20.30'),
+  ]);
+  assert.equal(a, 'workstation-alpha');
+  assert.equal(b, 'workstation-alpha');
+  assert.equal(calls, 1);
+
+  // Subsequent lookup hits cache
+  assert.equal(resolver.lookup('100.64.20.30'), 'workstation-alpha');
+  assert.equal(calls, 1);
+
+  // Negative lookup is cached cleanly
+  assert.equal(await resolver.resolve('100.64.20.99'), null);
+  assert.equal(calls, 2);
+  assert.equal(resolver.lookup('100.64.20.99'), null);
+  assert.equal(calls, 2);
+});
+
+test('AccountBurnTracker computes rolling 5-minute rates and expires stale buckets', () => {
+  let now = 1_000_000;
+  const tracker = new AccountBurnTracker({ now: () => now });
+  tracker.record('acc-1', 'ws-a', { requests: 10, tokens: 50_000 });
+  now += 60_000;
+  tracker.record('acc-1', 'ws-a', { requests: 20, tokens: 150_000 });
+
+  const rates = tracker.ratesForAccount('acc-1', now);
+  assert.equal(rates['ws-a'].requests5m, 30);
+  assert.equal(rates['ws-a'].tokens5m, 200_000);
+  assert.equal(rates['ws-a'].reqPerMin, 15);
+  assert.equal(rates['ws-a'].tokPerMin, 100_000);
+
+  // After >5m of silence, buckets expire
+  now += 6 * 60_000;
+  assert.deepEqual(tracker.ratesForAccount('acc-1', now), {});
+});
+
+test('AGY tracks per-source splits under one client key, per-model stats, burnRate, event tokens/summary, and PTR enrichment', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-insights-'));
+  const file = path.join(dir, 'agy.json');
+  let now = 5_000_000;
+  const store = new AgyAccountStore(file, () => ++now, { eventFlushMs: 10 });
+  const resolver = new HostResolver({
+    now: () => now,
+    reverseFn: async (ip) => (ip === '100.64.55.10' ? ['node-west.tail1234.ts.net.'] : []),
+  });
+  await resolver.resolve('100.64.55.10');
+
+  try {
+    const acc = store.upsert(makeAgyToken('insights@example.com'));
+    store.recordRequest(acc.id, { inputTokens: 1000, outputTokens: 200 }, {
+      client: 'shared-station',
+      model: 'gemini-4-hydrogen-high',
+      ip: '100.64.55.10',
+      userAgent: 'OpenAI/Python 1.99',
+      source: 'gateway',
+    });
+    store.recordRequest(acc.id, { inputTokens: 300, outputTokens: 100 }, {
+      client: 'shared-station',
+      model: 'gemini-4-carbon-low',
+      ip: '100.64.55.10',
+      userAgent: 'jcode/0.7.0',
+      processName: 'jcode',
+      pid: 2222,
+      source: 'gateway',
+    });
+    store.recordEvent({
+      accountId: acc.id,
+      client: 'shared-station',
+      model: 'gemini-4-hydrogen-high',
+      outcome: 'success',
+      status: 200,
+      durationMs: 4200,
+      inputTokens: 1000,
+      outputTokens: 200,
+      ip: '100.64.55.10',
+      userAgent: 'OpenAI/Python 1.99',
+      summary: 'Analyze quarterly invoice batch',
+      source: 'gateway',
+    }, { defer: true });
+
+    await store.flush();
+
+    const reloaded = new AgyAccountStore(file, () => now);
+    const listed = reloaded.list().find((a) => a.id === acc.id);
+    assert.equal(Object.keys(listed.stats.byClient['shared-station'].sources).length, 2);
+    assert.equal(listed.stats.byModel['gemini-4-hydrogen-high'].requests, 1);
+    assert.equal(listed.stats.byModel['gemini-4-hydrogen-high'].inputTokens, 1000);
+    assert.equal(listed.stats.byModel['gemini-4-carbon-low'].requests, 1);
+    assert.equal(reloaded.data.events.at(-1).inputTokens, 1000);
+    assert.equal(reloaded.data.events.at(-1).outputTokens, 200);
+    assert.equal(reloaded.data.events.at(-1).summary, 'Analyze quarterly invoice batch');
+
+    // Live burnRate on in-memory store
+    const liveListed = store.list().find((a) => a.id === acc.id);
+    assert.equal(liveListed.burnRate['shared-station'].requests5m, 2);
+    assert.equal(liveListed.burnRate['shared-station'].tokens5m, 1600);
+
+    // /api/agy/accounts lazily enriches missing host via HostResolver
+    const req = new EventEmitter();
+    req.method = 'GET';
+    req.url = '/api/agy/accounts';
+    req.headers = {};
+    const res = captureRes();
+    await handleAgyRoute(req, res, {
+      normApiPath: '/api/agy/accounts',
+      auth: { ok: true, primary: true },
+      isAdmin: true,
+      store,
+      hostResolver: resolver,
+    });
+    const body = res.json();
+    const apiAcc = body.accounts.find((a) => a.id === acc.id);
+    assert.equal(apiAcc.stats.byClient['shared-station'].host, 'node-west');
+    assert.equal(body.events.at(-1).host, 'node-west');
+
+    // Viewer sanitizer still strips burnRate, byModel, sources, summary, and hostnames
+    const viewerPayload = sanitizeAgyForViewer(body);
+    const viewerJson = JSON.stringify(viewerPayload);
+    assert.doesNotMatch(viewerJson, /node-west|shared-station|Analyze quarterly|burnRate|byModel/);
+  } finally {
+    await store.flush();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

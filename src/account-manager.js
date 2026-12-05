@@ -40,6 +40,7 @@ import {
   restoreBoundedUsageMap,
   makeUsageObject,
   copyUsage,
+  AccountBurnTracker,
 } from './account-usage.js';
 
 // Re-exported for callers that import these helpers and limits from here.
@@ -214,6 +215,7 @@ export class AccountManager {
     this.adaptiveOpts = { ...ADAPTIVE_DEFAULTS, ...(adaptive || {}) };
     this.burnRateLearner = new BurnRateLearner(this.adaptiveOpts);
     this.concurrencyLearner = new ConcurrencyLearner(this.adaptiveOpts);
+    this.clientBurnTracker = new AccountBurnTracker();
     // Phase 7 smart routing engines keyed by stableAccountKey(account).
     this.circuitBreaker = new CircuitBreaker(circuitBreaker || {});
     this.latencyTracker = new LatencyTracker({
@@ -3919,6 +3921,7 @@ export class AccountManager {
       // Attribution byClient (bounded at MAX_CLIENTS_PER_ACCOUNT; overflow folds into OVERFLOW_KEY)
       if (!account.usage.byClient) account.usage.byClient = {};
       addBoundedUsageBucket(account.usage.byClient, client, MAX_CLIENTS_PER_ACCOUNT, delta, now, { ip, userAgent, host, processName, pid });
+      this.clientBurnTracker.record(account.id || account.name, client, { requests: 1, tokens: totalTokens });
 
       // Attribution byModel (bounded at MAX_MODELS_PER_ACCOUNT; overflow folds into OVERFLOW_KEY)
       if (!account.usage.byModel) account.usage.byModel = {};
@@ -4817,6 +4820,7 @@ export class AccountManager {
           sessionsByBucket: sessions.perAccountBucket?.[a.index] || null,
           quota: { ...a.quota },
           usage: copyUsage(a.usage, { compact }),
+          burnRate: this.clientBurnTracker.ratesForAccount(a.id || a.name, now),
           rateLimitedUntil: a.rateLimitedUntil
             ? new Date(a.rateLimitedUntil).toISOString()
             : null,

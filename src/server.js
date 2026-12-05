@@ -89,6 +89,7 @@ export {
 } from "./request-origin.js";
 import { readCachedAsset, serveSetupScript } from "./setup-assets.js";
 import { StatusCache } from "./status-cache.js";
+import { HostResolver } from "./host-resolver.js";
 export { readWithIdleTimeout, idleBody } from "./stream-lifecycle.js";
 import {
   safeKeyEqual,
@@ -506,6 +507,47 @@ export function createProxyServer(
   const statusCache = new StatusCache(
     hooks.statusCache || config.proxy?.statusCache || {},
   );
+  const hostResolver = hooks.hostResolver || new HostResolver();
+  const enrichStatusHosts = (statusPayload) => {
+    if (!statusPayload || !Array.isArray(statusPayload.accounts)) return statusPayload;
+    for (const acc of statusPayload.accounts) {
+      const u = acc?.usage;
+      if (!u || typeof u !== "object") continue;
+      if (u.byClient && typeof u.byClient === "object") {
+        for (const c of Object.values(u.byClient)) {
+          if (c && !c.host && c.lastIp) {
+            const h = hostResolver.lookup(c.lastIp);
+            if (h) c.host = h;
+          }
+          if (c?.sources && typeof c.sources === "object") {
+            for (const sv of Object.values(c.sources)) {
+              if (sv && !sv.host && sv.ip) {
+                const sh = hostResolver.lookup(sv.ip);
+                if (sh) sv.host = sh;
+              }
+            }
+          }
+        }
+      }
+      if (u.bySession && typeof u.bySession === "object") {
+        for (const s of Object.values(u.bySession)) {
+          if (s && !s.host && s.lastIp) {
+            const h = hostResolver.lookup(s.lastIp);
+            if (h) s.host = h;
+          }
+        }
+      }
+      if (Array.isArray(u.recent)) {
+        for (const r of u.recent) {
+          if (r && !r.host && r.ip) {
+            const h = hostResolver.lookup(r.ip);
+            if (h) r.host = h;
+          }
+        }
+      }
+    }
+    return statusPayload;
+  };
   const invalidateStatusCache = () => statusCache.invalidate();
   const notifyUsageMutated = () => {
     invalidateStatusCache();
@@ -1084,6 +1126,7 @@ export function createProxyServer(
             checks: agyChecks,
             availability: agyAvailability,
             trustedProxies: resolveTrustedProxies(config.proxy),
+            hostResolver,
           })
         )
           return;
@@ -1467,12 +1510,14 @@ export function createProxyServer(
           encKey: storageEncryption ? `${storageEncryption.enabled}:${storageEncryption.source || ''}:${storageEncryption.kekId || ''}` : 'hidden',
         };
         const entry = statusCache.getOrBuild(keyParts, () => {
-          const status = accountManager.getStatus({
-            sessionDetail: keyParts.sessionDetail,
-            sessionsLimit,
-            sessionsOffset,
-            compact,
-          });
+          const status = enrichStatusHosts(
+            accountManager.getStatus({
+              sessionDetail: keyParts.sessionDetail,
+              sessionsLimit,
+              sessionsOffset,
+              compact,
+            }),
+          );
           const extra = hooks.getStatusExtra?.() || {};
           const clientKeys = (config.proxy?.clientKeys || []).map((k) => ({
             name: k.name,
@@ -5307,6 +5352,7 @@ export function createProxyServer(
     toolDedupe,
     drainState,
     agyFactory: ensureAgyIfEnabled,
+    hostResolver,
     requestInspector,
     analyticsStore,
   });
@@ -5510,6 +5556,7 @@ export function createProxyRequestListener({
   agyFactory = null,
   requestInspector = null,
   analyticsStore = null,
+  hostResolver: injectedHostResolver = null,
 }) {
   const fairShare =
     injectedFairShare ||
@@ -5524,6 +5571,8 @@ export function createProxyRequestListener({
   const drainTracker = drainState || { activeRequests: 0, isDraining: false };
   const inspector = requestInspector || hooks.requestInspector || null;
   const analytics = analyticsStore || hooks.analyticsStore || null;
+  const hostResolver =
+    injectedHostResolver || hooks.hostResolver || new HostResolver();
   const emitObservability = (rec, quotaSample = null) => {
     try {
       inspector?.record(rec);
@@ -6124,6 +6173,9 @@ export function createProxyRequestListener({
               req,
               resolveTrustedProxies(config.proxy),
             );
+            if (!agySourceMeta.host && agySourceMeta.ip) {
+              agySourceMeta.host = hostResolver.lookup(agySourceMeta.ip);
+            }
             await handleAgyCompletion(req, res, {
               body,
               model,
@@ -6226,6 +6278,9 @@ export function createProxyRequestListener({
         req,
         resolveTrustedProxies(config.proxy),
       );
+      if (!requestSource.host && requestSource.ip) {
+        requestSource.host = hostResolver.lookup(requestSource.ip);
+      }
       const usageDetails = {
         client: clientLabel,
         project,

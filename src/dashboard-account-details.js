@@ -62,6 +62,12 @@ export const ACCOUNT_DETAILS_CSS = `
 .account-details-consumer-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); font-size: var(--fs-xs); color: var(--dim); }
 .account-details-tag { font-size: var(--fs-xs); font-family: var(--font-mono); padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--text); overflow-wrap: anywhere; max-width: 100%; }
 .account-details-tag.live { border-color: var(--ok); color: var(--ok); }
+.account-details-tag.rate { border-color: var(--accent); color: var(--accent); }
+.account-details-subsources { margin-top: var(--space-2); padding-left: var(--space-3); border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: var(--space-1); }
+.account-details-subsource { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-2); font-size: var(--fs-xs); color: var(--dim); overflow-wrap: anywhere; }
+.account-details-jump { appearance: none; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); color: var(--dim); padding: var(--space-1) var(--space-2); font-size: var(--fs-xs); cursor: pointer; font-family: inherit; }
+.account-details-jump:hover { color: var(--accent); border-color: var(--accent); }
+.account-details-event-summary { display: block; color: var(--text); margin-top: var(--space-1); font-size: var(--fs-xs); opacity: 0.85; overflow-wrap: anywhere; }
 .account-details-footer { border-top: 1px solid var(--line); padding: var(--space-3) var(--space-6); display: flex; gap: var(--space-3); justify-content: space-between; align-items: center; font-size: var(--fs-xs); color: var(--dim); }
 .account-details-footer button { white-space: normal; }
 @media (max-width: 640px) { .account-details-body { padding: var(--space-4); } .account-details-topbar { padding: var(--space-4); } .account-details-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); } .account-details-grid { grid-template-columns: 1fr; } .account-details-hero { padding: var(--space-4); } .account-details-footer { padding: var(--space-3) var(--space-4); } }
@@ -82,7 +88,7 @@ export const ACCOUNT_DETAILS_HTML = `
 
 // Stringified into the dashboard so it shares its existing polling and locale.
 export function installAccountDetails({ document, getAccounts, getLanguage, getAgyEvents,
-  getAgyQueue = () => [], formatNumber, formatAgo, accountTokens, scopedWeeklyRows, accountError, openHistory, now = Date.now }) {
+  getAgyQueue = () => [], formatNumber, formatAgo, accountTokens, scopedWeeklyRows, accountError, openHistory, openInspector = null, canOpenInspector = () => true, now = Date.now }) {
   const backdrop = document.getElementById('accountDetailsBackdrop');
   const dialog = document.getElementById('accountDetailsDialog');
   const body = document.getElementById('accountDetailsBody');
@@ -135,6 +141,33 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
     if (n) return 'pid ' + n;
     return null;
   }
+  function formatDuration(ms) {
+    const n = Number(ms);
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n < 1000) return Math.round(n) + 'ms';
+    return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 's';
+  }
+  function formatBurnRate(rate) {
+    if (!rate || typeof rate !== 'object') return null;
+    const tokMin = Number(rate.tokPerMin) || 0;
+    const reqMin = Number(rate.reqPerMin) || 0;
+    if (tokMin <= 0 && reqMin <= 0) return null;
+    const parts = [];
+    if (tokMin > 0) parts.push('~' + formatNumber(tokMin) + ' tok/min');
+    if (reqMin > 0) parts.push(reqMin + ' ' + tr('zap./min', 'req/min'));
+    return parts.join(' · ');
+  }
+  function jumpButton(label, filter) {
+    if (typeof openInspector !== 'function' || (typeof canOpenInspector === 'function' && !canOpenInspector())) return null;
+    const btn = el('button', 'account-details-jump', label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      close();
+      openInspector(filter);
+    });
+    return btn;
+  }
+  const SYNTHETIC_CLIENT_LABELS = new Set(['(other)', '(unattributed)', '—', 'Lokalny / Bez klucza', 'Lokalny / Loopback', 'Tailnet', 'Master Key', 'Bez klucza']);
   function section(parent, title) {
     const node = el('section', 'account-details-section');
     node.appendChild(el('h4', '', title));
@@ -443,6 +476,8 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
     if (liveItems > 0) consumersSection.appendChild(liveBox);
 
     const consumerRows = [];
+    const burnMap = a.burnRate && typeof a.burnRate === 'object' ? a.burnRate : {};
+    const accountFilterKey = a.name || a.email || a.id;
     if (agy) {
       const byClient = stats.byClient && typeof stats.byClient === 'object' ? stats.byClient : null;
       if (byClient && Object.keys(byClient).length) {
@@ -461,14 +496,17 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
             pid: Number.isInteger(c.pid) ? c.pid : null,
             ua: shortAgent(c.userAgent),
             source: sourceLabel(c.source),
+            sources: c.sources && typeof c.sources === 'object' ? c.sources : null,
+            burn: burnMap[name] || null,
           });
         }
       } else if (agyAccountEvents.length) {
         const byName = new Map();
         for (const ev of agyAccountEvents) {
           const name = ev.client || '—';
-          const prev = byName.get(name) || { name, requests: 0, tokens: 0, lastAt: null, ip: null, host: null, processName: null, pid: null, ua: null, source: null };
+          const prev = byName.get(name) || { name, requests: 0, tokens: 0, lastAt: null, ip: null, host: null, processName: null, pid: null, ua: null, source: null, sources: null, burn: burnMap[name] || null };
           prev.requests += 1;
+          prev.tokens += (Number(ev.inputTokens) || 0) + (Number(ev.outputTokens) || 0);
           const evTs = stamp(ev.at);
           if (evTs !== null && (prev.lastAt === null || evTs >= prev.lastAt)) {
             prev.lastAt = evTs;
@@ -500,6 +538,8 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
           pid: Number.isInteger(c.pid) ? c.pid : null,
           ua: shortAgent(c.userAgent),
           source: null,
+          sources: c.sources && typeof c.sources === 'object' ? c.sources : null,
+          burn: burnMap[name] || null,
         });
       }
     }
@@ -534,13 +574,49 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
           metaRow.appendChild(el('span', 'account-details-tag', row.ua));
         }
         if (row.source) metaRow.appendChild(el('span', 'account-details-tag', row.source));
+        const burnText = formatBurnRate(row.burn);
+        if (burnText) metaRow.appendChild(el('span', 'account-details-tag rate', burnText));
         if (row.lastAt !== null) metaRow.appendChild(el('span', '', formatAgo(row.lastAt)));
+        const inspQuery = SYNTHETIC_CLIENT_LABELS.has(row.name) ? '' : row.name;
+        const inspBtn = jumpButton(tr('Inspektor ↗', 'Inspector ↗'), { account: accountFilterKey, query: inspQuery });
+        if (inspBtn) metaRow.appendChild(inspBtn);
         if (metaRow.children.length) item.appendChild(metaRow);
+        if (row.sources) {
+          const srcList = Object.values(row.sources)
+            .filter(s => s && typeof s === 'object')
+            .sort((x, y) => ((Number(y.tokens) || 0) - (Number(x.tokens) || 0)) || ((Number(y.requests) || 0) - (Number(x.requests) || 0)));
+          if (srcList.length > 1) {
+            const subBox = el('div', 'account-details-subsources');
+            for (const sv of srcList.slice(0, 6)) {
+              const sRow = el('div', 'account-details-subsource');
+              const sLabelParts = [];
+              const sHostIp = hostIpLabel(sv.host, sv.ip);
+              if (sHostIp) sLabelParts.push(sHostIp);
+              const sProc = processLabel(sv.processName, sv.pid);
+              const sUa = shortAgent(sv.userAgent);
+              if (sProc) sLabelParts.push(sProc);
+              else if (sUa) sLabelParts.push(sUa);
+              sRow.appendChild(el('span', '', sLabelParts.join(' · ') || '—'));
+              const sStatParts = [];
+              if ((Number(sv.tokens) || 0) > 0) sStatParts.push(formatNumber(sv.tokens) + ' tok');
+              sStatParts.push(formatNumber(sv.requests || 0) + ' ' + tr('zap.', 'req'));
+              sRow.appendChild(el('span', '', sStatParts.join(' · ')));
+              subBox.appendChild(sRow);
+            }
+            item.appendChild(subBox);
+          }
+        }
         listNode.appendChild(item);
       }
       consumersSection.appendChild(listNode);
       if (consumerRows.length > 8) {
         note(consumersSection, '+' + (consumerRows.length - 8) + ' ' + tr('więcej klientów', 'more clients'));
+      }
+      if (total > 0 && totalTok > 0 && totalTok < total * 0.99) {
+        note(consumersSection, tr(
+          'Rozbicie obejmuje ' + formatNumber(totalTok) + ' z ' + formatNumber(total) + ' tokenów (wcześniejszy ruch sprzed atrybucji nie miał przypisanego klienta).',
+          'Breakdown covers ' + formatNumber(totalTok) + ' of ' + formatNumber(total) + ' tokens (earlier traffic predating attribution has no per-client split).',
+        ));
       }
     } else if (liveItems === 0) {
       note(consumersSection, tr(
@@ -632,8 +708,20 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       } else note(models, tr('Katalog jeszcze niedostępny.', 'Catalog not available yet.'));
       if (catalog?.updatedAt != null) note(models, tr('Katalog odczytano: ', 'Catalog fetched: ') + date(catalog.updatedAt));
       if (catalog?.stale) note(models, tr('Ostatnia znana lista — trwa ponawianie odczytu.', 'Last known list — discovery will retry.'));
+      if (stats.byModel && typeof stats.byModel === 'object' && Object.keys(stats.byModel).length) {
+        const usedModels = section(right, tr('Modele używane przez to konto', 'Models used by this account'));
+        const rows = Object.entries(stats.byModel)
+          .filter(([, m]) => m && typeof m === 'object')
+          .sort(([, x], [, y]) => (((Number(y.inputTokens) || 0) + (Number(y.outputTokens) || 0)) - ((Number(x.inputTokens) || 0) + (Number(x.outputTokens) || 0))) || ((Number(y.requests) || 0) - (Number(x.requests) || 0)));
+        info(usedModels, rows.slice(0, 12).map(([id, m]) => {
+          const mTok = (Number(m.inputTokens) || 0) + (Number(m.outputTokens) || 0);
+          return [id, formatNumber(mTok) + ' tok · ' + formatNumber(m.requests || 0) + ' ' + tr('zap.', 'req')];
+        }));
+      }
     }
     const events = section(left, tr('Ostatnia aktywność', 'Recent activity'));
+    const acctInspBtn = jumpButton(tr('Inspektor ↗', 'Inspector ↗'), { account: accountFilterKey });
+    if (acctInspBtn && events.children[0]) events.children[0].appendChild(acctInspBtn);
     const recent = agy ? agyAccountEvents.slice(-8).reverse() : (u.recent || []).slice(0, 8);
     if (!recent.length) note(events, tr('Brak zarejestrowanej historii dla tego konta.', 'No recorded history for this account.'));
     for (const e of recent) {
@@ -646,8 +734,21 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       if (proc) parts.push(proc);
       else if (uaShort) parts.push(uaShort);
       if (!agy && e.project) parts.push(e.project);
-      parts.push(agy ? e.outcome : formatNumber(e.totalTokens || 0) + ' tok');
+      if (agy) {
+        const evTok = (Number(e.inputTokens) || 0) + (Number(e.outputTokens) || 0);
+        if (evTok > 0) parts.push(formatNumber(evTok) + ' tok');
+        const dur = formatDuration(e.durationMs);
+        if (dur) parts.push(dur);
+        if (e.outcome) parts.push(e.outcome);
+      } else {
+        parts.push(formatNumber(e.totalTokens || 0) + ' tok');
+      }
       item.appendChild(el('small', '', parts.join(' · ')));
+      if (agy && e.summary) {
+        item.appendChild(el('div', 'account-details-event-summary', e.summary));
+      } else if (!agy && e.sessionTitle) {
+        item.appendChild(el('div', 'account-details-event-summary', e.sessionTitle));
+      }
       events.appendChild(item);
     }
     if (!agy && Object.keys(u.byModel || {}).length) {

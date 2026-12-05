@@ -55,6 +55,7 @@ export const MAX_SESSIONS_PER_ACCOUNT = 100;
 export const MAX_RECENT_USAGE_PER_ACCOUNT = 50;
 export const MAX_MODELS_PER_ACCOUNT = 256;
 export const MAX_CLIENTS_PER_ACCOUNT = 256;
+export const MAX_SOURCES_PER_CLIENT = 8;
 export const MAX_ROUTE_CURSORS = 512;
 export const MAX_ROLLOVER_LOG_KEYS = 256;
 export const OVERFLOW_KEY = '(other)';
@@ -211,6 +212,93 @@ export function emptyUsageEntry() {
 }
 
 /**
+ * Build a concise normalized key identifying one concrete source (host/IP + process/UA)
+ * under a client key.
+ *
+ * @param {{ ip?: string | null, host?: string | null, processName?: string | null, userAgent?: string | null } | null | undefined} meta
+ * @returns {string | null}
+ */
+export function sourceBucketKey(meta) {
+  if (!meta || typeof meta !== 'object') return null;
+  const hostOrIp = sanitizeClientHost(meta.host)
+    || (typeof meta.ip === 'string' && meta.ip.trim() ? safeLine(meta.ip, 64) : null);
+  const uaFirst = typeof meta.userAgent === 'string' && meta.userAgent.trim()
+    ? safeLine(meta.userAgent.trim().split(/\s+/)[0] || '', 32)
+    : null;
+  const app = sanitizeClientProcess(meta.processName) || uaFirst;
+  if (!hostOrIp && !app) return null;
+  return `${hostOrIp || 'unknown'}|${app || 'unknown'}`;
+}
+
+/**
+ * Merge a single source breakdown entry into target.
+ *
+ * @param {Record<string, any> | null} target
+ * @param {Record<string, any>} src
+ */
+function mergeSourceEntry(target, src) {
+  const prevLast = target?.lastUsed ?? null;
+  const srcLast = src?.lastUsed ?? null;
+  const srcNewer = Boolean(srcLast && (!prevLast || String(srcLast) >= String(prevLast)));
+  /** @type {Record<string, any>} */
+  const out = {
+    requests: (Number(target?.requests) || 0) + (Number(src?.requests) || 0),
+    tokens: (Number(target?.tokens) || 0) + (Number(src?.tokens) || 0),
+    lastUsed: srcNewer ? srcLast : prevLast,
+  };
+  const ip = typeof src?.ip === 'string' && src.ip.trim() ? safeLine(src.ip, 64) : null;
+  const prevIp = typeof target?.ip === 'string' && target.ip.trim() ? safeLine(target.ip, 64) : null;
+  if (srcNewer ? (ip || prevIp) : (prevIp || ip)) out.ip = srcNewer ? (ip || prevIp) : (prevIp || ip);
+
+  const host = sanitizeClientHost(src?.host);
+  const prevHost = sanitizeClientHost(target?.host);
+  if (srcNewer ? (host || prevHost) : (prevHost || host)) out.host = srcNewer ? (host || prevHost) : (prevHost || host);
+
+  const proc = sanitizeClientProcess(src?.processName);
+  const prevProc = sanitizeClientProcess(target?.processName);
+  if (srcNewer ? (proc || prevProc) : (prevProc || proc)) out.processName = srcNewer ? (proc || prevProc) : (prevProc || proc);
+
+  const pid = sanitizeClientPid(src?.pid);
+  const prevPid = sanitizeClientPid(target?.pid);
+  if (srcNewer ? (pid || prevPid) : (prevPid || pid)) out.pid = srcNewer ? (pid || prevPid) : (prevPid || pid);
+
+  const ua = typeof src?.userAgent === 'string' && src.userAgent.trim() ? safeLine(src.userAgent, 80) : null;
+  const prevUa = typeof target?.userAgent === 'string' && target.userAgent.trim() ? safeLine(target.userAgent, 80) : null;
+  if (srcNewer ? (ua || prevUa) : (prevUa || ua)) out.userAgent = srcNewer ? (ua || prevUa) : (prevUa || ua);
+
+  return out;
+}
+
+/**
+ * Merge bounded `sources` sub-map onto a client usage entry.
+ *
+ * @param {Record<string, Record<string, any>> | null | undefined} targetMap
+ * @param {Record<string, Record<string, any>> | null | undefined} srcMap
+ * @returns {Record<string, Record<string, any>> | null}
+ */
+function mergeSourcesMap(targetMap, srcMap) {
+  /** @type {Record<string, Record<string, any>>} */
+  const out = {};
+  const add = (rawKey, val) => {
+    if (!val || typeof val !== 'object') return;
+    let key = safeMapKey(rawKey, OVERFLOW_KEY);
+    if (!Object.hasOwn(out, key) && key !== OVERFLOW_KEY) {
+      const hasOverflow = Object.hasOwn(out, OVERFLOW_KEY);
+      const distinct = Object.keys(out).length - (hasOverflow ? 1 : 0);
+      if (distinct >= MAX_SOURCES_PER_CLIENT) key = OVERFLOW_KEY;
+    }
+    out[key] = mergeSourceEntry(Object.hasOwn(out, key) ? out[key] : null, val);
+  };
+  if (targetMap && typeof targetMap === 'object') {
+    for (const [k, v] of Object.entries(targetMap)) add(k, v);
+  }
+  if (srcMap && typeof srcMap === 'object') {
+    for (const [k, v] of Object.entries(srcMap)) add(k, v);
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/**
  * Merge a usage delta/source entry into target (or a new entry).
  *
  * @param {Record<string, any> | null} target
@@ -249,6 +337,8 @@ export function mergeUsageEntry(target, source) {
   if (srcPid && (sourceNewer || !out.pid)) {
     out.pid = srcPid;
   }
+  const mergedSources = mergeSourcesMap(out.sources, source?.sources);
+  if (mergedSources) out.sources = mergedSources;
   return out;
 }
 
@@ -296,6 +386,22 @@ export function addBoundedUsageBucket(map, rawKey, maxKeys, delta, now, meta = n
     if (processName) entry.processName = processName;
     const pid = sanitizeClientPid(meta.pid);
     if (pid) entry.pid = pid;
+    const srcKey = sourceBucketKey({ ip, host, processName, userAgent: ua });
+    if (srcKey) {
+      const mergedSources = mergeSourcesMap(entry.sources, {
+        [srcKey]: {
+          requests: delta.requests,
+          tokens: delta.totalTokens,
+          lastUsed: now,
+          ip,
+          host,
+          processName,
+          pid,
+          userAgent: ua,
+        },
+      });
+      if (mergedSources) entry.sources = mergedSources;
+    }
   }
   return entry;
 }
@@ -385,7 +491,15 @@ export function copyUsage(usage, { compact = false } = {}) {
   /** @type {Record<string, any>} */
   const byClient = {};
   if (usage.byClient) {
-    for (const [k, v] of Object.entries(usage.byClient)) byClient[k] = { ...v };
+    for (const [k, v] of Object.entries(usage.byClient)) {
+      const copy = { ...v };
+      if (v && typeof v.sources === 'object' && v.sources) {
+        copy.sources = Object.fromEntries(
+          Object.entries(v.sources).map(([sk, sv]) => [sk, { ...sv }]),
+        );
+      }
+      byClient[k] = copy;
+    }
   }
   /** @type {Record<string, any>} */
   const byModel = {};
@@ -416,4 +530,104 @@ export function copyUsage(usage, { compact = false } = {}) {
     ? recentSrc.slice(0, MAX_RECENT_USAGE_PER_ACCOUNT).map((r) => ({ ...r }))
     : [];
   return base;
+}
+
+const BURN_BUCKET_MS = 10_000;
+const BURN_WINDOW_MS = 5 * 60_000;
+const BURN_MAX_ACCOUNTS = 256;
+const BURN_MAX_CLIENTS_PER_ACCOUNT = 64;
+
+/**
+ * Lightweight in-memory 5-minute sliding burn-rate tracker per (account, client).
+ * Zero disk writes, O(1) bounded memory.
+ */
+export class AccountBurnTracker {
+  /** @param {{ now?: () => number }} [opts] */
+  constructor({ now = () => Date.now() } = {}) {
+    this._now = now;
+    /** @type {Map<string, Map<string, Map<number, { requests: number, tokens: number }>>>} */
+    this._accounts = new Map();
+  }
+
+  /**
+   * @param {unknown} accountKey
+   * @param {unknown} clientKey
+   * @param {{ requests?: number, tokens?: number }} [delta]
+   */
+  record(accountKey, clientKey, { requests = 1, tokens = 0 } = {}) {
+    const aKey = safeMapKey(accountKey, '');
+    const cKey = safeMapKey(clientKey, '');
+    if (!aKey || !cKey) return;
+    const now = this._now();
+    const bucket = Math.floor(now / BURN_BUCKET_MS) * BURN_BUCKET_MS;
+    const cutoff = now - BURN_WINDOW_MS;
+
+    let clients = this._accounts.get(aKey);
+    if (!clients) {
+      if (this._accounts.size >= BURN_MAX_ACCOUNTS) {
+        const oldest = this._accounts.keys().next().value;
+        if (oldest !== undefined) this._accounts.delete(oldest);
+      }
+      clients = new Map();
+      this._accounts.set(aKey, clients);
+    }
+    let buckets = clients.get(cKey);
+    if (!buckets) {
+      if (clients.size >= BURN_MAX_CLIENTS_PER_ACCOUNT) {
+        const oldestC = clients.keys().next().value;
+        if (oldestC !== undefined) clients.delete(oldestC);
+      }
+      buckets = new Map();
+      clients.set(cKey, buckets);
+    }
+    for (const ts of buckets.keys()) {
+      if (ts < cutoff) buckets.delete(ts);
+    }
+    const prev = buckets.get(bucket) || { requests: 0, tokens: 0 };
+    prev.requests += Number(requests) || 0;
+    prev.tokens += Number(tokens) || 0;
+    buckets.set(bucket, prev);
+  }
+
+  /**
+   * @param {unknown} accountKey
+   * @param {number} [now]
+   * @returns {Record<string, { requests5m: number, tokens5m: number, reqPerMin: number, tokPerMin: number }>}
+   */
+  ratesForAccount(accountKey, now = this._now()) {
+    const aKey = safeMapKey(accountKey, '');
+    /** @type {Record<string, { requests5m: number, tokens5m: number, reqPerMin: number, tokPerMin: number }>} */
+    const out = {};
+    if (!aKey) return out;
+    const clients = this._accounts.get(aKey);
+    if (!clients) return out;
+    const cutoff = now - BURN_WINDOW_MS;
+    for (const [cKey, buckets] of clients.entries()) {
+      let requests5m = 0;
+      let tokens5m = 0;
+      let earliest = Infinity;
+      for (const [ts, val] of buckets.entries()) {
+        if (ts < cutoff) {
+          buckets.delete(ts);
+          continue;
+        }
+        requests5m += val.requests;
+        tokens5m += val.tokens;
+        if (ts < earliest) earliest = ts;
+      }
+      if (requests5m <= 0 && tokens5m <= 0) {
+        clients.delete(cKey);
+        continue;
+      }
+      const spanMin = Math.max(1, Math.min(5, Math.ceil((now - earliest + BURN_BUCKET_MS) / 60_000)));
+      out[cKey] = {
+        requests5m,
+        tokens5m,
+        reqPerMin: Math.round((requests5m / spanMin) * 10) / 10,
+        tokPerMin: Math.round(tokens5m / spanMin),
+      };
+    }
+    if (clients.size === 0) this._accounts.delete(aKey);
+    return out;
+  }
 }

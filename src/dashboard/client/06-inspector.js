@@ -1,5 +1,5 @@
-/* global apiCall:readonly, buildInspectorQueryString:readonly, clearVolatileSecrets:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, matchesClientInspectorFilter:readonly, note:readonly, pollGeneration:readonly, registerDashboardHook:readonly, setBtnIconLabel:readonly, showKeybox:readonly, summarizeInspectorEvent:readonly, t:readonly */
-/* exported startInspectorView, stopInspectorStream */
+/* global apiCall:readonly, buildInspectorQueryString:readonly, clearVolatileSecrets:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, matchesClientInspectorFilter:readonly, note:readonly, pollGeneration:readonly, registerDashboardHook:readonly, setBtnIconLabel:readonly, showKeybox:readonly, summarizeInspectorEvent:readonly, switchMainTab:readonly, t:readonly */
+/* exported startInspectorView, stopInspectorStream, openInspectorFiltered */
   var INSPECTOR_MAX_EVENTS = 500;
   var inspectorSource = null;
   var inspectorAbort = null;
@@ -526,6 +526,34 @@
     inspectorLastEventId = 0;
     inspectorPendingWhilePaused = [];
     startInspectorView();
+  }
+
+  function openInspectorFiltered(opts) {
+    var filter = opts && typeof opts === 'object' ? opts : {};
+    var fieldMap = [
+      ['inspFilterModel', filter.model || ''],
+      ['inspFilterAccount', filter.account || ''],
+      ['inspFilterStatus', filter.status || ''],
+      ['inspFilterMinTtft', ''],
+      ['inspFilterMinLatency', ''],
+      ['inspFilterFailoverReason', ''],
+      ['inspFilterQuery', filter.query || ''],
+    ];
+    for (var i = 0; i < fieldMap.length; i++) {
+      var input = document.getElementById(fieldMap[i][0]);
+      if (input) input.value = String(fieldMap[i][1]);
+    }
+    var fo = document.getElementById('inspFilterFailoverOnly');
+    if (fo) fo.checked = false;
+    inspectorLastEventId = 0;
+    inspectorPendingWhilePaused = [];
+    var wasVisible = isInspectorTabVisible();
+    if (typeof switchMainTab === 'function') {
+      switchMainTab('tabInspector');
+    }
+    if (wasVisible) {
+      applyInspectorFilters();
+    }
   }
 
   function toggleInspectorPause() {
