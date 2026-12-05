@@ -15,7 +15,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +63,8 @@ fun SettingsScreen(
     onDownloadAndInstallUpdate: () -> Unit,
     onInstallDownloadedUpdate: () -> Unit,
     onExportBilling: (format: String, window: String) -> Unit,
+    onOpenUsers: () -> Unit,
+    onOpenVault: () -> Unit,
 ) {
     val context = LocalContext.current
     var exportWindow by remember { mutableStateOf("24h") }
@@ -227,6 +231,38 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("Wyloguj ze wszystkich serwerów")
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = AgentLbColors.Surface),
+            border = BorderStroke(1.dp, AgentLbColors.Border),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Administracja i integracje", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = "Zarządzaj użytkownikami, rolami i historią logowań oraz importuj konta z 1Password (wymaga klucza administratora).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AgentLbColors.TextMuted,
+                )
+                OutlinedButton(
+                    onClick = onOpenUsers,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Group, contentDescription = null)
+                    Text("  Użytkownicy i role (RBAC)")
+                }
+                OutlinedButton(
+                    onClick = onOpenVault,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.VpnKey, contentDescription = null)
+                    Text("  1Password — sejf i import kont")
                 }
             }
         }

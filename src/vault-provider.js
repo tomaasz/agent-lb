@@ -402,6 +402,7 @@ export function redactVaultConfig(raw, { env = process.env } = {}) {
     opBinary: cfg.opBinary || 'op',
     allowPrivateConnect: Boolean(cfg.allowPrivateConnect),
     connectUrl: sanitizeConnectUrlForDisplay(cfg.connectUrl || (envConnectHost ? String(env.OP_CONNECT_HOST).trim() : null)),
+    connectUrlSource: cfg.connectUrl ? 'config' : (envConnectHost ? 'env' : null),
     hasServiceAccountToken: Boolean(cfg.serviceAccountToken || envSa),
     serviceAccountTokenSource: cfg.serviceAccountToken ? 'config' : (envSa ? 'env' : null),
     hasConnectToken: Boolean(cfg.connectToken || envConnectTok),

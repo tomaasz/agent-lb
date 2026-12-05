@@ -1,15 +1,22 @@
 package com.agentlb.android
 
 import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.AgentLbApiException
 import com.agentlb.android.core.AgyAccountsResponse
 import com.agentlb.android.core.AgyLoginStartResponse
 import com.agentlb.android.core.AgyLoginSubmitResponse
 import com.agentlb.android.core.AlertsResponse
+import com.agentlb.android.core.InspectorAccountFilter
+import com.agentlb.android.core.InspectorEvent
 import com.agentlb.android.core.InspectorResponse
 import com.agentlb.android.core.SecureCredentialStore
 import com.agentlb.android.core.ServerConfig
 import com.agentlb.android.core.ServerProfile
 import com.agentlb.android.core.StatusResponse
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import java.net.InetSocketAddress
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -121,6 +128,82 @@ class AgentLbApiClientTest {
         )
         assertTrue(loginSubmit.ok)
         assertEquals("new@example.com", loginSubmit.account?.email)
+    }
+
+    @Test
+    fun parsesWebQuotaAndAccountAttributionFields() {
+        val json = AgentLbApiClient().json
+        val account = json.decodeFromString<AgyAccountsResponse>(
+            """{"accounts":[{"id":"agy-one","busy":2,
+                "activeLeases":[{"client":"station","host":"devbox","pid":42}],
+                "burnRate":{"station":{"tokPerMin":25,"reqPerMin":1.2}},
+                "stats":{"byClient":{"station":{"requests":2,"sources":{"proxy":{"ip":"192.0.2.1","tokens":73}}}},
+                         "byModel":{"gemini":{"inputTokens":70,"outputTokens":3}}},
+                "diagnostics":{"telemetry":{"quotaSummary":{"data":[{"id":"gemini-5h","remainingFraction":0.75,
+                   "source":"cli","observedAt":1800000000000,"stale":false}]}}}
+            }],"events":[{"accountId":"agy-one","status":200,"host":"devbox","inputTokens":15,"summary":"Test OK"}],
+               "queue":[{"accountId":"agy-one","queued":3}]}""",
+        )
+        val agy = account.accounts.single()
+        assertEquals(2, agy.busy)
+        assertEquals("devbox", agy.activeLeases.single().host)
+        assertEquals(25L, agy.burnRate.getValue("station").tokensPerMin)
+        assertEquals(1.2, agy.burnRate.getValue("station").requestsPerMin, 0.001)
+        assertEquals(73L, agy.stats?.byClient?.get("station")?.sources?.get("proxy")?.tokens)
+        assertEquals(70L, agy.stats?.byModel?.get("gemini")?.inputTokens)
+        val bucket = agy.diagnostics?.telemetry?.quotaSummary?.data?.single()
+        assertEquals("cli", bucket?.source)
+        assertEquals(1800000000000L, bucket?.observedAt)
+        assertEquals(200, account.events.single().status)
+        assertEquals("Test OK", account.events.single().summary)
+        assertEquals(3, account.queue.single().queued)
+        val fleet = json.decodeFromString<StatusResponse>(
+            """{"accounts":[{"usage":{"byClient":{"station":{"totalTokens":83}},"byModel":{"model":{"requests":5}}}}]}""",
+        ).accounts.single()
+        assertEquals(83L, fleet.usage?.byClient?.get("station")?.totalTokens)
+        assertEquals(5L, fleet.usage?.byModel?.get("model")?.requests)
+    }
+
+    @Test
+    fun inspectorAccountFilterEncodesSearchAndKeepsStableAccountIdentity() {
+        assertEquals(
+            "/api/inspector/requests?limit=80&provider=agy&account=A+B%26C",
+            AgentLbApiClient.buildInspectorRequestsPath(provider = "agy", account = "A B&C"),
+        )
+        val filter = InspectorAccountFilter("account-id", "Account name", "agy")
+        assertTrue(filter.matches(InspectorEvent(accountId = "account-id", account = "Old name", provider = "agy")))
+        assertTrue(filter.matches(InspectorEvent(account = "Account name", provider = "agy")))
+        assertFalse(filter.matches(InspectorEvent(accountId = "other", account = "Account name", provider = "agy")))
+        assertFalse(filter.matches(InspectorEvent(accountId = "account-id", provider = "codex")))
+        assertTrue(InspectorAccountFilter("", "legacy", "anthropic").matches(
+            InspectorEvent(accountId = "name:anthropic:legacy", account = "legacy", provider = "anthropic"),
+        ))
+    }
+
+    @Test
+    fun adminRequestsDoNotFollowRedirects() = runBlocking {
+        val redirected = AtomicBoolean(false)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/users") { exchange ->
+            exchange.responseHeaders.add("Location", "/redirected")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/redirected") { exchange ->
+            redirected.set(true)
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val profile = ServerProfile("test", "Test", "http://127.0.0.1:${server.address.port}", "test-key")
+            val config = ServerConfig(profiles = listOf(profile), activeProfileId = profile.id)
+            val error = runCatching { AgentLbApiClient().executeAdminRequest(config, "/api/users") }.exceptionOrNull()
+            assertEquals(302, (error as? AgentLbApiException)?.httpStatus)
+            assertFalse(redirected.get())
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

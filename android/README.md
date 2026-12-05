@@ -20,7 +20,7 @@ Natywna aplikacja Android (Kotlin + Jetpack Compose + Material 3) do zdalnej obs
   - **`agent-lb-android-release`** (`app-release.apk` + `SHA-256`) — automatycznie, gdy w *Repository Secrets* skonfigurujesz `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` oraz `ANDROID_KEY_PASSWORD`.
 - Workflow **Actions → Release Android APK** (`.github/workflows/android-release.yml`) uruchamia się automatycznie po wypchnięciu tagu `android-v*` (np. `git tag android-v1.3.0 && git push origin android-v1.3.0`), weryfikuje sumę kontrolną SHA-256 i publikuje GitHub Release wykrywany przez samoaktualizację w aplikacji.
 
-### Opcja 2: Lokalnie (Android Studio / Gradle 9.1 + JDK 21 + Android SDK 37.0)
+### Opcja 2: Lokalnie (Android Studio / Gradle 9.3.1 + JDK 21 + Android SDK 37.0)
 ```bash
 cd android
 gradle testDebugUnitTest assembleDebug

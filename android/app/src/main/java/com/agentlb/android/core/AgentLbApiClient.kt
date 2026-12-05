@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 class AgentLbApiException(
@@ -54,12 +55,14 @@ class AgentLbApiClient(
         failoverOnly: Boolean = false,
         statusClass: String? = null,
         provider: String? = null,
+        account: String? = null,
     ): InspectorResponse {
         val path = buildInspectorRequestsPath(
             limit = limit,
             failoverOnly = failoverOnly,
             statusClass = statusClass,
             provider = provider,
+            account = account,
         )
         val body = executeGet(config, path)
         return json.decodeFromString(body)
@@ -288,6 +291,26 @@ class AgentLbApiClient(
             .getOrElse { BasicActionResponse(ok = true, message = raw.take(200)) }
     }
 
+    internal suspend fun executeAdminRequest(
+        config: ServerConfig,
+        path: String,
+        payload: JsonObject? = null,
+        timeoutSeconds: Long = 30,
+    ): String = withContext(Dispatchers.IO) {
+        val client = httpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+            .callTimeout(timeoutSeconds + 10, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(buildUrl(config.baseUrl, path))
+            .header("Accept", "application/json")
+            .header("x-api-key", config.apiKey.trim())
+        if (payload != null) request.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+        executeRequest(client, request.build(), includeRawError = false)
+    }
+
     private suspend fun executeGet(config: ServerConfig, path: String): String =
         withContext(Dispatchers.IO) {
             val url = buildUrl(config.baseUrl, path)
@@ -325,7 +348,7 @@ class AgentLbApiClient(
         executeRequest(client, req)
     }
 
-    private fun executeRequest(client: OkHttpClient, req: Request): String {
+    private fun executeRequest(client: OkHttpClient, req: Request, includeRawError: Boolean = true): String {
         client.newCall(req).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
@@ -335,7 +358,7 @@ class AgentLbApiClient(
                 val msg = parsedErr?.takeIf { it.isNotBlank() }
                     ?: when (res.code) {
                         401, 403 -> "Błąd autoryzacji (HTTP ${res.code}) — sprawdź klucz API"
-                        else -> "HTTP ${res.code}${if (body.isNotBlank()) ": ${body.take(180)}" else ""}"
+                        else -> "HTTP ${res.code}${if (includeRawError && body.isNotBlank()) ": ${body.take(180)}" else ""}"
                     }
                 throw AgentLbApiException(res.code, msg)
             }
@@ -374,6 +397,7 @@ class AgentLbApiClient(
             failoverOnly: Boolean = false,
             statusClass: String? = null,
             provider: String? = null,
+            account: String? = null,
         ): String {
             val clampedLimit = limit.coerceIn(1, 200)
             val params = mutableListOf("limit=$clampedLimit")
@@ -386,6 +410,8 @@ class AgentLbApiClient(
             if (cleanProvider != null && cleanProvider in setOf("anthropic", "codex", "agy")) {
                 params += "provider=$cleanProvider"
             }
+            val cleanAccount = account?.trim().orEmpty()
+            if (cleanAccount.isNotEmpty()) params += "account=${URLEncoder.encode(cleanAccount, "UTF-8")}"
             return "/api/inspector/requests?${params.joinToString("&")}"
         }
 

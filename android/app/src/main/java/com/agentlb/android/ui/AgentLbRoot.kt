@@ -2,6 +2,7 @@ package com.agentlb.android.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.agentlb.android.core.AppUpdateManager
+import com.agentlb.android.core.InspectorAccountFilter
 import com.agentlb.android.ui.theme.AgentLbColors
 
 private enum class AppTab(val label: String, val icon: ImageVector) {
@@ -64,12 +66,19 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
     SETTINGS("Serwer", Icons.Rounded.Settings),
 }
 
+private enum class SettingsDestination {
+    HOME,
+    USERS,
+    VAULT,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
     val state by vm.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var settingsDestination by rememberSaveable { mutableStateOf(SettingsDestination.HOME) }
     var addingServer by rememberSaveable { mutableStateOf(false) }
     var lastClosedConnectSeq by rememberSaveable { mutableIntStateOf(state.connectSuccessSeq) }
 
@@ -113,6 +122,9 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
     }
 
     val currentTab = AppTab.entries[selectedTab.coerceIn(0, AppTab.entries.lastIndex)]
+    BackHandler(enabled = currentTab == AppTab.SETTINGS && settingsDestination != SettingsDestination.HOME) {
+        settingsDestination = SettingsDestination.HOME
+    }
     val context = LocalContext.current
     val agyProblemCount = state.agy?.accounts?.count { it.enabled && it.isRestricted } ?: 0
     val poolProblemCount = state.status?.accounts?.count {
@@ -121,7 +133,12 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
     val firingServerAlertsCount = state.serverAlerts?.alerts?.count { it.firing } ?: 0
     val hasUpdateBadge = state.update.availableUpdate != null
 
-    LaunchedEffect(currentTab, state.config.activeProfileId, state.connectSuccessSeq) {
+    val openInspector: (String, String, String) -> Unit = { id, name, provider ->
+        vm.setInspectorAccountFilter(InspectorAccountFilter(id, name, provider))
+        selectedTab = AppTab.INSPECTOR.ordinal
+    }
+
+    LaunchedEffect(currentTab, state.config.activeProfileId, state.connectSuccessSeq, state.inspectorAccountFilter) {
         if (currentTab == AppTab.INSPECTOR && state.config.isConfigured) {
             vm.refreshInspector(showSpinner = state.inspectorEvents.isEmpty())
         }
@@ -140,7 +157,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                                 AppTab.AGY -> "Agent LB · AGY Google"
                                 AppTab.INSPECTOR -> "Agent LB · Inspektor"
                                 AppTab.CHAT -> "Agent LB · Czat testowy"
-                                AppTab.SETTINGS -> "Agent LB · Serwer"
+                                AppTab.SETTINGS -> when (settingsDestination) {
+                                    SettingsDestination.HOME -> "Agent LB · Serwer"
+                                    SettingsDestination.USERS -> "Agent LB · Użytkownicy"
+                                    SettingsDestination.VAULT -> "Agent LB · 1Password"
+                                }
                             },
                         )
                         Text(
@@ -189,7 +210,14 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                     }
                     NavigationBarItem(
                         selected = selectedTab == index,
-                        onClick = { selectedTab = index },
+                        onClick = {
+                            if (tab == AppTab.SETTINGS && selectedTab == index) {
+                                settingsDestination = SettingsDestination.HOME
+                            } else if (tab != AppTab.SETTINGS) {
+                                settingsDestination = SettingsDestination.HOME
+                            }
+                            selectedTab = index
+                        },
                         label = { Text(tab.label) },
                         icon = {
                             if (badgeCount > 0) {
@@ -249,6 +277,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         onStartRelogin = vm::startPoolRelogin,
                         onSubmitRelogin = vm::submitPoolRelogin,
                         onCancelRelogin = vm::cancelPoolRelogin,
+                        onOpenInspector = openInspector,
                     )
                     AppTab.AGY -> AgyScreen(
                         state = state,
@@ -262,9 +291,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         onToggleEnabled = vm::toggleAgyEnabled,
                         onClearQuota = vm::clearAgyQuota,
                         onClearHealth = vm::clearAgyHealth,
+                        onOpenInspector = { id, name -> openInspector(id, name, "agy") },
                     )
                     AppTab.INSPECTOR -> InspectorScreen(
                         state = state,
+                        onClearAccountFilter = { vm.setInspectorAccountFilter(null) },
                         onRefresh = {
                             vm.refreshNow()
                             vm.refreshInspector(showSpinner = true)
@@ -274,23 +305,45 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         state = state,
                         onSend = vm::sendChat,
                     )
-                    AppTab.SETTINGS -> SettingsScreen(
-                        state = state,
-                        onAddServer = {
-                            vm.clearConnectionError()
-                            addingServer = true
-                        },
-                        onSwitchServer = vm::switchProfile,
-                        onDeleteServer = vm::deleteProfile,
-                        onSaveSettings = vm::updateSettings,
-                        onToggleDrain = vm::toggleDrain,
-                        onRestartServer = vm::restartServer,
-                        onDisconnectAll = vm::disconnectAll,
-                        onCheckForUpdates = { vm.checkForUpdates(manual = true) },
-                        onDownloadAndInstallUpdate = vm::downloadAndInstallUpdate,
-                        onInstallDownloadedUpdate = vm::installDownloadedUpdate,
-                        onExportBilling = vm::exportBillingReport,
-                    )
+                    AppTab.SETTINGS -> when (settingsDestination) {
+                        SettingsDestination.HOME -> SettingsScreen(
+                            state = state,
+                            onAddServer = {
+                                vm.clearConnectionError()
+                                addingServer = true
+                            },
+                            onSwitchServer = vm::switchProfile,
+                            onDeleteServer = vm::deleteProfile,
+                            onSaveSettings = vm::updateSettings,
+                            onToggleDrain = vm::toggleDrain,
+                            onRestartServer = vm::restartServer,
+                            onDisconnectAll = vm::disconnectAll,
+                            onCheckForUpdates = { vm.checkForUpdates(manual = true) },
+                            onDownloadAndInstallUpdate = vm::downloadAndInstallUpdate,
+                            onInstallDownloadedUpdate = vm::installDownloadedUpdate,
+                            onExportBilling = vm::exportBillingReport,
+                            onOpenUsers = { settingsDestination = SettingsDestination.USERS },
+                            onOpenVault = { settingsDestination = SettingsDestination.VAULT },
+                        )
+                        SettingsDestination.USERS -> UsersScreen(
+                            config = state.config,
+                            api = vm.api,
+                            onBack = { settingsDestination = SettingsDestination.HOME },
+                        )
+                        SettingsDestination.VAULT -> VaultScreen(
+                            config = state.config,
+                            api = vm.api,
+                            onBack = { settingsDestination = SettingsDestination.HOME },
+                            onAccountsChanged = vm::refreshNow,
+                            onStartOAuth = { provider ->
+                                if (provider == "agy") {
+                                    settingsDestination = SettingsDestination.HOME
+                                    selectedTab = AppTab.AGY.ordinal
+                                    vm.startAgyLogin()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

@@ -147,6 +147,7 @@ data class PoolAccount(
     val quota: AccountQuota? = null,
     val quotaForecast: AccountQuotaForecast? = null,
     val usage: AccountUsage? = null,
+    val burnRate: Map<String, AccountBurnRate> = emptyMap(),
     val circuitBreaker: CircuitBreakerStatus? = null,
     val sessions: Int = 0,
 ) {
@@ -215,6 +216,44 @@ data class AccountUsage(
     val totalInputTokens: Long = 0,
     val totalOutputTokens: Long = 0,
     val lastUsed: String? = null,
+    val byClient: Map<String, AccountAttributionStats> = emptyMap(),
+    val byModel: Map<String, AccountAttributionStats> = emptyMap(),
+)
+
+@Serializable
+data class AccountAttributionStats(
+    val requests: Long = 0,
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheReadTokens: Long = 0,
+    val cacheCreationTokens: Long = 0,
+    val totalTokens: Long = 0,
+    val lastAt: Long? = null,
+    val lastUsed: String? = null,
+    val lastIp: String? = null,
+    val host: String? = null,
+    val userAgent: String? = null,
+    val processName: String? = null,
+    val pid: Int? = null,
+    val source: String? = null,
+    val sources: Map<String, AccountSourceStats> = emptyMap(),
+)
+
+@Serializable
+data class AccountSourceStats(
+    val requests: Long = 0,
+    val tokens: Long = 0,
+    val ip: String? = null,
+    val host: String? = null,
+    val userAgent: String? = null,
+    val processName: String? = null,
+    val pid: Int? = null,
+)
+
+@Serializable
+data class AccountBurnRate(
+    @SerialName("tokPerMin") val tokensPerMin: Long = 0,
+    @SerialName("reqPerMin") val requestsPerMin: Double = 0.0,
 )
 
 @Serializable
@@ -230,6 +269,13 @@ data class AgyAccountsResponse(
     val accounts: List<AgyAccount> = emptyList(),
     val models: List<String> = emptyList(),
     val events: List<AgyEvent> = emptyList(),
+    val queue: List<AgyQueueAccount> = emptyList(),
+)
+
+@Serializable
+data class AgyQueueAccount(
+    val accountId: String = "",
+    val queued: Int = 0,
 )
 
 @Serializable
@@ -248,6 +294,10 @@ data class AgyAccount(
     val stats: AgyStats? = null,
     val usedBy: List<String> = emptyList(),
     val modelCatalog: AgyModelCatalog? = null,
+    val usage: AgyUsage? = null,
+    val busy: Int = 0,
+    val activeLeases: List<AgyLease> = emptyList(),
+    val burnRate: Map<String, AccountBurnRate> = emptyMap(),
 ) {
     val displayName: String
         get() = name?.takeIf { it.isNotBlank() } ?: email.ifBlank { id }
@@ -268,6 +318,31 @@ data class AgyAccount(
         )
     }
 }
+
+@Serializable
+data class AgyUsage(
+    val models: List<AgyModelUsage> = emptyList(),
+    val updatedAt: Long? = null,
+)
+
+@Serializable
+data class AgyModelUsage(
+    val id: String? = null,
+    val label: String? = null,
+    val remaining: Double? = null,
+    val resetAt: Long? = null,
+)
+
+@Serializable
+data class AgyLease(
+    val client: String = "",
+    val at: Long? = null,
+    val ip: String? = null,
+    val host: String? = null,
+    val userAgent: String? = null,
+    val processName: String? = null,
+    val pid: Int? = null,
+)
 
 @Serializable
 data class AgyHealth(
@@ -333,6 +408,10 @@ data class AgyQuotaEntry(
     val groupName: String? = null,
     val remainingFraction: Double? = null,
     val resetAt: Long? = null,
+    val groupId: String? = null,
+    val source: String? = null,
+    val observedAt: Long? = null,
+    val stale: Boolean? = null,
 )
 
 @Serializable
@@ -341,6 +420,8 @@ data class AgyStats(
     val inputTokens: Long = 0,
     val outputTokens: Long = 0,
     val lastAt: Long? = null,
+    val byClient: Map<String, AccountAttributionStats> = emptyMap(),
+    val byModel: Map<String, AccountAttributionStats> = emptyMap(),
 )
 
 @Serializable
@@ -357,6 +438,17 @@ data class AgyEvent(
     val model: String? = null,
     val outcome: String? = null,
     val durationMs: Long? = null,
+    val status: Int? = null,
+    val ip: String? = null,
+    val host: String? = null,
+    val userAgent: String? = null,
+    val processName: String? = null,
+    val pid: Int? = null,
+    val source: String? = null,
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val summary: String? = null,
+    val retryAt: Long? = null,
 )
 
 @Serializable
@@ -501,6 +593,16 @@ data class InspectorEvent(
 
     val hasFailover: Boolean
         get() = failoverCount > 0 || !failoverReason.isNullOrBlank()
+}
+
+data class InspectorAccountFilter(val id: String, val name: String, val provider: String) {
+    fun matches(event: InspectorEvent): Boolean =
+        provider.equals(event.provider, ignoreCase = true) &&
+            if (id.isNotBlank() && !event.accountId.isNullOrBlank()) {
+                id.equals(event.accountId, ignoreCase = true)
+            } else {
+                name.isNotBlank() && name.equals(event.account, ignoreCase = true)
+            }
 }
 
 @Serializable

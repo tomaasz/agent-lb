@@ -20,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,6 +54,7 @@ private enum class InspectorQuickFilter(val label: String) {
 @Composable
 fun InspectorScreen(
     state: AgentLbUiState,
+    onClearAccountFilter: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     var activeFilterName by rememberSaveable { mutableStateOf(InspectorQuickFilter.ALL.name) }
@@ -153,6 +155,19 @@ fun InspectorScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = AgentLbColors.TextMuted,
                         )
+                        state.inspectorAccountFilter?.let { filter ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Konto: ${filter.name.ifBlank { filter.id }}",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                TextButton(onClick = onClearAccountFilter) { Text("Usuń filtr") }
+                            }
+                        }
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },

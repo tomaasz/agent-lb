@@ -16,6 +16,7 @@ import com.agentlb.android.core.BillingReportSharer
 import com.agentlb.android.core.FleetAlert
 import com.agentlb.android.core.FleetAlertEvaluator
 import com.agentlb.android.core.InspectorEvent
+import com.agentlb.android.core.InspectorAccountFilter
 import com.agentlb.android.core.InstallLaunchResult
 import com.agentlb.android.core.PoolAccount
 import com.agentlb.android.core.SecureCredentialStore
@@ -100,6 +101,7 @@ data class AgentLbUiState(
     val inspectorTotalBuffered: Int = 0,
     val isInspectorLoading: Boolean = false,
     val inspectorError: String? = null,
+    val inspectorAccountFilter: InspectorAccountFilter? = null,
     val busyKeys: Set<String> = emptySet(),
     val lastUpdatedMs: Long? = null,
     val snackbarMessage: String? = null,
@@ -115,7 +117,7 @@ data class AgentLbUiState(
 
 class AgentLbViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SecureCredentialStore(application)
-    private val api = AgentLbApiClient()
+    internal val api = AgentLbApiClient()
     private val updater = AppUpdateManager(
         githubRepo = BuildConfig.GITHUB_REPO,
         currentVersion = BuildConfig.VERSION_NAME,
@@ -223,6 +225,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         inspectorTotalBuffered = 0,
                         isInspectorLoading = false,
                         inspectorError = null,
+                        inspectorAccountFilter = null,
                         chatEntries = emptyList(),
                         agyLoginSession = null,
                         poolReloginSession = null,
@@ -264,6 +267,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 inspectorTotalBuffered = 0,
                 isInspectorLoading = false,
                 inspectorError = null,
+                inspectorAccountFilter = null,
                 chatEntries = emptyList(),
                 agyLoginSession = null,
                 poolReloginSession = null,
@@ -304,6 +308,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 inspectorTotalBuffered = if (switched) 0 else it.inspectorTotalBuffered,
                 isInspectorLoading = if (switched) false else it.isInspectorLoading,
                 inspectorError = if (switched) null else it.inspectorError,
+                inspectorAccountFilter = if (switched) null else it.inspectorAccountFilter,
                 chatEntries = if (switched) emptyList() else it.chatEntries,
                 agyLoginSession = if (switched) null else it.agyLoginSession,
                 poolReloginSession = if (switched) null else it.poolReloginSession,
@@ -351,8 +356,24 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setInspectorAccountFilter(filter: InspectorAccountFilter?) {
+        if (_uiState.value.inspectorAccountFilter == filter) return
+        inspectorJob?.cancel()
+        _uiState.update {
+            it.copy(
+                inspectorAccountFilter = filter,
+                inspectorEvents = emptyList(),
+                inspectorTotalBuffered = 0,
+                isInspectorLoading = true,
+                inspectorError = null,
+            )
+        }
+    }
+
     fun refreshInspector(showSpinner: Boolean = true) {
-        val config = _uiState.value.config
+        val initial = _uiState.value
+        val config = initial.config
+        val filter = initial.inspectorAccountFilter
         if (!config.isConfigured) return
         inspectorJob?.cancel()
         inspectorJob = viewModelScope.launch {
@@ -360,12 +381,21 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(isInspectorLoading = true, inspectorError = null) }
             }
             try {
-                val res = api.fetchInspectorRequests(config, limit = 80)
-                if (_uiState.value.config.activeProfileId != config.activeProfileId) return@launch
+                val accountKey = filter?.let { it.id.ifBlank { it.name } }
+                val limit = 80
+                val res = api.fetchInspectorRequests(config, limit = limit, provider = filter?.provider, account = accountKey)
+                val items = if (filter == null) res.items else {
+                    val matching = res.items.filter(filter::matches)
+                    val legacy = if (matching.size < limit && filter.name.isNotBlank() && !filter.name.equals(accountKey, ignoreCase = true)) {
+                        fetchOptional { api.fetchInspectorRequests(config, limit = limit, provider = filter.provider, account = filter.name) }
+                            ?.items.orEmpty().filter(filter::matches)
+                    } else emptyList()
+                    (matching + legacy).distinctBy { it.id }.sortedByDescending { it.id }.take(limit)
+                }
                 _uiState.update {
-                    if (it.config.activeProfileId != config.activeProfileId) it
+                    if (it.config.activeProfileId != config.activeProfileId || it.inspectorAccountFilter != filter) it
                     else it.copy(
-                        inspectorEvents = res.items,
+                        inspectorEvents = items,
                         inspectorTotalBuffered = res.totalBuffered,
                         isInspectorLoading = false,
                         inspectorError = null,
@@ -375,7 +405,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    if (it.config.activeProfileId != config.activeProfileId) it
+                    if (it.config.activeProfileId != config.activeProfileId || it.inspectorAccountFilter != filter) it
                     else it.copy(
                         isInspectorLoading = false,
                         inspectorError = e.message ?: "Nie udało się pobrać logów inspektora",

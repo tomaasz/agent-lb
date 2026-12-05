@@ -10,7 +10,9 @@ export default [
       "**/.agents/**",
       "**/.claude/**",
       "**/.ai/**",
-      "**/.ai-team/**"
+      "**/.ai-team/**",
+      "android/**/build/**",
+      "android/.gradle/**"
     ]
   },
   js.configs.recommended,

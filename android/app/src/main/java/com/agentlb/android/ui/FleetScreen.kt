@@ -65,6 +65,7 @@ fun FleetScreen(
     onStartRelogin: (PoolAccount) -> Unit,
     onSubmitRelogin: (String) -> Unit,
     onCancelRelogin: () -> Unit,
+    onOpenInspector: (accountId: String, name: String, provider: String) -> Unit,
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -216,6 +217,7 @@ fun FleetScreen(
                         onPromote = { onPromoteAccount(account) },
                         onResetCb = { onResetCb(account) },
                         onRelogin = { onStartRelogin(account) },
+                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
                     )
                 }
             }
@@ -244,6 +246,7 @@ fun FleetScreen(
                         onPromote = { onPromoteAccount(account) },
                         onResetCb = { onResetCb(account) },
                         onRelogin = { onStartRelogin(account) },
+                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
                     )
                 }
             }
@@ -325,6 +328,7 @@ private fun PoolAccountCard(
     onPromote: () -> Unit,
     onResetCb: () -> Unit,
     onRelogin: () -> Unit,
+    onOpenInspector: () -> Unit,
 ) {
     val hasError = !account.disabled && (account.unavailable != null || account.status == "error" || account.status == "auth" || account.deadRefreshToken)
     val needsOAuthRelogin = account.type == "oauth" && (account.deadRefreshToken || account.needsRelogin || account.status == "error" || account.status == "auth" || account.unavailable == "error")
@@ -433,6 +437,7 @@ private fun PoolAccountCard(
                     Text("Test")
                 }
                 AssistChip(onClick = onProbe, enabled = !isBusy, label = { Text("Limity") })
+                AssistChip(onClick = onOpenInspector, label = { Text("Inspektor") })
                 AssistChip(
                     onClick = onToggle,
                     enabled = !isBusy,
@@ -445,6 +450,12 @@ private fun PoolAccountCard(
                     AssistChip(onClick = onResetCb, enabled = !isBusy, label = { Text("Reset CB") })
                 }
             }
+
+            AccountAttribution(
+                byClient = account.usage?.byClient.orEmpty(),
+                byModel = account.usage?.byModel.orEmpty(),
+                burnRate = account.burnRate,
+            )
         }
     }
 }
