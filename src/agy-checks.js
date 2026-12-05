@@ -1,4 +1,4 @@
-import { probeAgyAccount } from './agy-diagnostics.js';
+import { missingAgyGeminiQuotaIds, probeAgyAccount } from './agy-diagnostics.js';
 
 const HOUR = 60 * 60 * 1000;
 const RESTRICTED = new Set(['forbidden', 'validation_required', 'subscription_required', 'auth_invalid', 'tos_violation']);
@@ -24,12 +24,12 @@ function quotaReset(diagnostics, after) {
 }
 
 export class AgyCheckScheduler {
-  constructor({ store, probe = probeAgyAccount, now = () => Date.now(), intervalMs = 6 * HOUR, tickMs = 60_000, maxAccounts = 5 }) {
+  constructor({ store, probe = probeAgyAccount, readCliQuota = null, now = () => Date.now(), intervalMs = 6 * HOUR, tickMs = 60_000, maxAccounts = 5 }) {
     if (!store || typeof probe !== 'function') throw new Error('invalid AGY scheduler configuration');
     if (!Number.isFinite(intervalMs) || intervalMs <= 0 || !Number.isFinite(tickMs) || tickMs <= 0 || !Number.isInteger(maxAccounts) || maxAccounts < 1) {
       throw new Error('invalid AGY scheduler timing');
     }
-    Object.assign(this, { store, probe, now, intervalMs, tickMs, maxAccounts });
+    Object.assign(this, { store, probe, readCliQuota, now, intervalMs, tickMs, maxAccounts });
     this.timer = null;
     this.started = false;
     this.running = false;
@@ -116,6 +116,15 @@ export class AgyCheckScheduler {
         } catch {
           // Never persist exception messages: OAuth transports can include tokens.
           result = { status: 'error', reason: 'probe_failed', checkedAt: this.now(), checks: {}, telemetry: {} };
+        }
+        if (force && source === 'manual' && result.status === 'available' && this.readCliQuota) {
+          const missing = missingAgyGeminiQuotaIds(result.telemetry?.quotaSummary);
+          if (missing.length) {
+            try {
+              const data = (await this.readCliQuota(snapshot.token)).filter(bucket => missing.includes(bucket.id));
+              if (data.length) result = { ...result, telemetry: { ...result.telemetry, cliQuota: { observedAt: this.now(), data } } };
+            } catch { /* Optional display telemetry. Never persist CLI errors. */ }
+          }
         }
         summary.checked++;
         const accepted = await this.store.applyDiagnostics(account.id, snapshot.version, this._scheduleResult(account, result));

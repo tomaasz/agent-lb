@@ -29,7 +29,7 @@ import {
   sanitizeClientPid,
 } from './access-control.js';
 import { readAgyStorage, writeAgyStorage, readAgyStorageAsync, prepareAgyStorageWriteAsync, syncAgyDirAsync } from './agy-storage.js';
-import { safeAgyLink } from './agy-diagnostics.js';
+import { missingAgyGeminiQuotaIds, safeAgyLink } from './agy-diagnostics.js';
 import { safeLine } from './safe-text.js';
 import { AccountBurnTracker, sourceBucketKey, MAX_SOURCES_PER_CLIENT } from './account-usage.js';
 
@@ -791,6 +791,12 @@ export class AgyAccountStore {
         }
       }
       const restrictions = ['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation'];
+      // Manual CLI readings are display telemetry. Keep them through normal polls in the same context.
+      const previousCliQuota = !tierChanged && (!newPlan || sameContext) ? previous?.telemetry?.cliQuota : null;
+      const staleCliContext = planOutdatedBySub &&
+        (rawPlanEntry.data.tierId !== (oldPlan?.tierId || prevSubId) || (rawPlanEntry.data.projectId ?? null) !== (oldPlan?.projectId ?? null));
+      const cliQuota = (staleCliContext ? null : result.telemetry?.cliQuota) || previousCliQuota;
+      if (cliQuota && !restrictions.includes(result.status)) telemetry.cliQuota = cliQuota;
       const routingStatus = result.status === 'available' || restrictions.includes(result.status)
         ? result.status : previous?.routingStatus || previous?.status || result.status;
       a.diagnostics = { ...result, routingStatus, telemetry };
@@ -875,7 +881,7 @@ export class AgyAccountStore {
   }
 
   /** Accounts without their tokens, in priority order, for the dashboard. */
-  list() {
+  list({ includeCliQuota = false } = {}) {
     if (!this.inTransaction) this.data = this._load();
     const now = this.now();
     const usedBy = {};
@@ -911,7 +917,7 @@ export class AgyAccountStore {
       burnRate: this.burnTracker.ratesForAccount(a.id, now),
       usedBy: (usedBy[a.id] || []).sort(),
       activeLeases: (activeLeases[a.id] || []).sort((x, y) => (y.at || 0) - (x.at || 0)),
-      diagnostics: a.diagnostics || null,
+      diagnostics: (includeCliQuota ? diagnosticsWithCliQuota(a.diagnostics, now) : a.diagnostics) || null,
       nextCheckAt: a.nextCheckAt || null,
       failures: a.failures || 0,
     }));
@@ -1060,6 +1066,7 @@ export class AgyAccountStore {
           delete a.diagnostics.telemetry.plan;
           delete a.diagnostics.telemetry.models;
           delete a.diagnostics.telemetry.quotaSummary;
+          delete a.diagnostics.telemetry.cliQuota;
         }
         if (a.diagnostics?.retryAt) a.diagnostics.retryAt = null;
         a.quotaUntil = null;
@@ -1080,6 +1087,7 @@ export class AgyAccountStore {
     const now = this.now();
     const prevSubId = a.subscription?.id || null;
     const prevDiagTierId = a.diagnostics?.telemetry?.plan?.data?.tierId || null;
+    const previousProjectId = a.diagnostics?.telemetry?.plan?.data?.projectId;
     const tierChanged = Boolean(tier.id && ((prevSubId && prevSubId !== tier.id) || (prevDiagTierId && prevDiagTierId !== tier.id)));
     a.subscription = { ...tier, updatedAt: now };
     if (a.diagnostics) {
@@ -1098,6 +1106,9 @@ export class AgyAccountStore {
       if (tierChanged) {
         delete a.diagnostics.telemetry.models;
         delete a.diagnostics.telemetry.quotaSummary;
+      }
+      if (tierChanged || (observedPlan && (observedPlan.projectId ?? null) !== (previousProjectId ?? null))) {
+        delete a.diagnostics.telemetry.cliQuota;
       }
     }
     if (tierChanged) {
@@ -1638,6 +1649,31 @@ async function catalogIds(catalog) {
 
 const AGY_FRESHNESS_WINDOW_MS = 900_000;
 const AGY_READING_STALE_MS = 1_800_000;
+
+function diagnosticsWithCliQuota(diagnostics, now) {
+  const telemetry = diagnostics?.telemetry;
+  if (!telemetry?.cliQuota) return diagnostics;
+  const { cliQuota, ...visibleTelemetry } = telemetry;
+  const publicDiagnostics = { ...diagnostics, telemetry: visibleTelemetry };
+  if (!Array.isArray(cliQuota.data) || !Number.isFinite(cliQuota.observedAt) || cliQuota.observedAt < now - AGY_READING_STALE_MS) return publicDiagnostics;
+  const summary = visibleTelemetry.quotaSummary;
+  const missing = missingAgyGeminiQuotaIds(summary?.stale ? null : summary);
+  const extra = cliQuota.data.filter(bucket => missing.includes(bucket?.id) && (!bucket.resetAt || bucket.resetAt > now));
+  if (!extra.length) return publicDiagnostics;
+  const replaced = new Set(extra.map(bucket => bucket.id));
+  const reported = (summary?.data || []).filter(bucket => !replaced.has(bucket?.id));
+  return {
+    ...diagnostics,
+    telemetry: {
+      ...visibleTelemetry,
+      quotaSummary: {
+        observedAt: cliQuota.observedAt,
+        ...summary,
+        data: [...reported, ...extra.map(bucket => ({ ...bucket, source: 'cli', observedAt: cliQuota.observedAt, stale: false }))],
+      },
+    },
+  };
+}
 const AGY_RESTRICTED_DIAG_STATUSES = new Set([
   'auth_invalid',
   'forbidden',
@@ -1792,6 +1828,7 @@ function buildAgyQuotaGroups(a, now) {
           ? 'fiveHour'
           : (m.resetAt && m.resetAt - now > 6 * 3_600_000 ? 'weekly' : 'fiveHour');
       const clampedRemaining = Math.min(1, Math.max(0, m.remainingFraction));
+      const observedAt = m.observedAt ?? summary.observedAt;
       const reading = {
         slot,
         label: slot === 'weekly' ? 'Weekly limit' : 'Five-hour limit',
@@ -1800,8 +1837,8 @@ function buildAgyQuotaGroups(a, now) {
         remaining: clampedRemaining,
         remainingPct: Math.round(clampedRemaining * 100),
         resetAt: Number.isFinite(m.resetAt) && m.resetAt > 0 ? m.resetAt : null,
-        at: summary.observedAt || null,
-        stale: Boolean(summary.stale) || (Number.isFinite(summary.observedAt) && summary.observedAt < now - AGY_READING_STALE_MS),
+        at: observedAt || null,
+        stale: Boolean(m.stale ?? summary.stale) || (Number.isFinite(observedAt) && observedAt < now - AGY_READING_STALE_MS),
       };
       if (!g[slot] || reading.remaining < g[slot].remaining) g[slot] = reading;
     }
@@ -2103,7 +2140,7 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       return true;
     }
     const accountCatalogs = catalog?.accountCatalogs?.();
-    const accounts = store.list().map((a) => ({
+    const accounts = store.list({ includeCliQuota: true }).map((a) => ({
       ...a,
       busy: Number(pool?.busy?.(a.id)) || 0,
       ...(accountCatalogs ? { modelCatalog: accountCatalogs.get(a.id) || null } : {}),
@@ -2208,7 +2245,7 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
     }
     const models = await catalogIds(catalog);
     const accountCatalogs = catalog?.accountCatalogs?.();
-    const accounts = store.list().map(a => enrichAgyAccountHosts({ ...a, busy: Number(pool?.busy?.(a.id)) || 0,
+    const accounts = store.list({ includeCliQuota: true }).map(a => enrichAgyAccountHosts({ ...a, busy: Number(pool?.busy?.(a.id)) || 0,
       ...(accountCatalogs ? { modelCatalog: accountCatalogs.get(a.id) || null } : {}),
     }, hostResolver));
     const events = (store.data.events || []).map((ev) => {

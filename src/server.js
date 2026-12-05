@@ -1,6 +1,7 @@
 import { ProviderModelCatalog, codexModelClientVersion } from "./provider-models.js";
 import { MODEL_METADATA } from "./model-metadata.js";
 import { AgyCheckScheduler } from './agy-checks.js';
+import { createAgyQuotaCliReader } from './agy-quota-cli.js';
 import { observeTokenStream } from "./first-token.js";
 import { AgyAccountModelCatalog, createAgyModelsRunner, isAgyModelName, listAgyModelsBounded, AGY_CONTEXT_WINDOW, AGY_MAX_TOKENS } from "./agy-models.js";
 import { AgyWorkerPool, resolveAgyHomesDir } from "./agy-workers.js";
@@ -404,7 +405,11 @@ export function createProxyServer(
     if (!agyChecks) {
       // Quota bars on the dashboard go stale after ~30 min, so re-check every 15 min by default.
       const checkEvery = Number(config.agy?.checkIntervalMs);
-      agyChecks = hooks.agyChecks || new AgyCheckScheduler({ store: agyStore, ...(checkEvery > 0 ? { intervalMs: checkEvery } : { intervalMs: 15 * 60_000 }) });
+      agyChecks = hooks.agyChecks || new AgyCheckScheduler({
+        store: agyStore,
+        readCliQuota: createAgyQuotaCliReader(config),
+        intervalMs: checkEvery > 0 ? checkEvery : 15 * 60_000,
+      });
       if (!hooks.agyChecks && config.agy?.checksEnabled !== false) agyChecks.start();
     }
     return { store: agyStore, pool: agyPool, catalog: agyModelCatalog };
@@ -1056,7 +1061,7 @@ export function createProxyServer(
           const agy = ensureAgy();
           const agyAvailability = resolveAgyAvailability(config, { store: agy.store, hooks });
           const models = (await listAgyModelsBounded(agy.catalog).catch(() => [])).map((m) => m.id);
-          const accounts = agy.store.list().map((a) => ({
+          const accounts = agy.store.list({ includeCliQuota: true }).map((a) => ({
             ...a,
             busy: Number(agy.pool?.busy?.(a.id)) || 0,
             modelCatalog: agy.catalog?.accountSummary ? agy.catalog.accountSummary(a.id) : null,

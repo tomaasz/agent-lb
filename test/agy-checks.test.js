@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { AgyCheckScheduler } from '../src/agy-checks.js';
 
 const HOUR = 3_600_000;
-function fixture(accounts = [{ id: 'a', enabled: true }], probe = async () => ({ status: 'available' })) {
+function fixture(accounts = [{ id: 'a', enabled: true }], probe = async () => ({ status: 'available' }), readCliQuota) {
   let time = 1_800_000_000_000;
   const writes = [];
   const batches = [];
@@ -25,9 +25,40 @@ function fixture(accounts = [{ id: 'a', enabled: true }], probe = async () => ({
       return true;
     },
   };
-  const scheduler = new AgyCheckScheduler({ store, probe, now: () => time });
+  const scheduler = new AgyCheckScheduler({ store, probe, readCliQuota, now: () => time });
   return { store, scheduler, writes, batches, accounts, now: () => time, advance: ms => { time += ms; } };
 }
+
+test('only forced manual checks read missing Gemini windows from CLI, with the same account token', async () => {
+  const weekly = { id: 'gemini-weekly', remainingFraction: 0.4 };
+  const fiveHour = { id: 'gemini-5h', remainingFraction: 0.8 };
+  let upstream = [weekly];
+  let status = 'available';
+  let calls = 0;
+  const f = fixture(undefined, async () => ({ status, telemetry: { quotaSummary: { data: upstream } } }), async token => {
+    calls++;
+    assert.deepEqual(token, { secret: 'NEVER_OUTPUT' });
+    if (calls === 3) throw new Error('NEVER_OUTPUT');
+    return [fiveHour, { ...weekly, remainingFraction: 0.1 }];
+  });
+  await f.scheduler.run({ source: 'scheduled', force: true });
+  assert.equal(calls, 0);
+  await f.scheduler.run({ force: true });
+  assert.equal(calls, 1);
+  assert.deepEqual(f.writes.at(-1).result.telemetry.cliQuota, { observedAt: f.now(), data: [fiveHour] });
+  assert.deepEqual(f.writes.at(-1).result.telemetry.quotaSummary.data, [weekly]);
+  upstream = [];
+  await f.scheduler.run({ force: true });
+  assert.equal(f.writes.at(-1).result.telemetry.cliQuota.data.length, 2);
+  assert.equal((await f.scheduler.run({ force: true })).failed, 0);
+  assert.ok(!JSON.stringify(f.writes).includes('NEVER_OUTPUT'));
+  upstream = [weekly, fiveHour];
+  await f.scheduler.run({ force: true });
+  status = 'forbidden';
+  upstream = [];
+  await f.scheduler.run({ force: true });
+  assert.equal(calls, 3);
+});
 
 test('automatic batches select five oldest due enabled accounts, manual force checks all enabled', async () => {
   const accounts = Array.from({ length: 8 }, (_, n) => ({ id: `a${n}`, enabled: n !== 0, nextCheckAt: n }));

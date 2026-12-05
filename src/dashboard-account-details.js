@@ -298,21 +298,22 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       let observedAt = null;
       let anyStale = false;
 
-      if (!useUsageOnly && telemetrySummary?.data?.length) {
-        const sObs = stamp(telemetrySummary.observedAt);
-        const sStale = Boolean(telemetrySummary.stale) || !sObs || nowMs - sObs > 900000;
-        if (sObs && (!observedAt || sObs > observedAt)) observedAt = sObs;
-        if (sStale) anyStale = true;
+      const hasCliQuota = telemetrySummary?.data?.some(m => m?.source === 'cli');
+      if ((!useUsageOnly || hasCliQuota) && telemetrySummary?.data?.length) {
         for (const m of telemetrySummary.data) {
           const rem = m?.remainingFraction;
           if (typeof rem !== 'number' || !Number.isFinite(rem)) continue;
+          const sObs = stamp(m.observedAt ?? telemetrySummary.observedAt);
+          const sStale = Boolean(m.stale ?? telemetrySummary.stale) || !sObs || nowMs - sObs > 900000;
+          if (sObs && (!observedAt || sObs > observedAt)) observedAt = sObs;
+          if (sStale) anyStale = true;
           const text = [m.groupName, m.groupId, m.id].join(' ').toLowerCase();
           const g = groups[claudeRe.test(text) ? 'claude' : 'gemini'];
           const resetVal = stamp(m.resetAt);
           const slot = /week|7d|7-d|168/.test(text) ? 'weekly' : /5h|5-h|five|hour/.test(text) ? 'fiveHour'
             : (resetVal !== null && resetVal - nowMs > 6 * 3600000 ? 'weekly' : 'fiveHour');
           const clamped = Math.min(1, Math.max(0, rem));
-          const reading = { slot, remaining: clamped, resetAt: resetVal, observedAt: sObs };
+          const reading = { slot, remaining: clamped, resetAt: resetVal, observedAt: sObs, source: m.source };
           if (!g[slot] || reading.remaining < g[slot].remaining) g[slot] = reading;
           rawEntries.push({
             label: (m.groupName ? m.groupName + ' · ' : '') + (m.displayName || m.label || m.id || tr('Limit', 'Quota')),
@@ -400,7 +401,7 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
           const readings = group.readings;
           const distinct = readings.length === 2
             && (readings[0].remaining !== readings[1].remaining || (readings[0].resetAt || null) !== (readings[1].resetAt || null));
-          if (distinct) {
+          if (distinct || readings.some(r => r.source === 'cli')) {
             for (const r of readings) {
               const label = isGemini
                 ? (r.slot === 'fiveHour' ? 'Gemini 5h' : 'Gemini 7d')

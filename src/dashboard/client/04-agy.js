@@ -1224,14 +1224,16 @@
           : (typeof m.resetAt === 'number' && isFinite(m.resetAt) && m.resetAt - now > 6 * 3600000 ? 'weekly' : 'fiveHour');
         var clamped = Math.min(1, Math.max(0, m.remainingFraction));
         var resetVal = (typeof m.resetAt === 'number' && isFinite(m.resetAt) && m.resetAt > 0) ? m.resetAt : null;
-        var obsVal = (typeof s.observedAt === 'number' && isFinite(s.observedAt)) ? s.observedAt : null;
+        var observedAt = m.observedAt ?? s.observedAt;
+        var obsVal = (typeof observedAt === 'number' && isFinite(observedAt)) ? observedAt : null;
         var reading = {
           slot: slot,
           label: slot === 'weekly' ? agyT('Limit tygodniowy', 'Weekly limit') : agyT('Limit 5-godzinny', 'Five-hour limit'),
           remaining: clamped,
           resetAt: resetVal,
           at: obsVal,
-          stale: Boolean(s.stale) || (obsVal !== null && obsVal < now - 1800000)
+          source: m.source,
+          stale: Boolean(m.stale ?? s.stale) || (obsVal !== null && obsVal < now - 1800000)
         };
         if (!g[slot] || reading.remaining < g[slot].remaining) g[slot] = reading;
       });
@@ -1388,22 +1390,16 @@
     quotaGroups.forEach(function (group) {
       var isGemini = group.id === 'gemini' || group.label === 'Gemini';
       var readings = group.readings || [];
-      if (readings.length === 2) {
-        var r0 = readings[0], r1 = readings[1];
-        var distinct = r0.remaining !== r1.remaining || (r0.resetAt || null) !== (r1.resetAt || null);
-        if (distinct) {
-          var ordered = readings.slice().sort(function (x, y) {
-            if (x.slot === y.slot) return 0;
-            return x.slot === 'fiveHour' ? -1 : 1;
-          });
-          ordered.forEach(function (m) {
-            var winLabel = isGemini
-              ? (m.slot === 'fiveHour' ? 'Gemini 5h' : 'Gemini 7d')
-              : (m.slot === 'fiveHour' ? 'Claude 5h' : 'Claude 7d');
-            wrap.appendChild(agyQuotaRow({ label: winLabel, remaining: m.remaining, resetAt: m.resetAt }));
-          });
-          return;
-        }
+      var r0 = readings[0], r1 = readings[1];
+      var distinct = r0 && r1 && (r0.remaining !== r1.remaining || (r0.resetAt || null) !== (r1.resetAt || null));
+      if (distinct || readings.some(function (m) { return m.source === 'cli'; })) {
+        readings.slice().reverse().forEach(function (m) {
+          var winLabel = isGemini
+            ? (m.slot === 'fiveHour' ? 'Gemini 5h' : 'Gemini 7d')
+            : (m.slot === 'fiveHour' ? 'Claude 5h' : 'Claude 7d');
+          wrap.appendChild(agyQuotaRow({ label: winLabel, remaining: m.remaining, resetAt: m.resetAt }));
+        });
+        return;
       }
       var rep = readings[0];
       if (rep) {

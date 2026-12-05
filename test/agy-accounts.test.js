@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createProxyServer } from '../src/server.js';
 import { AccountManager } from '../src/account-manager.js';
 import { AgyAccountStore, AgyLoginManager, withAccountChooser, parseAgyToken } from '../src/agy-accounts.js';
+import { createAgyQuotaCliReader } from '../src/agy-quota-cli.js';
 
 function b64url(obj) {
   return Buffer.from(JSON.stringify(obj)).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -48,7 +49,89 @@ function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agy-accounts-test-'));
 }
 
+it('reads exact Gemini buckets from an isolated CLI profile and removes that profile', async (t) => {
+  const dir = tmpDir();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const script = path.join(dir, 'fake-agy.mjs');
+  const homeRecord = path.join(dir, 'home');
+  fs.writeFileSync(script, `#!${process.execPath}
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+assert.deepEqual(process.argv.slice(2), ['usage', '--json']);
+assert.equal(process.cwd(), process.env.HOME);
+const tokenPath = path.join(process.env.HOME, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
+assert.equal(fs.statSync(process.env.HOME).mode & 0o777, 0o700);
+assert.equal(JSON.parse(fs.readFileSync(tokenPath, 'utf8')).token.access_token, 'ya29.test');
+fs.writeFileSync(${JSON.stringify(homeRecord)}, process.env.HOME);
+console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [{ buckets: [
+  { id: 'gemini-5h', remaining_fraction: 0, reset_time: '2026-12-05T19:21:48Z' },
+  { id: 'gemini-weekly', remaining_fraction: 0.14, reset_time: '1970-01-01T00:00:00Z' },
+  { id: '3p-5h', remaining_fraction: 0.5 },
+] }] } } }));
+`, { mode: 0o755 });
+  const readQuota = createAgyQuotaCliReader({ agy: { command: script } });
+  assert.deepEqual(await readQuota(agyToken('quota@example.com')), [
+    { id: 'gemini-5h', displayName: 'Five Hour Limit Remaining', remainingFraction: 0, resetAt: Date.parse('2026-12-05T19:21:48Z') },
+    { id: 'gemini-weekly', displayName: 'Weekly Limit Remaining', remainingFraction: 0.14, resetAt: null },
+  ]);
+  assert.equal(fs.existsSync(fs.readFileSync(homeRecord, 'utf8')), false);
+});
+
 describe('AGY account store', () => {
+  it('keeps the manual CLI reading for display across scheduled checks and drops it at reset', (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let now = 1_800_000_000_000;
+    const store = new AgyAccountStore(path.join(dir, 'agy.json'), () => now);
+    const { id } = store.upsert(agyToken('quota@example.com'));
+    const weekly = { id: 'gemini-weekly', remainingFraction: 0.4 };
+    const fiveHour = { id: 'gemini-5h', remainingFraction: 0.8, resetAt: now + 60_000 };
+    const apply = (cliQuota, quota = [weekly]) => store.applyDiagnostics(id, store.snapshot(id).version, {
+      status: 'available', checkedAt: now,
+      telemetry: {
+        plan: { observedAt: now, data: { tierId: 'g1-ultra-tier', projectId: 'project' } },
+        ...(quota ? { quotaSummary: { observedAt: now, data: quota } } : {}),
+        ...(cliQuota ? { cliQuota } : {}),
+      },
+    });
+    const buckets = (includeCliQuota = true) => store.list({ includeCliQuota })[0].diagnostics.telemetry.quotaSummary.data;
+    const expected = { ...fiveHour, source: 'cli', observedAt: now, stale: false };
+    assert.ok(apply({ observedAt: now, data: [fiveHour] }));
+    assert.deepEqual(buckets(), [weekly, expected]);
+    assert.deepEqual(buckets(false), [weekly]);
+    now += 1_000;
+    assert.ok(apply(null));
+    assert.deepEqual(buckets(), [weekly, expected]);
+    assert.ok(apply(null, [weekly, { ...fiveHour, remainingFraction: 0.1 }]));
+    assert.equal(buckets()[1].remainingFraction, 0.1);
+    assert.ok(apply(null, null));
+    assert.deepEqual(buckets(), [weekly, expected]);
+    now = fiveHour.resetAt;
+    assert.equal(buckets().some(bucket => bucket.source === 'cli'), false);
+    assert.equal(store.list({ includeCliQuota: true })[0].diagnostics.telemetry.cliQuota, undefined);
+  });
+
+  it('discards a late CLI reading after the same account changed plan', (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const now = 1_800_000_000_000;
+    const store = new AgyAccountStore(path.join(dir, 'agy.json'), () => now);
+    const { id } = store.upsert(agyToken('quota@example.com'));
+    const snapshot = store.snapshot(id);
+    const newerPlan = { tierId: 'g1-pro-tier', projectId: 'new-project' };
+    assert.ok(store.setSubscription(id, { id: newerPlan.tierId, name: 'Google AI Pro' }, newerPlan));
+    assert.ok(store.applyDiagnostics(id, snapshot.version, {
+      status: 'available', checkedAt: now,
+      telemetry: {
+        plan: { observedAt: now - 1_000, data: { tierId: 'g1-ultra-tier', projectId: 'old-project' } },
+        cliQuota: { observedAt: now, data: [{ id: 'gemini-5h', remainingFraction: 0.8 }] },
+      },
+    }));
+    assert.equal(store.list()[0].diagnostics.telemetry.cliQuota, undefined);
+  });
+
   it('stores accounts privately and never lists their tokens', () => {
     const dir = tmpDir();
     const store = new AgyAccountStore(path.join(dir, 'agy.json'));

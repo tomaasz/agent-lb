@@ -191,6 +191,7 @@ function sanitizeAgyTelemetryForViewer(telemetry) {
         displayName: m?.displayName || null,
         remainingFraction: typeof m?.remainingFraction === 'number' ? m.remainingFraction : null,
         resetAt: typeof m?.resetAt === 'number' ? m.resetAt : null,
+        ...(m?.source === 'cli' ? { source: 'cli', observedAt: m.observedAt, stale: m.stale === true } : {}),
       })),
     };
   }

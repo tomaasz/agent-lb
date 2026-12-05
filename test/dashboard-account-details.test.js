@@ -145,6 +145,21 @@ test('Gemini selects the newest quota source and detects aged telemetry', () => 
   assert.match(f.text(), /dane mogą być nieaktualne/);
 });
 
+test('Gemini keeps both explicit CLI windows when they match and model usage is newer', () => {
+  const f = harness();
+  f.accounts.agy = [{ id: 'g', enabled: true,
+    diagnostics: { status: 'available', telemetry: { quotaSummary: {
+      observedAt: f.time - 3_600_000, stale: true, data: ['gemini-5h', 'gemini-weekly'].map(id => ({
+        id, source: 'cli', observedAt: f.time - 2_000, stale: false, remainingFraction: 1,
+      })),
+    } } }, usage: { updatedAt: f.time - 1_000, models: [{ id: 'flash', remainingFraction: 0.1 }] } },
+  ];
+  f.controller.open('agy', 'g', f.opener);
+  assert.match(f.text(), /Gemini 5h/);
+  assert.match(f.text(), /Gemini 7d/);
+  assert.doesNotMatch(f.text(), /dane mogą być nieaktualne/);
+});
+
 test('closing restores focus to the replacement trigger after account polling', () => {
   const f = harness();
   f.accounts.anthropic = [{ id: 'a', name: 'Account' }];

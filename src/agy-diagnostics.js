@@ -8,6 +8,12 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,160}$/.test(value) ? value : null;
 const displayName = value => typeof value === 'string' && value.length > 0 && value.length <= 160 && !/[\x00-\x1f\x7f-\x9f]/.test(value) ? value : null;
 const fraction = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null;
+export const AGY_GEMINI_QUOTA_IDS = Object.freeze(['gemini-weekly', 'gemini-5h']);
+
+export function missingAgyGeminiQuotaIds(summary) {
+  const data = Array.isArray(summary?.data) ? summary.data : [];
+  return AGY_GEMINI_QUOTA_IDS.filter(id => !data.some(bucket => bucket?.id === id && fraction(bucket.remainingFraction) !== null));
+}
 const timestamp = value => {
   if (typeof value !== 'string' || value.length > 64 || !/(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return null;
   const parsed = Date.parse(value);
