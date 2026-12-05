@@ -65,7 +65,7 @@
       if (typeof setBtnIconLabel === 'function' && typeof t === 'function') setBtnIconLabel(fleetBtnEl, 'activity', t('btnTestFleet'));
     }
     purgeLegacyStoredKeys();
-    ['createdClientKey', 'quickCmdText', 'clientKeysTable', 'cmdShellEnv', 'cmdVSCode', 'cmdSetupBash', 'cmdSetupPowershell', 'cmdSetupNode'].forEach(function (id) {
+    ['createdClientKey', 'quickCmdText', 'clientKeysTable', 'cmdShellEnv', 'cmdVSCode', 'cmdSetupBash', 'cmdSetupPowershell', 'cmdSetupNode', 'vaultConnStatus', 'vaultSummaryBar', 'vaultCandidatesList'].forEach(function (id) {
       var node = document.getElementById(id);
       if (node) {
         node.textContent = '';
@@ -73,6 +73,30 @@
         if (node.removeAttribute) node.removeAttribute('data-full-cmd');
       }
     });
+    ['inVaultSaToken', 'inVaultConnectToken', 'inVaultConnectUrl', 'inVaultNames', 'inVaultTag'].forEach(function (id) {
+      var inp = document.getElementById(id);
+      if (inp) inp.value = '';
+    });
+    var opBinEl = document.getElementById('inVaultOpBin');
+    if (opBinEl) opBinEl.value = 'op';
+    var privChk = document.getElementById('chkVaultAllowPrivate');
+    if (privChk) privChk.checked = false;
+    var summaryBarEl = document.getElementById('vaultSummaryBar');
+    if (summaryBarEl) summaryBarEl.classList.add('is-hidden');
+    var vStatusBadge = document.getElementById('vaultStatusBadge');
+    if (vStatusBadge && typeof t === 'function') {
+      vStatusBadge.textContent = t('vaultStatusUnconfigured');
+      vStatusBadge.className = 'badge';
+    }
+    var vCliBadge = document.getElementById('vaultCliBadge');
+    if (vCliBadge && typeof t === 'function') {
+      vCliBadge.textContent = t('vaultCliUnknown');
+      vCliBadge.className = 'badge';
+    }
+    if (typeof cachedVaultConfig !== 'undefined') cachedVaultConfig = null;
+    if (typeof cachedVaultCli !== 'undefined') cachedVaultCli = null;
+    if (typeof cachedVaultReport !== 'undefined') cachedVaultReport = null;
+    if (typeof vaultScanBusy !== 'undefined') vaultScanBusy = false;
   }
   function saveCachedKeys() {
     purgeLegacyStoredKeys();
@@ -2768,12 +2792,392 @@
     }).catch(function () { return null; });
   }
 
+  var cachedVaultConfig = null;
+  var cachedVaultCli = null;
+  var cachedVaultReport = null;
+  var vaultScanBusy = false;
+
+  function syncVaultModeVisibility() {
+    var modeSel = document.getElementById('selVaultMode');
+    var cliGroup = document.getElementById('vaultCliGroup');
+    var connGroup = document.getElementById('vaultConnectGroup');
+    var isConnect = !!(modeSel && modeSel.value === 'connect');
+    if (cliGroup) cliGroup.classList.toggle('is-hidden', isConnect);
+    if (connGroup) connGroup.classList.toggle('is-hidden', !isConnect);
+  }
+
+  function renderVaultConfigState(cfg, cli) {
+    var badge = document.getElementById('vaultStatusBadge');
+    var cliBadge = document.getElementById('vaultCliBadge');
+    if (badge) {
+      if (cfg && (cfg.enabled || cfg.hasServiceAccountToken || cfg.hasConnectToken || cfg.connectUrl)) {
+        var modeLabel = cfg.mode === 'connect' ? 'Connect' : 'CLI';
+        var src = cfg.mode === 'connect' ? cfg.connectTokenSource : cfg.serviceAccountTokenSource;
+        var tokState = src === 'config'
+          ? t('vaultTokenSourceConfig')
+          : (src === 'env' ? t('vaultTokenSourceEnv') : t('vaultTokenSourceNone'));
+        badge.textContent = t('vaultStatusConfigured').replace('{mode}', modeLabel).replace('{tokenState}', tokState);
+        badge.className = 'badge ' + (src === 'none' ? 'throttled' : 'active');
+      } else {
+        badge.textContent = t('vaultStatusUnconfigured');
+        badge.className = 'badge';
+      }
+    }
+    if (cliBadge) {
+      if (cli && cli.available) {
+        cliBadge.textContent = t('vaultCliReady').replace('{version}', cli.version || 'ok');
+        cliBadge.className = 'badge active';
+      } else if (cli && cli.available === false) {
+        cliBadge.textContent = t('vaultCliMissing');
+        cliBadge.className = 'badge throttled';
+      } else {
+        cliBadge.textContent = t('vaultCliUnknown');
+        cliBadge.className = 'badge';
+      }
+    }
+    if (!cfg) return;
+    var selProv = document.getElementById('selVaultProvider');
+    var selMode = document.getElementById('selVaultMode');
+    var inVaults = document.getElementById('inVaultNames');
+    var inTag = document.getElementById('inVaultTag');
+    var inOpBin = document.getElementById('inVaultOpBin');
+    var inConnUrl = document.getElementById('inVaultConnectUrl');
+    var chkPriv = document.getElementById('chkVaultAllowPrivate');
+    if (selProv && cfg.provider) selProv.value = cfg.provider;
+    if (selMode && cfg.mode) selMode.value = cfg.mode;
+    if (inVaults) inVaults.value = Array.isArray(cfg.vaults) ? cfg.vaults.join(', ') : '';
+    if (inTag) inTag.value = cfg.tag || '';
+    if (inOpBin) inOpBin.value = cfg.opBinary || 'op';
+    if (inConnUrl) inConnUrl.value = cfg.connectUrl || '';
+    if (chkPriv) chkPriv.checked = !!cfg.allowPrivateConnect;
+    syncVaultModeVisibility();
+  }
+
+  function collectVaultFormPayload() {
+    var selProv = document.getElementById('selVaultProvider');
+    var selMode = document.getElementById('selVaultMode');
+    var inVaults = document.getElementById('inVaultNames');
+    var inTag = document.getElementById('inVaultTag');
+    var inOpBin = document.getElementById('inVaultOpBin');
+    var inSaTok = document.getElementById('inVaultSaToken');
+    var inConnUrl = document.getElementById('inVaultConnectUrl');
+    var inConnTok = document.getElementById('inVaultConnectToken');
+    var chkPriv = document.getElementById('chkVaultAllowPrivate');
+    var rawVaults = inVaults ? inVaults.value : '';
+    var vaults = rawVaults.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    var mode = selMode ? selMode.value : 'cli';
+    var payload = {
+      enabled: true,
+      provider: selProv ? selProv.value : '1password',
+      mode: mode,
+      vaults: vaults,
+      tag: inTag && inTag.value.trim() ? inTag.value.trim() : null,
+      opBinary: inOpBin && inOpBin.value.trim() ? inOpBin.value.trim() : 'op',
+      connectUrl: inConnUrl && inConnUrl.value.trim() ? inConnUrl.value.trim() : null,
+      allowPrivateConnect: !!(chkPriv && chkPriv.checked),
+    };
+    if (inSaTok && inSaTok.value.trim()) payload.serviceAccountToken = inSaTok.value.trim();
+    if (inConnTok && inConnTok.value.trim()) payload.connectToken = inConnTok.value.trim();
+    return payload;
+  }
+
+  function loadVaultConfig() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return Promise.resolve(null);
+    return apiCall('/agent-lb/api/vault/config', 'GET').then(function (d) {
+      if (d && d.ok) {
+        cachedVaultConfig = d.config || null;
+        cachedVaultCli = d.cli || null;
+        renderVaultConfigState(cachedVaultConfig, cachedVaultCli);
+      }
+      return d || null;
+    }).catch(function () { return null; });
+  }
+
+  function saveVaultConfig() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return;
+    var btn = document.getElementById('btnSaveVaultConfig');
+    var statusEl = document.getElementById('vaultConnStatus');
+    if (btn) btn.disabled = true;
+    var payload = collectVaultFormPayload();
+    apiCall('/agent-lb/api/vault/config', 'POST', payload)
+      .then(function (d) {
+        if (d && d.ok) {
+          cachedVaultConfig = d.config || null;
+          cachedVaultCli = d.cli || null;
+          ['inVaultSaToken', 'inVaultConnectToken'].forEach(function (id) {
+            var inp = document.getElementById(id);
+            if (inp) inp.value = '';
+          });
+          renderVaultConfigState(cachedVaultConfig, cachedVaultCli);
+          if (statusEl) statusEl.textContent = t('vaultConfigSavedOk');
+          note('ok', t('vaultConfigSavedOk'));
+        } else if (d) {
+          if (statusEl) statusEl.textContent = d.error || 'error';
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
+  function testVaultConnection() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return;
+    var btn = document.getElementById('btnTestVaultConn');
+    var statusEl = document.getElementById('vaultConnStatus');
+    if (btn) btn.disabled = true;
+    var payload = collectVaultFormPayload();
+    apiCall('/agent-lb/api/vault/test-connection', 'POST', payload)
+      .then(function (d) {
+        if (d && d.ok) {
+          var names = Array.isArray(d.vaults) ? d.vaults.map(function (v) { return v.name || v.id; }) : [];
+          var msg = names.length
+            ? t('vaultConnOk').replace('{count}', String(names.length)).replace('{vaults}', names.join(', '))
+            : t('vaultConnEmpty');
+          if (statusEl) statusEl.textContent = msg;
+          note('ok', msg);
+        } else if (d) {
+          if (statusEl) statusEl.textContent = d.error || 'error';
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
+  function vaultRecommendationLabel(rec) {
+    if (rec === 'recommended') return { text: t('vaultRecRecommended'), cls: 'active' };
+    if (rec === 'update_recommended') return { text: t('vaultRecUpdate'), cls: 'active' };
+    if (rec === 'needs_oauth') return { text: t('vaultRecNeedsOAuth'), cls: 'throttled' };
+    if (rec === 'quota_limited') return { text: t('vaultRecQuotaLimited'), cls: 'throttled' };
+    if (rec === 'already_in_pool') return { text: t('vaultRecAlreadyInPool'), cls: '' };
+    return { text: t('vaultRecInvalid'), cls: 'bad' };
+  }
+
+  function vaultCredentialLabel(credKind) {
+    if (credKind === 'api_key') return t('vaultCredApiKey');
+    if (credKind === 'oauth_token') return t('vaultCredOAuth');
+    if (credKind === 'login_only') return t('vaultCredLoginOnly');
+    return t('vaultCredUnknown');
+  }
+
+  function vaultProviderLabel(prov) {
+    if (prov === 'anthropic') return 'Claude';
+    if (prov === 'codex') return 'OpenAI / Codex';
+    if (prov === 'agy') return 'Google / AGY';
+    return t('vaultProviderUnknown');
+  }
+
+  function formatVaultReason(code) {
+    if (code === 'live_probe_passed') return t('vaultReasonLiveProbePassed');
+    if (code === 'not_probed_yet') return t('vaultReasonNotProbedYet');
+    if (code === 'guided_oauth_required') return t('vaultReasonGuidedOAuth');
+    if (code === 'missing_access_token_oauth_required') return t('vaultReasonMissingAccessToken');
+    if (code === 'replaces_unhealthy_pool_account') return t('vaultReasonReplacesUnhealthy');
+    if (code === 'pool_account_needs_attention' || code === 'pool_account_needs_relogin') return t('vaultReasonPoolNeedsAttention');
+    if (code === 'upstream_429_quota_limited' || code === 'quota_limited') return t('vaultReasonQuotaLimited');
+    if (code === 'high_quota_utilization') return t('vaultReasonHighQuota');
+    if (code === 'auth_failed') return t('vaultReasonAuthFailed');
+    if (code === 'unrecognized_item') return t('vaultReasonUnrecognized');
+    if (String(code || '').indexOf('matched_in_pool:') === 0) return t('vaultReasonInPool');
+    return String(code || '');
+  }
+
+  function launchVaultOAuth(item) {
+    note('ok', t('vaultOAuthHint').replace('{title}', item.title || item.email || item.provider || 'account'));
+    if (item.provider === 'agy') {
+      var bAgy = document.getElementById('btnAgyLogin');
+      if (bAgy) bAgy.click();
+      return;
+    }
+    if (item.provider === 'codex') {
+      openAddAccountModal('codex');
+      return;
+    }
+    openAddAccountModal('anthropic');
+  }
+
+  function importVaultCandidate(item, btn) {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return;
+    if (btn) btn.disabled = true;
+    apiCall('/agent-lb/api/vault/import', 'POST', {
+      itemId: item.itemId,
+      vaultId: item.vaultId || null,
+    })
+      .then(function (d) {
+        if (d && d.ok) {
+          var actionLabel = d.action === 'updated' ? t('vaultActionUpdated') : t('vaultActionCreated');
+          var msg = t('vaultImportOk')
+            .replace('{name}', (d.account && d.account.name) || item.title || item.itemId)
+            .replace('{action}', actionLabel);
+          note('ok', msg);
+          poll(true);
+          runVaultDiscovery(false);
+        } else if (d) {
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
+  function renderVaultDiscovery(report) {
+    var summaryBar = document.getElementById('vaultSummaryBar');
+    var listEl = document.getElementById('vaultCandidatesList');
+    if (!summaryBar || !listEl) return;
+    summaryBar.textContent = '';
+    listEl.textContent = '';
+    if (!report) {
+      summaryBar.classList.add('is-hidden');
+      return;
+    }
+    var counts = report.counts || {};
+    summaryBar.classList.remove('is-hidden');
+    [
+      { label: t('vaultSummaryTotal').replace('{n}', String(counts.total || 0)), cls: 'badge' },
+      { label: t('vaultSummaryRecommended').replace('{n}', String((counts.recommended || 0) + (counts.update_recommended || 0))), cls: 'badge active' },
+      { label: t('vaultSummaryNeedsOAuth').replace('{n}', String(counts.needs_oauth || 0)), cls: 'badge throttled' },
+      { label: t('vaultSummaryInPool').replace('{n}', String(counts.already_in_pool || 0)), cls: 'badge' },
+      { label: t('vaultSummaryInvalid').replace('{n}', String((counts.invalid || 0) + (counts.quota_limited || 0))), cls: 'badge bad' },
+    ].forEach(function (chip) {
+      var span = document.createElement('span');
+      span.className = chip.cls;
+      span.textContent = chip.label;
+      summaryBar.appendChild(span);
+    });
+
+    var candidates = Array.isArray(report.candidates) ? report.candidates : [];
+    if (!candidates.length) {
+      var empty = document.createElement('div');
+      empty.className = 'col-hint';
+      empty.textContent = t('vaultEmptyCandidates');
+      listEl.appendChild(empty);
+      return;
+    }
+
+    candidates.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'vault-candidate-row';
+
+      var main = document.createElement('div');
+      main.className = 'vault-candidate-main';
+
+      var head = document.createElement('div');
+      head.className = 'vault-candidate-head';
+
+      var title = document.createElement('span');
+      title.className = 'vault-candidate-title';
+      title.textContent = item.title || item.email || item.itemId;
+      head.appendChild(title);
+
+      var provBadge = document.createElement('span');
+      provBadge.className = 'badge';
+      provBadge.textContent = vaultProviderLabel(item.provider) + ' · ' + vaultCredentialLabel(item.credentialKind);
+      head.appendChild(provBadge);
+
+      var recInfo = vaultRecommendationLabel(item.recommendation);
+      var recBadge = document.createElement('span');
+      recBadge.className = 'badge ' + recInfo.cls;
+      recBadge.textContent = recInfo.text + (typeof item.score === 'number' ? (' (' + item.score + ')') : '');
+      head.appendChild(recBadge);
+
+      main.appendChild(head);
+
+      var meta = document.createElement('div');
+      meta.className = 'vault-candidate-meta';
+      var parts = [];
+      if (item.vaultName) parts.push(item.vaultName);
+      if (item.email) parts.push(item.email);
+      if (item.maskedSecret) parts.push(item.maskedSecret);
+      if (item.poolMatch && item.poolMatch.inPool && item.poolMatch.accountName) {
+        parts.push(t('vaultPoolPrefix') + item.poolMatch.accountName);
+      }
+      if (item.probeResult && item.probeResult.tested) {
+        var pInfo = item.probeResult.ok
+          ? t('vaultProbeOk').replace('{status}', String(item.probeResult.status || 200))
+          : t('vaultProbeFailed').replace('{reason}', formatVaultReason(item.probeResult.reason || 'failed'));
+        if (typeof item.probeResult.utilization5h === 'number') {
+          pInfo += ' · 5h ' + Math.round(item.probeResult.utilization5h * 100) + '%';
+        }
+        parts.push(pInfo);
+      }
+      if (Array.isArray(item.reasons) && item.reasons.length) {
+        parts.push(item.reasons.map(formatVaultReason).filter(Boolean).join(', '));
+      }
+      meta.textContent = parts.join(' · ');
+      main.appendChild(meta);
+
+      row.appendChild(main);
+
+      var actions = document.createElement('div');
+      actions.className = 'vault-candidate-actions';
+
+      if (item.canDirectImport && (item.recommendation === 'recommended' || item.recommendation === 'update_recommended' || item.recommendation === 'quota_limited')) {
+        var btnImp = document.createElement('button');
+        btnImp.type = 'button';
+        btnImp.className = 'btn btn-xs btn-accent';
+        btnImp.textContent = item.recommendation === 'update_recommended' ? t('btnVaultUpdate') : t('btnVaultImport');
+        btnImp.addEventListener('click', function () { importVaultCandidate(item, btnImp); });
+        actions.appendChild(btnImp);
+      } else if (item.recommendation === 'needs_oauth') {
+        var btnOAuth = document.createElement('button');
+        btnOAuth.type = 'button';
+        btnOAuth.className = 'btn btn-xs';
+        btnOAuth.textContent = t('btnVaultStartOAuth');
+        btnOAuth.addEventListener('click', function () { launchVaultOAuth(item); });
+        actions.appendChild(btnOAuth);
+      }
+
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  function runVaultDiscovery(probe) {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function' || vaultScanBusy) return;
+    vaultScanBusy = true;
+    var btnFast = document.getElementById('btnVaultScanFast');
+    var btnProbe = document.getElementById('btnVaultScanProbe');
+    var statusEl = document.getElementById('vaultConnStatus');
+    if (btnFast) btnFast.disabled = true;
+    if (btnProbe) btnProbe.disabled = true;
+    if (statusEl) statusEl.textContent = t('vaultScanning');
+
+    var inVaults = document.getElementById('inVaultNames');
+    var inTag = document.getElementById('inVaultTag');
+    var rawVaults = inVaults ? inVaults.value : '';
+    var vaults = rawVaults.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+    var body = { probe: !!probe };
+    if (vaults.length) body.vaults = vaults;
+    if (inTag && inTag.value.trim()) body.tag = inTag.value.trim();
+
+    apiCall('/agent-lb/api/vault/discover', 'POST', body)
+      .then(function (d) {
+        if (d && d.ok) {
+          cachedVaultReport = d;
+          renderVaultDiscovery(d);
+          if (statusEl) statusEl.textContent = '';
+        } else if (d) {
+          if (statusEl) statusEl.textContent = d.error || 'error';
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        vaultScanBusy = false;
+        if (btnFast) btnFast.disabled = false;
+        if (btnProbe) btnProbe.disabled = false;
+      });
+  }
+
   function loadViewerUsers() {
     if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return Promise.resolve(null);
     viewerUsersLastFetch = Date.now();
     return Promise.all([
       apiCall('/agent-lb/api/users', 'GET').catch(function () { return null; }),
       loadRbacAudit(),
+      loadVaultConfig(),
     ]).then(function (results) {
       var d = results[0];
       if (d && d.ok && Array.isArray(d.users)) {
@@ -3333,6 +3737,30 @@
         if (typeof doExportRedactedBackup === 'function') doExportRedactedBackup();
       });
     }
+    var selVaultMode = document.getElementById('selVaultMode');
+    if (selVaultMode) {
+      selVaultMode.addEventListener('change', syncVaultModeVisibility);
+      syncVaultModeVisibility();
+    }
+    var vaultForm = document.getElementById('vaultConfigForm');
+    if (vaultForm) {
+      vaultForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        saveVaultConfig();
+      });
+    }
+    var btnTestVault = document.getElementById('btnTestVaultConn');
+    if (btnTestVault) {
+      btnTestVault.addEventListener('click', function () { testVaultConnection(); });
+    }
+    var btnVaultFast = document.getElementById('btnVaultScanFast');
+    if (btnVaultFast) {
+      btnVaultFast.addEventListener('click', function () { runVaultDiscovery(false); });
+    }
+    var btnVaultProbe = document.getElementById('btnVaultScanProbe');
+    if (btnVaultProbe) {
+      btnVaultProbe.addEventListener('click', function () { runVaultDiscovery(true); });
+    }
     if (typeof registerDashboardHook === 'function') {
       registerDashboardHook('langChange', function () {
         if (dashboardRole === 'admin') {
@@ -3341,6 +3769,8 @@
           renderRbacAudit(cachedRbacAudit);
           renderStorageEncryption(lastStorageEncryption);
           if (lastBackupDrillReport) renderBackupDrillResult(lastBackupDrillReport);
+          renderVaultConfigState(cachedVaultConfig, cachedVaultCli);
+          if (cachedVaultReport) renderVaultDiscovery(cachedVaultReport);
         } else {
           applyDashboardRole(dashboardRole);
         }

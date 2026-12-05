@@ -107,7 +107,7 @@ function pushAuditEntry(targetWebAuth, entry) {
   return entry;
 }
 
-function appendAuditEntry(targetWebAuth, { actor, action, target, role = null, details = null }) {
+export function appendAuditEntry(targetWebAuth, { actor, action, target, role = null, details = null }) {
   const entry = {
     timestamp: Date.now(),
     actor: String(actor || 'admin'),

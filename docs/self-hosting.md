@@ -226,3 +226,24 @@ Review these boundaries before exposing `agent-lb` to a team or the public inter
    Never commit `.env`, `agent-lb.json`, or backups to version control. `agent-lb` automatically redacts API keys, cookies, SMTP passwords, and webhook secrets from logs, status responses, and alert payloads.
 7. **Upstream Provider Terms of Service.**
    You are solely responsible for ensuring that your configured upstream accounts (Anthropic, OpenAI, Google) and usage patterns comply with each provider's Terms of Service and applicable laws.
+
+---
+
+## 7. Password Manager Integration (1Password Vault Discovery)
+
+Administrators can connect a dedicated **read-only** technical vault (e.g. `AgentLB-Pool`) so `agent-lb` can discover Claude, OpenAI/Codex, and Google/AGY entries, safely live-test API keys and OAuth tokens, compare them against the active pool, and recommend which accounts are worth adding or refreshing.
+
+### Connection Modes
+1. **1Password CLI (`op`) + Service Account Token (recommended for bare-metal / systemd):**
+   - Install `op` CLI on the `agent-lb` host.
+   - Create a **1Password Service Account** granted **Read Items** permission **only** on your dedicated technical vault (`AgentLB-Pool`). Never grant access to personal or primary vaults.
+   - Provide `OP_SERVICE_ACCOUNT_TOKEN` via environment / `systemd` `EnvironmentFile` (mode `0600`) or save it in **Dashboard → Workstations & Keys → Password Manager Integration (1Password)**.
+   - `agent-lb` spawns `op` directly (`shell: false`) with a minimal environment and never passes the token in `argv`.
+2. **1Password Connect Server (recommended for Docker / Kubernetes):**
+   - Point `config.vault.mode` to `"connect"` with `connectUrl` (`OP_CONNECT_HOST`) and a read-only `connectToken` (`OP_CONNECT_TOKEN`) scoped to your technical vault.
+   - HTTPS is enforced by default; enable `allowPrivateConnect` only for internal LAN/Docker Connect servers (cloud metadata IPs like `169.254.169.254` remain blocked unconditionally).
+
+### Credential Behavior & Security Boundaries
+- **API keys (`sk-ant-api*`, `sk-proj-*`) & OAuth tokens (`access_token` / `refresh_token`)**: safely live-probed against lightweight metadata endpoints (`/v1/models`, `/backend-api/wham/usage`) and importable in 1 click directly on the server (raw secrets never leave the server to the browser).
+- **Plain `email + password` entries**: cataloged and diffed against your active pool as `needs_oauth` with a 1-click shortcut to the official OAuth login flow. `agent-lb` **never** automates password logins or bypasses CAPTCHA/anti-bot checks.
+- **Redaction & RBAC**: All `/api/vault/*` endpoints require the `admin` role + same-origin CSRF check, return `Cache-Control: no-store`, and all vault tokens are scrubbed from logs and redacted backups.

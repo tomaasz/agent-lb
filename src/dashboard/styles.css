@@ -234,8 +234,20 @@
   .ops-drill-list { display: flex; flex-direction: column; gap: var(--space-1); }
   .ops-drill-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line-subtle); font-size: var(--fs-xs); }
   .ops-drill-detail { color: var(--dim); overflow-wrap: anywhere; }
+  .vault-config-form { display: flex; flex-direction: column; gap: var(--space-2); }
+  .vault-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3); align-items: end; }
+  .vault-check-field { justify-content: flex-end; }
+  .vault-summary-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+  .vault-candidates-list { display: flex; flex-direction: column; gap: var(--space-2); }
+  .vault-candidate-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3); border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line-subtle); }
+  .vault-candidate-main { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; flex: 1; }
+  .vault-candidate-head { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+  .vault-candidate-title { font-size: var(--fs-sm); font-weight: 600; color: var(--fg); }
+  .vault-candidate-meta { font-size: var(--fs-xs); color: var(--dim); overflow-wrap: anywhere; }
+  .vault-candidate-actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
   .is-operator-mode #viewerUsersSection,
   .is-operator-mode #opsSecurityCard,
+  .is-operator-mode #vaultIntegrationCard,
   .is-operator-mode #btnExportBackup,
   .is-operator-mode #btnRebootServer,
   .is-operator-mode #btnRestartServer,

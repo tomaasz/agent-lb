@@ -540,6 +540,84 @@
           <div id="opsEncryptionHint" class="col-hint mb-2" data-i18n="opsEncHintPlain">Aby włączyć szyfrowanie kopertowe AES-256-GCM w spoczynku, ustaw AGENT_LB_CONFIG_KEY lub AGENT_LB_CONFIG_KEY_FILE (0600).</div>
           <div id="backupDrillResult" class="ops-drill-list" aria-live="polite"></div>
         </section>
+
+        <section class="card ops-security-card mt-3" id="vaultIntegrationCard">
+          <div class="sec-head mb-2">
+            <div>
+              <h3 data-i18n="vaultHeading">Integracja z menedżerem haseł (1Password)</h3>
+              <p class="col-hint" data-i18n="vaultDesc">Podłącz techniczny sejf tylko do odczytu z kontami Claude, Codex i Google. AgentLB zeskanuje wpisy, przetestuje klucze i wskaże, które warto dodać do puli.</p>
+            </div>
+            <div class="row-wrap">
+              <span id="vaultStatusBadge" class="badge" data-i18n="vaultStatusUnconfigured">Sejf: nieskonfigurowany</span>
+              <span id="vaultCliBadge" class="badge" data-i18n="vaultCliUnknown">CLI op: sprawdzanie</span>
+            </div>
+          </div>
+
+          <form id="vaultConfigForm" class="vault-config-form" autocomplete="off">
+            <div class="vault-form-grid">
+              <div class="v23-field">
+                <label for="selVaultProvider" data-i18n="vaultProviderLabel">Dostawca sejfu</label>
+                <select id="selVaultProvider" class="v23-select">
+                  <option value="1password">1Password</option>
+                </select>
+              </div>
+              <div class="v23-field">
+                <label for="selVaultMode" data-i18n="vaultModeLabel">Tryb połączenia</label>
+                <select id="selVaultMode" class="v23-select">
+                  <option value="cli" data-i18n="vaultModeCli">1Password CLI (op) + Service Account (tylko odczyt)</option>
+                  <option value="connect" data-i18n="vaultModeConnect">1Password Connect Server (REST API)</option>
+                </select>
+              </div>
+              <div class="v23-field">
+                <label for="inVaultNames" data-i18n="vaultNamesLabel">Sejfy techniczne (oddzielone przecinkami)</label>
+                <input id="inVaultNames" type="text" placeholder="AgentLB-Pool" data-i18n-placeholder="vaultNamesPlaceholder">
+              </div>
+              <div class="v23-field">
+                <label for="inVaultTag" data-i18n="vaultTagLabel">Filtr tagu (opcjonalny)</label>
+                <input id="inVaultTag" type="text" placeholder="agent-lb" data-i18n-placeholder="vaultTagPlaceholder">
+              </div>
+            </div>
+
+            <div id="vaultCliGroup" class="vault-form-grid mt-2">
+              <div class="v23-field">
+                <label for="inVaultOpBin" data-i18n="vaultOpBinLabel">Ścieżka binarki op</label>
+                <input id="inVaultOpBin" type="text" value="op" placeholder="op">
+              </div>
+              <div class="v23-field">
+                <label for="inVaultSaToken" data-i18n="vaultSaTokenLabel">Service Account Token (ops_... lub ENV OP_SERVICE_ACCOUNT_TOKEN)</label>
+                <input id="inVaultSaToken" type="password" autocomplete="off" placeholder="ops_..." data-i18n-placeholder="vaultTokenPlaceholder">
+              </div>
+            </div>
+
+            <div id="vaultConnectGroup" class="vault-form-grid mt-2 is-hidden">
+              <div class="v23-field">
+                <label for="inVaultConnectUrl" data-i18n="vaultConnectUrlLabel">Adres 1Password Connect URL</label>
+                <input id="inVaultConnectUrl" type="url" placeholder="https://connect.internal:8080" data-i18n-placeholder="vaultConnectUrlPlaceholder">
+              </div>
+              <div class="v23-field">
+                <label for="inVaultConnectToken" data-i18n="vaultConnectTokenLabel">Token Connect API (lub ENV OP_CONNECT_TOKEN)</label>
+                <input id="inVaultConnectToken" type="password" autocomplete="off" placeholder="eyJ..." data-i18n-placeholder="vaultTokenPlaceholder">
+              </div>
+              <div class="v23-field vault-check-field">
+                <label class="quick-check-label" for="chkVaultAllowPrivate">
+                  <input id="chkVaultAllowPrivate" type="checkbox">
+                  <span data-i18n="vaultAllowPrivateLabel">Zezwól na prywatny / lokalny adres Connect (LAN / Docker HTTP)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="row-wrap mt-2">
+              <button class="btn btn-sm btn-accent" id="btnSaveVaultConfig" type="submit" data-i18n="btnSaveVaultConfig">Zapisz konfigurację sejfu</button>
+              <button class="btn btn-sm" id="btnTestVaultConn" type="button" data-i18n="btnTestVaultConn">Testuj połączenie</button>
+              <button class="btn btn-sm" id="btnVaultScanFast" type="button" data-i18n="btnVaultScanFast">Skanuj sejf</button>
+              <button class="btn btn-sm btn-accent" id="btnVaultScanProbe" type="button" data-i18n="btnVaultScanProbe">Skanuj i przetestuj konta</button>
+            </div>
+          </form>
+
+          <div id="vaultConnStatus" class="col-hint mt-2" aria-live="polite"></div>
+          <div id="vaultSummaryBar" class="vault-summary-bar mt-2 is-hidden" aria-live="polite"></div>
+          <div id="vaultCandidatesList" class="vault-candidates-list mt-2" aria-live="polite"></div>
+        </section>
       </div>
     </div>
     <!-- TAB 3: KONFIGURACJA STACJI -->

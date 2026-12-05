@@ -8,12 +8,13 @@ import { createAgySubscriptionRefresh } from "./agy-subscription.js";
 import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats } from "./agy-gateway.js";
 import { modelChangeNote, substitutedModel, substitutionAllowed } from "./model-substitution.js";
 import { handleClientKeys } from "./client-key-admin.js";
-import { handleViewerUsersAdmin, isOperatorAllowedPath } from "./viewer-users-admin.js";
+import { appendAuditEntry, handleViewerUsersAdmin, isOperatorAllowedPath } from "./viewer-users-admin.js";
 import { sanitizeStatusForViewer, sanitizeAgyForViewer } from "./viewer-sanitizer.js";
 import { handleRoutingControl } from "./control-routing.js";
 import { handleBulkAccountControl } from "./control-bulk.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
+import { handleVaultControl } from "./control-vault.js";
 import { RequestInspector } from "./request-inspector.js";
 import { AnalyticsStore } from "./analytics-store.js";
 import { AlertEngine } from "./alert-engine.js";
@@ -837,7 +838,7 @@ export function createProxyServer(
       // Protect every management alias BEFORE dispatch (including reload,
       // switch and setup/pull). Provider identity endpoints remain data-plane.
       const managementPath =
-        /^\/(?:api\/(?:auth|keys|users|accounts|agy|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
+        /^\/(?:api\/(?:auth|keys|users|accounts|agy|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
           normApiPath,
         );
       const isAdmin =
@@ -3012,6 +3013,54 @@ export function createProxyServer(
           alertNotifier,
           config,
           invalidateStatusCache,
+        })
+      ) {
+        return;
+      }
+
+      if (
+        await handleVaultControl({
+          req,
+          res,
+          normApiPath,
+          config,
+          accountManager,
+          agyStore,
+          agyFactory: ensureAgyIfEnabled,
+          hooks,
+          isAdmin,
+          invalidateStatusCache,
+          recordAudit: async (action, target, details = null) => {
+            const actor = req.sessionAuth?.username || auth?.client || "admin";
+            const detailsStr = details && typeof details === "object" ? JSON.stringify(details) : details;
+            try {
+              const updater = typeof hooks?.atomicConfigUpdate === "function"
+                ? hooks.atomicConfigUpdate
+                : atomicConfigUpdate;
+              let entry = null;
+              await updater((disk) => {
+                if (!disk.proxy) disk.proxy = {};
+                if (!disk.proxy.webAuth) disk.proxy.webAuth = {};
+                entry = appendAuditEntry(disk.proxy.webAuth, {
+                  actor,
+                  action,
+                  target,
+                  details: detailsStr,
+                });
+              });
+              if (entry && config?.proxy) {
+                if (!config.proxy.webAuth) config.proxy.webAuth = {};
+                appendAuditEntry(config.proxy.webAuth, {
+                  actor,
+                  action,
+                  target,
+                  details: detailsStr,
+                });
+              }
+            } catch {
+              // Audit persistence must never fail the primary vault operation.
+            }
+          },
         })
       ) {
         return;

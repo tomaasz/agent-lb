@@ -6,9 +6,10 @@
 
 import { maskSecret } from './access-control.js';
 
-const SENSITIVE_KEY_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|credential|credentials|password|password[_-]?hash|pass|salt|secret|session[_-]?secret|private[_-]?key|client[_-]?secret|token|authorization|cookie|cookies|smtp[_-]?pass|webhook[_-]?secret|signing[_-]?key|_deadRefreshToken)$/i;
+const SENSITIVE_KEY_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|credential|credentials|password|password[_-]?hash|pass|salt|secret|session[_-]?secret|private[_-]?key|client[_-]?secret|token|authorization|cookie|cookies|smtp[_-]?pass|webhook[_-]?secret|signing[_-]?key|_deadRefreshToken|service[_-]?account[_-]?token|connect[_-]?token|vault[_-]?token)$/i;
 
 const TOKEN_VALUE_PATTERNS = [
+  /\bops_[A-Za-z0-9_-]{20,}\b/g,
   /\bsk-ant-[A-Za-z0-9_-]{8,}\b/g,
   /\bsk-(?:proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g,
   /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
@@ -250,6 +251,18 @@ export function buildRedactedBackup({
       autoHealthCheck: config.autoHealthCheck || null,
       autoReset: statusSnapshot?.autoReset || config.autoReset || null,
       logging: config.logging ? redactSensitiveTree(config.logging) : null,
+      vault: config.vault
+        ? {
+            enabled: Boolean(config.vault.enabled),
+            provider: config.vault.provider || '1password',
+            mode: config.vault.mode || 'cli',
+            vaults: Array.isArray(config.vault.vaults) ? [...config.vault.vaults] : [],
+            tag: config.vault.tag || null,
+            connectUrl: config.vault.connectUrl ? redactUrl(config.vault.connectUrl) : null,
+            hasServiceAccountToken: Boolean(config.vault.serviceAccountToken),
+            hasConnectToken: Boolean(config.vault.connectToken),
+          }
+        : null,
     },
     accounts: poolAccounts,
     agy: {

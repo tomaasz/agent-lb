@@ -21,6 +21,10 @@
     "src/quota-forecast.js",
     "src/http-forward-relay.js",
     "src/ws-relay.js",
-    "src/request-log-manager.js"
+    "src/request-log-manager.js",
+    "src/vault-provider.js",
+    "src/vault-1password.js",
+    "src/vault-discovery.js",
+    "src/control-vault.js"
   ]
 }

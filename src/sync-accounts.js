@@ -133,18 +133,27 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     if (!freshCred) continue;
 
     if (freshCred.accessToken) {
-      const changed = mgr.credential !== freshCred.accessToken ||
+      const typeChanged = mgr.type !== 'oauth';
+      if (typeChanged) {
+        mgr.type = 'oauth';
+      }
+      const changed = typeChanged ||
+        mgr.credential !== freshCred.accessToken ||
         mgr.refreshToken !== freshCred.refreshToken;
       // Don't overwrite in-memory credentials with staler ones from disk
       // (e.g. after a TUI import updated the AM before saveConfig wrote to disk)
-      const diskIsStaler = freshCred.expiresAt && mgr.expiresAt &&
+      const diskIsStaler = !typeChanged && freshCred.expiresAt && mgr.expiresAt &&
         freshCred.expiresAt < mgr.expiresAt;
       if (changed && !diskIsStaler) {
         accountManager.updateAccountTokens(mgr.index, freshCred);
         console.log(`[AgentLB] Refreshed credentials for "${mgr.name}"`);
       }
-    } else if (freshCred.apiKey && mgr.credential !== freshCred.apiKey) {
+    } else if (freshCred.apiKey && (mgr.type !== 'apikey' || mgr.credential !== freshCred.apiKey)) {
+      mgr.type = 'apikey';
       mgr.credential = freshCred.apiKey;
+      mgr.refreshToken = null;
+      mgr.expiresAt = null;
+      mgr._deadRefreshToken = false;
       if (mgr.status === 'error') mgr.status = 'active';
       console.log(`[AgentLB] Updated API key for "${mgr.name}"`);
     }
