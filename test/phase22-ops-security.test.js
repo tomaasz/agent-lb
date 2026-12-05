@@ -386,8 +386,12 @@ describe('Phase 22 OPS-02: Scoped multi-admin RBAC, per-user revocation & audit 
       assert.equal(kubaEntry.tokenUsage.clientName, 'Kuba');
       assert.equal(kubaEntry.tokenUsage.totalTokens, 1500);
       assert.equal(kubaEntry.tokenUsage.dailyTokens, 1500);
+      assert.equal(kubaEntry.tokenUsage.last7dTokens, 1500);
       assert.equal(kubaEntry.tokenUsage.requests, 1);
       assert.equal(kubaEntry.tokenUsage.totalCostUsd, 0.05);
+      assert.equal(Array.isArray(kubaEntry.tokenUsage.daily7d), true);
+      assert.equal(kubaEntry.tokenUsage.daily7d.length, 7);
+      assert.equal(kubaEntry.tokenUsage.daily7d[6].tokens, 1500);
       const aliceEntry = listUsers.json.users.find((u) => u.username === 'alice-admin');
       assert.equal(aliceEntry.tokenUsage, null);
 

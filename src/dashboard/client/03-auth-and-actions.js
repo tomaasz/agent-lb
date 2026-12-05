@@ -2555,6 +2555,57 @@
     }
   }
 
+  function buildUserSparkline7d(username, daily7d) {
+    var wrap = el('span', 'viewer-user-spark-wrap');
+    var svgNs = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('class', 'viewer-user-spark-svg');
+    svg.setAttribute('viewBox', '0 0 70 18');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', t('viewerUserSparkAria', { user: username }));
+
+    var days = daily7d.slice(-7);
+    var maxVal = 0;
+    var tipLines = [];
+    days.forEach(function (d) {
+      var tok = d && typeof d.tokens === 'number' && isFinite(d.tokens) ? d.tokens : 0;
+      if (tok > maxVal) maxVal = tok;
+      tipLines.push(t('viewerUserSparkDayTip', {
+        date: (d && d.date) || '',
+        tokens: fmtNum(tok),
+        requests: fmtNum((d && d.requests) || 0),
+      }));
+    });
+
+    var svgTitle = document.createElementNS(svgNs, 'title');
+    svgTitle.textContent = tipLines.join('\n');
+    svg.appendChild(svgTitle);
+
+    days.forEach(function (d, idx) {
+      var tok = d && typeof d.tokens === 'number' && isFinite(d.tokens) ? d.tokens : 0;
+      var barH = tok > 0 && maxVal > 0 ? Math.max(3, Math.round((tok / maxVal) * 16)) : 2;
+      var rect = document.createElementNS(svgNs, 'rect');
+      rect.setAttribute('x', String(idx * 10 + 1));
+      rect.setAttribute('y', String(17 - barH));
+      rect.setAttribute('width', '8');
+      rect.setAttribute('height', String(barH));
+      rect.setAttribute('rx', '1');
+      var isToday = idx === days.length - 1;
+      var cls = tok <= 0
+        ? 'viewer-user-spark-bar-empty'
+        : (isToday ? 'viewer-user-spark-bar-today' : 'viewer-user-spark-bar');
+      rect.setAttribute('class', cls);
+      var barTip = document.createElementNS(svgNs, 'title');
+      barTip.textContent = tipLines[idx] || '';
+      rect.appendChild(barTip);
+      svg.appendChild(rect);
+    });
+
+    wrap.appendChild(svg);
+    wrap.setAttribute('title', tipLines.join('\n'));
+    return wrap;
+  }
+
   function renderViewerUsers(users) {
     var box = document.getElementById('viewerUsersList');
     if (!box) return;
@@ -2587,22 +2638,28 @@
       if (u.tokenUsage && typeof u.tokenUsage === 'object') {
         var tu = u.tokenUsage;
         var totalTok = typeof tu.totalTokens === 'number' && isFinite(tu.totalTokens) ? tu.totalTokens : 0;
+        var weekTok = typeof tu.last7dTokens === 'number' && isFinite(tu.last7dTokens) ? tu.last7dTokens : 0;
         var dailyTok = typeof tu.dailyTokens === 'number' && isFinite(tu.dailyTokens) ? tu.dailyTokens : 0;
         var reqCount = typeof tu.requests === 'number' && isFinite(tu.requests) ? tu.requests : 0;
         var totalUsd = typeof tu.totalCostUsd === 'number' && isFinite(tu.totalCostUsd) ? tu.totalCostUsd : 0;
         var usageText = totalUsd > 0
           ? t('viewerUserTokenUsageCost', {
               total: fmtNum(totalTok),
+              week: fmtNum(weekTok),
               daily: fmtNum(dailyTok),
               requests: fmtNum(reqCount),
               cost: totalUsd.toFixed(2),
             })
           : t('viewerUserTokenUsage', {
               total: fmtNum(totalTok),
+              week: fmtNum(weekTok),
               daily: fmtNum(dailyTok),
               requests: fmtNum(reqCount),
             });
         meta.appendChild(el('span', 'badge', usageText));
+        if (Array.isArray(tu.daily7d) && tu.daily7d.length) {
+          meta.appendChild(buildUserSparkline7d(u.username, tu.daily7d));
+        }
       }
       row.appendChild(meta);
 

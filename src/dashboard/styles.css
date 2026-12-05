@@ -225,6 +225,11 @@
   .viewer-user-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line-subtle); }
   .viewer-user-meta { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; min-width: 0; }
   .viewer-user-login-meta { font-size: var(--fs-xs); color: var(--dim); }
+  .viewer-user-spark-wrap { display: inline-flex; align-items: center; gap: var(--space-1); padding: 0 var(--space-2); border-radius: var(--radius-xs); border: 1px solid var(--line-subtle); background: var(--surface-subtle); }
+  .viewer-user-spark-svg { width: 70px; height: 18px; display: block; flex-shrink: 0; }
+  .viewer-user-spark-bar { fill: var(--ok); }
+  .viewer-user-spark-bar-today { fill: var(--accent); }
+  .viewer-user-spark-bar-empty { fill: var(--line-subtle); }
   .viewer-user-actions { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
   .rbac-role-select { font-size: var(--fs-xs); padding: var(--space-1) var(--space-2); min-height: 28px; }
   .rbac-audit-section { padding-top: var(--space-3); border-top: 1px solid var(--line-subtle); }

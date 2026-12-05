@@ -2237,6 +2237,7 @@ export function createProxyServer(
           config,
           atomicConfigUpdate,
           clientUsage,
+          analyticsStore,
           actor: sessionAuth?.valid ? sessionAuth.username : "admin-key",
           actorIsScoped: Boolean(sessionAuth?.valid && sessionAuth?.scopedUser),
         })

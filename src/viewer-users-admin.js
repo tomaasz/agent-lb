@@ -119,12 +119,63 @@ export function appendAuditEntry(targetWebAuth, { actor, action, target, role = 
   return pushAuditEntry(targetWebAuth, entry);
 }
 
-function buildUserTokenUsage(clientName, clientUsage) {
-  if (!clientName || typeof clientName !== 'string' || !clientUsage) return null;
+function buildDaily7dSeries(clientName, analyticsStore, todayTokens, todayRequests) {
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const todayUtcStart = Math.floor(now / dayMs) * dayMs;
+  const byDay = new Map();
+  for (let i = 6; i >= 0; i -= 1) {
+    const dayStr = new Date(todayUtcStart - i * dayMs).toISOString().slice(0, 10);
+    byDay.set(dayStr, { date: dayStr, tokens: 0, requests: 0 });
+  }
+
+  if (analyticsStore && typeof analyticsStore.query === 'function') {
+    try {
+      let q = analyticsStore.query({ range: '7d', client: clientName, now });
+      if (q && q.totals && q.totals.requests === 0 && q.totals.inputTokens === 0 && q.totals.outputTokens === 0) {
+        const allQ = analyticsStore.query({ range: '7d', now });
+        const clientsBreakdown = allQ?.byClient || allQ?.breakdowns?.clients;
+        if (clientsBreakdown && typeof clientsBreakdown === 'object') {
+          const lower = clientName.toLowerCase();
+          const matchedKey = Object.keys(clientsBreakdown).find((k) => k.toLowerCase() === lower && k !== clientName);
+          if (matchedKey) {
+            q = analyticsStore.query({ range: '7d', client: matchedKey, now });
+          }
+        }
+      }
+      if (q && Array.isArray(q.series)) {
+        for (const pt of q.series) {
+          if (!pt || typeof pt.ts !== 'number') continue;
+          const dayStr = new Date(pt.ts).toISOString().slice(0, 10);
+          const bucket = byDay.get(dayStr);
+          if (!bucket) continue;
+          bucket.tokens += (pt.inputTokens || 0) + (pt.outputTokens || 0);
+          bucket.requests += pt.requests || 0;
+        }
+      }
+    } catch {
+      // Analytics rollup is optional; never fail GET /api/users.
+    }
+  }
+
+  const todayStr = new Date(todayUtcStart).toISOString().slice(0, 10);
+  const todayBucket = byDay.get(todayStr);
+  if (todayBucket) {
+    if (todayTokens > todayBucket.tokens) todayBucket.tokens = todayTokens;
+    if (todayRequests > todayBucket.requests && todayTokens > 0) {
+      todayBucket.requests = Math.max(todayBucket.requests, todayRequests);
+    }
+  }
+
+  return Array.from(byDay.values());
+}
+
+function buildUserTokenUsage(clientName, clientUsage, analyticsStore = null) {
+  if (!clientName || typeof clientName !== 'string' || (!clientUsage && !analyticsStore)) return null;
   const trimmed = clientName.trim();
   if (!trimmed) return null;
-  let c = typeof clientUsage.getClient === 'function' ? clientUsage.getClient(trimmed) : null;
-  if (!c && clientUsage.clients instanceof Map) {
+  let c = typeof clientUsage?.getClient === 'function' ? clientUsage.getClient(trimmed) : null;
+  if (!c && clientUsage?.clients instanceof Map) {
     const lower = trimmed.toLowerCase();
     for (const [k, val] of clientUsage.clients.entries()) {
       if (typeof k === 'string' && k.toLowerCase() === lower) {
@@ -143,18 +194,28 @@ function buildUserTokenUsage(clientName, clientUsage) {
   const totalCostUsd = c && Number.isFinite(c.totalCostUsd) ? Math.round(c.totalCostUsd * 10000) / 10000 : 0;
   const dailyCostUsd = c && c.dailyResetDay === today && Number.isFinite(c.dailyCostUsd) ? Math.round(c.dailyCostUsd * 10000) / 10000 : 0;
   const monthlyCostUsd = c && c.monthlyResetMonth === month && Number.isFinite(c.monthlyCostUsd) ? Math.round(c.monthlyCostUsd * 10000) / 10000 : 0;
+  const clientRequests = c && Number.isFinite(c.requests) ? c.requests : 0;
+  const daily7d = buildDaily7dSeries(trimmed, analyticsStore, dailyTokens, clientRequests);
+  const last7dTokens = daily7d.reduce((sum, d) => sum + d.tokens, 0);
+  const last7dRequests = daily7d.reduce((sum, d) => sum + d.requests, 0);
+  const totalTokens = Math.max(inputTokens + outputTokens, last7dTokens);
+  const requests = Math.max(clientRequests, last7dRequests);
+  const effectiveDailyTokens = Math.max(dailyTokens, daily7d[daily7d.length - 1]?.tokens || 0);
   return {
     clientName: trimmed,
-    requests: c && Number.isFinite(c.requests) ? c.requests : 0,
+    requests,
     inputTokens,
     outputTokens,
-    totalTokens: inputTokens + outputTokens,
-    dailyTokens,
-    monthlyTokens,
+    totalTokens,
+    dailyTokens: effectiveDailyTokens,
+    last7dTokens,
+    last7dRequests,
+    monthlyTokens: Math.max(monthlyTokens, last7dTokens),
     totalCostUsd,
     dailyCostUsd,
     monthlyCostUsd,
     lastUsedAt: c && typeof c.lastUsed === 'number' && Number.isFinite(c.lastUsed) ? c.lastUsed : null,
+    daily7d,
   };
 }
 
@@ -174,7 +235,7 @@ function buildUserTokenUsage(clientName, clientUsage) {
 export async function handleViewerUsersAdmin(
   req,
   res,
-  { normApiPath, config, atomicConfigUpdate, clientUsage = null, actor = 'admin', actorIsScoped = false },
+  { normApiPath, config, atomicConfigUpdate, clientUsage = null, analyticsStore = null, actor = 'admin', actorIsScoped = false },
 ) {
   if (
     normApiPath !== '/api/users' &&
@@ -197,7 +258,7 @@ export async function handleViewerUsersAdmin(
         .filter((u) => u && typeof u.username === 'string')
         .map((u) => ({
           ...publicUserView(u),
-          tokenUsage: buildUserTokenUsage(u.clientName, clientUsage),
+          tokenUsage: buildUserTokenUsage(u.clientName, clientUsage, analyticsStore),
         })),
     });
     return true;
