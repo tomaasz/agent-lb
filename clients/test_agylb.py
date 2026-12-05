@@ -814,9 +814,11 @@ class Phase10AgylbTests(unittest.TestCase):
 
         server, thread, url = self._start_http11_server(MetaHandler)
         try:
-            with patch.object(agylb.socket, "gethostname", return_value="workstation-01.lan"):
-                with agylb.PoolClient(url, "station-meta-key") as client:
-                    client.request_json("/agy/credential")
+            with (
+                patch.object(agylb.socket, "gethostname", return_value="workstation-01.lan"),
+                agylb.PoolClient(url, "station-meta-key") as client,
+            ):
+                client.request_json("/agy/credential")
             self.assertEqual(len(seen_headers), 1)
             self.assertEqual(seen_headers[0]["host"], "workstation-01.lan")
             self.assertEqual(seen_headers[0]["process"], "agylb")

@@ -988,9 +988,14 @@ def _terminate_stopped_lock_holder(owner: dict | None, lock_file) -> bool:
     targets: list[int] = []
     for key in ("pid", "childPid"):
         val = owner.get(key)
-        if isinstance(val, int) and val > 1 and val != os.getpid() and val not in targets:
-            if _posix_process_state(val) is not None:
-                targets.append(val)
+        if (
+            isinstance(val, int)
+            and val > 1
+            and val != os.getpid()
+            and val not in targets
+            and _posix_process_state(val) is not None
+        ):
+            targets.append(val)
     if not targets:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
