@@ -8,7 +8,7 @@ import { createAgySubscriptionRefresh } from "./agy-subscription.js";
 import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats } from "./agy-gateway.js";
 import { modelChangeNote, substitutedModel, substitutionAllowed } from "./model-substitution.js";
 import { handleClientKeys } from "./client-key-admin.js";
-import { appendAuditEntry, handleViewerUsersAdmin, isOperatorAllowedPath } from "./viewer-users-admin.js";
+import { appendAuditEntry, handleViewerUsersAdmin, isOperatorAllowedPath, pushAuditEntry } from "./viewer-users-admin.js";
 import { sanitizeStatusForViewer, sanitizeAgyForViewer } from "./viewer-sanitizer.js";
 import { handleRoutingControl } from "./control-routing.js";
 import { handleBulkAccountControl } from "./control-bulk.js";
@@ -2007,6 +2007,7 @@ export function createProxyServer(
           let nextCount = prevCount + 1;
           scopedMatch.lastLoginAt = loginTs;
           scopedMatch.loginCount = nextCount;
+          let loginAuditEntry = null;
           try {
             await atomicConfigUpdate((disk) => {
               const list = disk.proxy?.webAuth?.users;
@@ -2027,9 +2028,19 @@ export function createProxyServer(
               nextCount = diskCount + 1;
               target.loginCount = nextCount;
               target.lastLoginAt = loginTs;
+              loginAuditEntry = appendAuditEntry(disk.proxy.webAuth, {
+                actor: scopedMatch.username,
+                action: "user.login",
+                target: scopedMatch.username,
+                role: matchedRole,
+                details: scopedMatch.clientName ? `station=${scopedMatch.clientName}` : null,
+              });
             });
             scopedMatch.loginCount = nextCount;
             scopedMatch.lastLoginAt = loginTs;
+            if (loginAuditEntry && config?.proxy?.webAuth) {
+              pushAuditEntry(config.proxy.webAuth, { ...loginAuditEntry });
+            }
           } catch (err) {
             console.warn(
               "[AgentLB] Failed to persist scoped user login stats:",
@@ -2225,6 +2236,7 @@ export function createProxyServer(
           normApiPath,
           config,
           atomicConfigUpdate,
+          clientUsage,
           actor: sessionAuth?.valid ? sessionAuth.username : "admin-key",
           actorIsScoped: Boolean(sessionAuth?.valid && sessionAuth?.scopedUser),
         })
@@ -3050,12 +3062,7 @@ export function createProxyServer(
               });
               if (entry && config?.proxy) {
                 if (!config.proxy.webAuth) config.proxy.webAuth = {};
-                appendAuditEntry(config.proxy.webAuth, {
-                  actor,
-                  action,
-                  target,
-                  details: detailsStr,
-                });
+                pushAuditEntry(config.proxy.webAuth, { ...entry });
               }
             } catch {
               // Audit persistence must never fail the primary vault operation.

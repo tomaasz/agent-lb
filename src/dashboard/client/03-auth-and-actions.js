@@ -2584,6 +2584,26 @@
         count: loginCount,
         last: formatViewerLoginDate(u.lastLoginAt),
       })));
+      if (u.tokenUsage && typeof u.tokenUsage === 'object') {
+        var tu = u.tokenUsage;
+        var totalTok = typeof tu.totalTokens === 'number' && isFinite(tu.totalTokens) ? tu.totalTokens : 0;
+        var dailyTok = typeof tu.dailyTokens === 'number' && isFinite(tu.dailyTokens) ? tu.dailyTokens : 0;
+        var reqCount = typeof tu.requests === 'number' && isFinite(tu.requests) ? tu.requests : 0;
+        var totalUsd = typeof tu.totalCostUsd === 'number' && isFinite(tu.totalCostUsd) ? tu.totalCostUsd : 0;
+        var usageText = totalUsd > 0
+          ? t('viewerUserTokenUsageCost', {
+              total: fmtNum(totalTok),
+              daily: fmtNum(dailyTok),
+              requests: fmtNum(reqCount),
+              cost: totalUsd.toFixed(2),
+            })
+          : t('viewerUserTokenUsage', {
+              total: fmtNum(totalTok),
+              daily: fmtNum(dailyTok),
+              requests: fmtNum(reqCount),
+            });
+        meta.appendChild(el('span', 'badge', usageText));
+      }
       row.appendChild(meta);
 
       var acts = el('div', 'viewer-user-actions');

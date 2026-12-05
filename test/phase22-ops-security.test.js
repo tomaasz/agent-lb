@@ -18,6 +18,7 @@ import {
 } from '../src/config-crypto.js';
 import { loadConfig, saveConfig, atomicConfigUpdate } from '../src/config.js';
 import { AccountManager } from '../src/account-manager.js';
+import { ClientUsageTracker } from '../src/client-usage.js';
 import { createProxyServer } from '../src/server.js';
 import { isOperatorAllowedPath } from '../src/viewer-users-admin.js';
 import { runBackupRestoreDrill } from '../src/backup-drill.js';
@@ -229,7 +230,8 @@ describe('Phase 22 OPS-02: Scoped multi-admin RBAC, per-user revocation & audit 
     await saveConfig(config);
 
     const am = new AccountManager(config.accounts);
-    const server = createProxyServer(am, config, { atomicConfigUpdate });
+    const clientUsage = new ClientUsageTracker();
+    const server = createProxyServer(am, config, { atomicConfigUpdate, clientUsage });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 
     try {
@@ -353,11 +355,41 @@ describe('Phase 22 OPS-02: Scoped multi-admin RBAC, per-user revocation & audit 
       });
       assert.equal(auditRes.status, 200);
       assert.ok(auditRes.json.auditLog.some((e) => e.action === 'user.create' && e.target === 'alice-admin'));
+      assert.ok(auditRes.json.auditLog.some((e) => e.action === 'user.login' && e.target === 'alice-admin' && e.actor === 'alice-admin'));
+      assert.ok(auditRes.json.auditLog.some((e) => e.action === 'user.login' && e.target === 'bob-ops' && e.actor === 'bob-ops'));
       assert.ok(auditRes.json.auditLog.some((e) => e.action === 'user.revoke_sessions' && e.target === 'bob-ops' && e.actor === 'alice-admin'));
       assert.ok(!auditRes.text.includes('StrongAdminPassword123!'));
       assert.ok(!auditRes.text.includes('scrypt$'));
       const diskCfg = JSON.parse(await readFile(cfgPath, 'utf8'));
       assert.deepEqual(auditRes.json.auditLog, diskCfg.proxy.webAuth.auditLog);
+
+      // 6. GET /api/users exposes per-user tokenUsage for users linked to a client workstation
+      const createStation = await httpRequest(server, '/agent-lb/api/keys/create', {
+        method: 'POST',
+        headers: { 'x-api-key': adminKey },
+        body: { name: 'Kuba' },
+      });
+      assert.equal(createStation.status, 200);
+      clientUsage.record('Kuba', { requests: 1, inputTokens: 1200, outputTokens: 300, costUsd: 0.05 });
+      const createLinked = await httpRequest(server, '/agent-lb/api/users', {
+        method: 'POST',
+        headers: { 'x-api-key': adminKey },
+        body: { username: 'kuba-view', password: 'StrongViewerPass123!', role: 'viewer', clientName: 'Kuba' },
+      });
+      assert.equal(createLinked.status, 201);
+      const listUsers = await httpRequest(server, '/agent-lb/api/users', {
+        headers: { 'x-api-key': adminKey },
+      });
+      assert.equal(listUsers.status, 200);
+      const kubaEntry = listUsers.json.users.find((u) => u.username === 'kuba-view');
+      assert.ok(kubaEntry);
+      assert.equal(kubaEntry.tokenUsage.clientName, 'Kuba');
+      assert.equal(kubaEntry.tokenUsage.totalTokens, 1500);
+      assert.equal(kubaEntry.tokenUsage.dailyTokens, 1500);
+      assert.equal(kubaEntry.tokenUsage.requests, 1);
+      assert.equal(kubaEntry.tokenUsage.totalCostUsd, 0.05);
+      const aliceEntry = listUsers.json.users.find((u) => u.username === 'alice-admin');
+      assert.equal(aliceEntry.tokenUsage, null);
 
       // API-key admin is never blocked by scoped self-protection even if a user is literally named 'admin-key'
       const createLiteral = await httpRequest(server, '/agent-lb/api/users', {

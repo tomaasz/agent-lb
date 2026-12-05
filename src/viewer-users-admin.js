@@ -97,7 +97,7 @@ function normalizeClientName(raw, config) {
   return trimmed;
 }
 
-function pushAuditEntry(targetWebAuth, entry) {
+export function pushAuditEntry(targetWebAuth, entry) {
   const list = Array.isArray(targetWebAuth.auditLog) ? targetWebAuth.auditLog : [];
   list.unshift(entry);
   if (list.length > MAX_RBAC_AUDIT_LOG) {
@@ -119,6 +119,45 @@ export function appendAuditEntry(targetWebAuth, { actor, action, target, role = 
   return pushAuditEntry(targetWebAuth, entry);
 }
 
+function buildUserTokenUsage(clientName, clientUsage) {
+  if (!clientName || typeof clientName !== 'string' || !clientUsage) return null;
+  const trimmed = clientName.trim();
+  if (!trimmed) return null;
+  let c = typeof clientUsage.getClient === 'function' ? clientUsage.getClient(trimmed) : null;
+  if (!c && clientUsage.clients instanceof Map) {
+    const lower = trimmed.toLowerCase();
+    for (const [k, val] of clientUsage.clients.entries()) {
+      if (typeof k === 'string' && k.toLowerCase() === lower) {
+        c = val;
+        break;
+      }
+    }
+  }
+  const nowIso = new Date().toISOString();
+  const today = nowIso.slice(0, 10);
+  const month = nowIso.slice(0, 7);
+  const inputTokens = c && Number.isFinite(c.inputTokens) ? c.inputTokens : 0;
+  const outputTokens = c && Number.isFinite(c.outputTokens) ? c.outputTokens : 0;
+  const dailyTokens = c && c.dailyResetDay === today && Number.isFinite(c.dailyTokens) ? c.dailyTokens : 0;
+  const monthlyTokens = c && c.monthlyResetMonth === month && Number.isFinite(c.monthlyTokens) ? c.monthlyTokens : 0;
+  const totalCostUsd = c && Number.isFinite(c.totalCostUsd) ? Math.round(c.totalCostUsd * 10000) / 10000 : 0;
+  const dailyCostUsd = c && c.dailyResetDay === today && Number.isFinite(c.dailyCostUsd) ? Math.round(c.dailyCostUsd * 10000) / 10000 : 0;
+  const monthlyCostUsd = c && c.monthlyResetMonth === month && Number.isFinite(c.monthlyCostUsd) ? Math.round(c.monthlyCostUsd * 10000) / 10000 : 0;
+  return {
+    clientName: trimmed,
+    requests: c && Number.isFinite(c.requests) ? c.requests : 0,
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    dailyTokens,
+    monthlyTokens,
+    totalCostUsd,
+    dailyCostUsd,
+    monthlyCostUsd,
+    lastUsedAt: c && typeof c.lastUsed === 'number' && Number.isFinite(c.lastUsed) ? c.lastUsed : null,
+  };
+}
+
 /**
  * Admin-only CRUD & revocation endpoints for scoped RBAC users (`admin`,
  * `operator`, `viewer`) stored in `config.proxy.webAuth.users`.
@@ -135,7 +174,7 @@ export function appendAuditEntry(targetWebAuth, { actor, action, target, role = 
 export async function handleViewerUsersAdmin(
   req,
   res,
-  { normApiPath, config, atomicConfigUpdate, actor = 'admin', actorIsScoped = false },
+  { normApiPath, config, atomicConfigUpdate, clientUsage = null, actor = 'admin', actorIsScoped = false },
 ) {
   if (
     normApiPath !== '/api/users' &&
@@ -154,7 +193,12 @@ export async function handleViewerUsersAdmin(
   if (req.method === 'GET' && normApiPath === '/api/users') {
     sendJson(res, 200, {
       ok: true,
-      users: getUsers().filter((u) => u && typeof u.username === 'string').map(publicUserView),
+      users: getUsers()
+        .filter((u) => u && typeof u.username === 'string')
+        .map((u) => ({
+          ...publicUserView(u),
+          tokenUsage: buildUserTokenUsage(u.clientName, clientUsage),
+        })),
     });
     return true;
   }
