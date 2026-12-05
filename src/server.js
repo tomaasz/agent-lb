@@ -1072,6 +1072,7 @@ export function createProxyServer(
             isAdmin,
             clientKey,
             clientUsage,
+            analyticsStore,
             store: agy.store,
             logins: agyLogins,
             pool: agy.pool,

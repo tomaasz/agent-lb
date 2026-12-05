@@ -2565,25 +2565,32 @@
     svg.setAttribute('aria-label', t('viewerUserSparkAria', { user: username }));
 
     var days = daily7d.slice(-7);
-    var maxVal = 0;
+    var maxTok = 0;
+    var maxReq = 0;
     var tipLines = [];
     days.forEach(function (d) {
       var tok = d && typeof d.tokens === 'number' && isFinite(d.tokens) ? d.tokens : 0;
-      if (tok > maxVal) maxVal = tok;
+      var reqs = d && typeof d.requests === 'number' && isFinite(d.requests) ? d.requests : 0;
+      if (tok > maxTok) maxTok = tok;
+      if (reqs > maxReq) maxReq = reqs;
       tipLines.push(t('viewerUserSparkDayTip', {
         date: (d && d.date) || '',
         tokens: fmtNum(tok),
-        requests: fmtNum((d && d.requests) || 0),
+        requests: fmtNum(reqs),
       }));
     });
+    var useReqMetric = maxTok <= 0 && maxReq > 0;
+    var maxVal = useReqMetric ? maxReq : maxTok;
 
     var svgTitle = document.createElementNS(svgNs, 'title');
     svgTitle.textContent = tipLines.join('\n');
     svg.appendChild(svgTitle);
 
     days.forEach(function (d, idx) {
-      var tok = d && typeof d.tokens === 'number' && isFinite(d.tokens) ? d.tokens : 0;
-      var barH = tok > 0 && maxVal > 0 ? Math.max(3, Math.round((tok / maxVal) * 16)) : 2;
+      var val = useReqMetric
+        ? (d && typeof d.requests === 'number' && isFinite(d.requests) ? d.requests : 0)
+        : (d && typeof d.tokens === 'number' && isFinite(d.tokens) ? d.tokens : 0);
+      var barH = val > 0 && maxVal > 0 ? Math.max(3, Math.round((val / maxVal) * 16)) : 2;
       var rect = document.createElementNS(svgNs, 'rect');
       rect.setAttribute('x', String(idx * 10 + 1));
       rect.setAttribute('y', String(17 - barH));
@@ -2591,7 +2598,7 @@
       rect.setAttribute('height', String(barH));
       rect.setAttribute('rx', '1');
       var isToday = idx === days.length - 1;
-      var cls = tok <= 0
+      var cls = val <= 0
         ? 'viewer-user-spark-bar-empty'
         : (isToday ? 'viewer-user-spark-bar-today' : 'viewer-user-spark-bar');
       rect.setAttribute('class', cls);

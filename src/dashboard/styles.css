@@ -255,6 +255,7 @@
   .vault-guide-body { margin-top: var(--space-2); display: flex; flex-direction: column; gap: var(--space-2); font-size: var(--fs-xs); color: var(--fg); }
   .vault-guide-steps { margin: 0; padding-left: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
   .vault-guide-note { margin: 0; color: var(--dim); }
+  .vault-guide-link { color: var(--accent); text-decoration: underline; }
   .is-operator-mode #viewerUsersSection,
   .is-operator-mode #opsSecurityCard,
   .is-operator-mode #vaultIntegrationCard,

@@ -1692,7 +1692,7 @@ export function buildAgyQuotaStatus(accounts = [], events = [], { now = Date.now
   };
 }
 
-export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = false, clientKey, clientUsage, store = null, logins = null, pool = null, catalog = null, testAccount = null, refreshSubscription = null, checks = null, availability = null }) {
+export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = false, clientKey, clientUsage, analyticsStore = null, store = null, logins = null, pool = null, catalog = null, testAccount = null, refreshSubscription = null, checks = null, availability = null }) {
   const agyDisabled = availability?.enabled === false;
   if (normApiPath === '/agy/quota-status') {
     if (req.method !== 'GET') {
@@ -1741,6 +1741,16 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       const current = new URL(req.url, 'http://x').searchParams.get('current');
       const cred = store.credentialFor(client, current);
       if (!cred) { sendJson(res, 404, { ok: false, error: 'no AGY account with free quota' }); return true; }
+      clientUsage?.record?.(client, { requests: 1 });
+      analyticsStore?.recordRequest?.({
+        account: cred.account?.email || cred.account?.id || 'agy',
+        client,
+        provider: 'agy',
+        model: 'agy-lease',
+        status: 200,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
       sendJson(res, 200, { ok: true, ...cred });
       return true;
     }
@@ -1756,6 +1766,17 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       const body = await readJson(req, res);
       if (!body) return true;
       const cred = store.reportQuota(client, typeof body.accountId === 'string' ? body.accountId : null, body.resetSeconds, body.message);
+      clientUsage?.record?.(client, { requests: 1 });
+      analyticsStore?.recordRequest?.({
+        account: cred?.account?.email || body.accountId || 'agy',
+        client,
+        provider: 'agy',
+        model: 'agy-lease',
+        status: cred ? 200 : 404,
+        failoverCount: 1,
+        inputTokens: 0,
+        outputTokens: 0,
+      });
       console.log(`[AgentLB] AGY quota spent on ${body.accountId || '?'} (reported by ${client}); next: ${cred?.account.email || 'none'}`);
       if (!cred) { sendJson(res, 404, { ok: false, error: 'no AGY account with free quota' }); return true; }
       sendJson(res, 200, { ok: true, ...cred });
