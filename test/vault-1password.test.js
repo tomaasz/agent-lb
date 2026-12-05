@@ -214,6 +214,27 @@ describe('VaultProvider validation, redaction, and item classification', () => {
     assert.equal(googleLogin.summary.credentialKind, 'login_only');
     assert.equal(googleLogin.summary.maskedSecret, null);
     assert.ok(!JSON.stringify(googleLogin.summary).includes('SuperSecretGooglePassword'));
+
+    // Dedicated per-provider vaults infer provider from vaultName when title/URL are generic
+    const codexByVault = classifyVaultItem({
+      id: 'item-codex-vault',
+      vaultId: 'v-codex',
+      vaultName: 'Codex-Accounts',
+      title: 'dev-02@example.com',
+      fields: [{ purpose: 'USERNAME', value: 'dev-02@example.com' }, { purpose: 'PASSWORD', value: 'pw123' }],
+    });
+    assert.equal(codexByVault.summary.provider, 'codex');
+    assert.equal(codexByVault.summary.credentialKind, 'login_only');
+
+    const googleByVault = classifyVaultItem({
+      id: 'item-google-vault',
+      vaultId: 'v-google',
+      vaultName: 'Google-Pool',
+      title: 'pool-03@example.com',
+      fields: [{ purpose: 'USERNAME', value: 'pool-03@example.com' }, { purpose: 'PASSWORD', value: 'pw456' }],
+    });
+    assert.equal(googleByVault.summary.provider, 'agy');
+    assert.equal(googleByVault.summary.credentialKind, 'login_only');
   });
 });
 

@@ -414,9 +414,9 @@ export function redactVaultConfig(raw, { env = process.env } = {}) {
 
 /**
  * Detect upstream provider (`anthropic` | `codex` | `agy` | `unknown`) from
- * token prefix, URLs, tags, and title.
+ * token prefix, URLs, tags, title, and (as fallback) vault name.
  *
- * @param {{ title?: string, urls?: string[], tags?: string[], apiKey?: string | null, accessToken?: string | null, refreshToken?: string | null, explicitProvider?: string | null }} info
+ * @param {{ title?: string, urls?: string[], tags?: string[], vaultName?: string | null, apiKey?: string | null, accessToken?: string | null, refreshToken?: string | null, explicitProvider?: string | null }} info
  * @returns {'anthropic' | 'codex' | 'agy' | 'unknown'}
  */
 export function detectProviderFromVaultItem(info) {
@@ -444,6 +444,14 @@ export function detectProviderFromVaultItem(info) {
   if (/(?:claude\.ai|anthropic\.com|\bclaude\b|\banthropic\b)/.test(joined)) return 'anthropic';
   if (/(?:chatgpt\.com|openai\.com|\bcodex\b|\bopenai\b|\bchatgpt\b)/.test(joined)) return 'codex';
   if (/(?:antigravity\.google|gemini\.google|accounts\.google|aistudio\.google|\bagy\b|\bgemini\b|\bgoogle\b)/.test(joined)) return 'agy';
+
+  // Fallback: infer provider from the dedicated vault name (e.g. "Google-Pool", "Codex", "Claude")
+  const vName = String(info.vaultName || '').toLowerCase();
+  if (vName) {
+    if (/(?:claude|anthropic)/.test(vName)) return 'anthropic';
+    if (/(?:codex|openai|chatgpt)/.test(vName)) return 'codex';
+    if (/(?:antigravity|gemini|google|\bagy\b)/.test(vName)) return 'agy';
+  }
 
   return 'unknown';
 }
@@ -552,6 +560,7 @@ export function classifyVaultItem(rawItem) {
     title,
     urls,
     tags,
+    vaultName: rawItem?.vaultName || null,
     apiKey,
     accessToken,
     refreshToken,
