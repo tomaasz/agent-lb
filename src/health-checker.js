@@ -11,6 +11,7 @@
 
 import { upstreamFetch } from './upstream-fetch.js';
 import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel } from './provider.js';
+import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
 
 export const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
@@ -426,6 +427,10 @@ export class FleetHealthChecker {
             timestamp: Date.now(),
             source: 'auto-health-check'
           };
+          if (hasBackendQuota(account)) {
+            const bq = await fetchBackendQuota(account, { fetchImpl: this.fetchFn, timeoutMs: 8000 }).catch(() => null);
+            if (bq && !bq.error) this.am.applyBackendQuota(account.index, bq);
+          }
           if (recoveredFrom401) {
             this._recordRecoveryEvent({
               account: account.name,
@@ -649,6 +654,10 @@ export class FleetHealthChecker {
             timestamp: Date.now(),
             source: 'auto-health-check'
           };
+          if (hasBackendQuota(account)) {
+            const bq = await fetchBackendQuota(account, { fetchImpl: this.fetchFn, timeoutMs: 8000 }).catch(() => null);
+            if (bq && !bq.error) this.am.applyBackendQuota(account.index, bq);
+          }
           if (recoveredFrom401) {
             this._recordRecoveryEvent({
               account: account.name,

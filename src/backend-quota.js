@@ -56,6 +56,81 @@ const PROVIDERS = [
       };
     },
   },
+  {
+    // MWAPI (Sub2API): API-key authenticated GET /v1/usage returns wallet balance
+    // and/or subscription/key quota limits in USD without browser login or CAPTCHA.
+    host: 'api.mwapi.dev',
+    path: '/v1/usage',
+    parse(body) {
+      if (!body || typeof body !== 'object') return null;
+      const toNum = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+      const unit = safeLine(String(body.unit || 'USD'), 8).toUpperCase() || 'USD';
+      const fmt = (n) => (unit === 'USD' ? `$${n.toFixed(2)}` : `${n.toFixed(2)} ${unit}`);
+
+      const remaining = toNum(body.remaining) ?? toNum(body.balance);
+      const sub = body.subscription && typeof body.subscription === 'object' ? body.subscription : null;
+
+      let used = null;
+      let limit = null;
+      let utilization = null;
+
+      if (sub) {
+        const windows = [
+          [toNum(sub.daily_usage_usd), toNum(sub.daily_limit_usd)],
+          [toNum(sub.weekly_usage_usd), toNum(sub.weekly_limit_usd)],
+          [toNum(sub.monthly_usage_usd), toNum(sub.monthly_limit_usd)],
+        ].filter(([u, l]) => u != null && l != null && l > 0);
+        if (windows.length > 0) {
+          windows.sort((a, b) => (b[0] / b[1]) - (a[0] / a[1]));
+          [used, limit] = windows[0];
+          utilization = Math.max(0, Math.min(1, used / limit));
+        }
+      }
+
+      if (limit == null) {
+        const rawLimit = toNum(body.limit) ?? toNum(body.quota);
+        if (rawLimit != null && rawLimit > 0) {
+          limit = rawLimit;
+          used = toNum(body.used) ?? (remaining != null ? Math.max(0, limit - remaining) : null);
+          if (used != null) utilization = Math.max(0, Math.min(1, used / limit));
+        }
+      }
+
+      if (remaining == null && limit == null) return null;
+
+      const rawExp = body.expires_at || body.expiresAt || sub?.expires_at || sub?.expiresAt || null;
+      let expSuffix = '';
+      if (typeof rawExp === 'string' && rawExp.trim()) {
+        const parsedExp = Date.parse(rawExp);
+        if (Number.isFinite(parsedExp) && parsedExp > 0) {
+          expSuffix = ` · exp ${new Date(parsedExp).toISOString().slice(0, 10)}`;
+        }
+      }
+
+      const invalid = body.isValid === false;
+      let text;
+      if (limit != null && used != null) {
+        const rem = remaining != null ? remaining : Math.max(0, limit - used);
+        text = `${fmt(rem)} (${fmt(used)} / ${fmt(limit)})${expSuffix}`;
+      } else {
+        text = `${fmt(remaining)}${expSuffix}`;
+      }
+
+      if (invalid) {
+        text += ' (invalid)';
+        utilization = 1;
+      } else if (remaining != null && remaining <= 0) {
+        text += ' (exhausted)';
+        utilization = 1;
+      }
+
+      return {
+        label: limit != null ? 'Quota' : 'Balance',
+        text,
+        utilization,
+      };
+    },
+  },
 ];
 
 /** The provider entry for an upstream URL, or null when we know of none. */

@@ -32,6 +32,8 @@ const OPERATOR_ALLOWED_POST = new Set([
   '/accounts/priority',
   '/api/accounts/probe',
   '/accounts/probe',
+  '/api/accounts/probe-single',
+  '/accounts/probe-single',
   '/api/accounts/reset-cb',
   '/accounts/reset-cb',
   '/api/accounts/bulk',

@@ -1,5 +1,6 @@
 import { refreshAccessToken, isTokenExpiringSoon, isTokenExpired, formatMoney } from './oauth.js';
 import { providerOf, DEFAULT_PROVIDER, isSubscriptionAccount } from './provider.js';
+import { hasBackendQuota } from './backend-quota.js';
 import { refreshCodexToken } from './codex-auth.js';
 import { parseCodexQuota, parseCodexPlanType } from './codex-quota.js';
 import { sameIdentity } from './identity.js';
@@ -4790,6 +4791,7 @@ export class AccountManager {
           authMode: a.authMode || null,
           defaultModel: a.defaultModel || null,
           quotaUrl: a.quotaUrl || null,
+          hasBackendQuota: hasBackendQuota(a),
           expiresAt: a.expiresAt || null,
           hasRefreshToken: Boolean(a.refreshToken),
           deadRefreshToken: Boolean(

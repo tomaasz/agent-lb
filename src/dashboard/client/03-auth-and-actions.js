@@ -1,5 +1,5 @@
 /* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
-/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
+/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
   var dashboardHooks = { logout: [], authed: [], visibility: [], tabChange: [], bulkSelection: [], langChange: [] };
   function registerDashboardHook(name, fn) {
@@ -501,6 +501,35 @@
         });
       }
     });
+  }
+
+  function doProbeAccountQuota(accountTarget, accountName, btn) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = t('quotaProbeChecking');
+    }
+    apiCall('/agent-lb/api/accounts/probe-single', 'POST', { account: accountTarget })
+      .then(function (res) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = t('badgeCheckQuota');
+        }
+        if (!res) return;
+        if (res.ok) {
+          var txt = (res.quota && res.quota.backend && res.quota.backend.text) || 'OK';
+          note('ok', t('quotaProbeOk', { name: accountName || accountTarget, text: txt }));
+          poll();
+        } else {
+          note('error', t('quotaProbeErr', { name: accountName || accountTarget, error: res.error || 'HTTP error' }));
+        }
+      })
+      .catch(function (e) {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = t('badgeCheckQuota');
+        }
+        note('error', t('quotaProbeErr', { name: accountName || accountTarget, error: (e && e.message) || 'network error' }));
+      });
   }
 
   function doToggleDisabled(name, currentDisabled, btn) {
@@ -1135,7 +1164,7 @@
       }
       if (mapAllEl) mapAllEl.checked = true;
       if (quotaUrlEl && (!quotaUrlEl.value || quotaUrlEl.dataset.presetValue === 'mwapi')) {
-        quotaUrlEl.value = 'https://api.mwapi.dev/reseller';
+        quotaUrlEl.value = 'https://api.mwapi.dev/usage';
         quotaUrlEl.dataset.presetValue = 'mwapi';
       }
     } else {

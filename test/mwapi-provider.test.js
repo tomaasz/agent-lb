@@ -13,6 +13,7 @@ import {
   resolveMappedModel,
   upstreamFor,
 } from '../src/provider.js';
+import { fetchBackendQuota, hasBackendQuota } from '../src/backend-quota.js';
 import { createBodyEnvelope, rewriteEnvelopeForAccount } from '../src/request-pipeline.js';
 import { AccountManager } from '../src/account-manager.js';
 import { syncAccountsFromDisk } from '../src/sync-accounts.js';
@@ -35,7 +36,7 @@ function startHttpServer(handler) {
 describe('MWAPI & custom API-key provider support', () => {
   it('exposes MWAPI preset, bearer authMode, trailing-slash cleanup, and wildcard/glob modelMap helpers', () => {
     assert.equal(PROVIDER_PRESETS.mwapi.upstream, 'https://api.mwapi.dev');
-    assert.equal(PROVIDER_PRESETS.mwapi.quotaUrl, 'https://api.mwapi.dev/reseller');
+    assert.equal(PROVIDER_PRESETS.mwapi.quotaUrl, 'https://api.mwapi.dev/usage');
     assert.equal(PROVIDER_PRESETS.mwapi.authMode, 'bearer');
     assert.equal(PROVIDER_PRESETS.mwapi.defaultModel, 'claude-sonnet-5');
 
@@ -213,7 +214,7 @@ describe('MWAPI & custom API-key provider support', () => {
       assert.equal(added.body.ok, true);
       assert.equal(added.body.account, 'mwapi-1');
       assert.equal(added.body.upstream, 'https://api.mwapi.dev');
-      assert.equal(added.body.quotaUrl, 'https://api.mwapi.dev/reseller');
+      assert.equal(added.body.quotaUrl, 'https://api.mwapi.dev/usage');
 
       const diskAfter = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       assert.equal(diskAfter.accounts.length, 1);
@@ -222,7 +223,7 @@ describe('MWAPI & custom API-key provider support', () => {
       assert.equal(diskAfter.accounts[0].authMode, 'bearer');
       assert.equal(diskAfter.accounts[0].defaultModel, 'claude-sonnet-5');
       assert.deepEqual(diskAfter.accounts[0].modelMap, { '*': 'claude-sonnet-5' });
-      assert.equal(diskAfter.accounts[0].quotaUrl, 'https://api.mwapi.dev/reseller');
+      assert.equal(diskAfter.accounts[0].quotaUrl, 'https://api.mwapi.dev/usage');
 
       // Status exposes safe metadata and never leaks apiKey
       const statusRes = await fetch(`${proxyUrl}/agentlb/status`, {
@@ -236,7 +237,8 @@ describe('MWAPI & custom API-key provider support', () => {
       assert.equal(acctStatus.upstreamLabel, 'MWAPI');
       assert.equal(acctStatus.authMode, 'bearer');
       assert.equal(acctStatus.defaultModel, 'claude-sonnet-5');
-      assert.equal(acctStatus.quotaUrl, 'https://api.mwapi.dev/reseller');
+      assert.equal(acctStatus.quotaUrl, 'https://api.mwapi.dev/usage');
+      assert.equal(acctStatus.hasBackendQuota, true);
 
       // 3. OpenAI-compatible MWAPI account also works cleanly
       const addedCodex = await postAdd({
@@ -278,11 +280,72 @@ describe('MWAPI & custom API-key provider support', () => {
     }
   });
 
-  it('exposes MWAPI provider option and reseller link in dashboard template and i18n', () => {
+  it('fetches and parses MWAPI /v1/usage in balance, subscription, and exhausted modes via backend-quota', async () => {
+    const acct = { upstream: 'https://api.mwapi.dev', credential: 'sk-mwapi-live' };
+    assert.equal(hasBackendQuota(acct), true);
+    assert.equal(hasBackendQuota({ upstream: 'https://api.anthropic.com', credential: 'sk-ant' }), false);
+
+    // 1. Wallet balance mode ($100.00)
+    let capturedUrl = '';
+    let capturedAuth = '';
+    const rBalance = await fetchBackendQuota(acct, {
+      fetchImpl: async (url, opts) => {
+        capturedUrl = url;
+        capturedAuth = opts.headers.Authorization;
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ mode: 'unrestricted', isValid: true, remaining: 100, balance: 100, unit: 'USD' }),
+        };
+      },
+    });
+    assert.equal(capturedUrl, 'https://api.mwapi.dev/v1/usage');
+    assert.equal(capturedAuth, 'Bearer sk-mwapi-live');
+    assert.equal(rBalance.label, 'Balance');
+    assert.equal(rBalance.text, '$100.00');
+    assert.equal(rBalance.utilization, null);
+
+    // 2. Subscription mode with monthly limit + expiry
+    const rSub = await fetchBackendQuota(acct, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({
+          isValid: true,
+          remaining: 75,
+          unit: 'USD',
+          subscription: {
+            monthly_usage_usd: 25,
+            monthly_limit_usd: 100,
+            expires_at: '2027-01-05T00:00:00Z',
+          },
+        }),
+      }),
+    });
+    assert.equal(rSub.label, 'Quota');
+    assert.equal(rSub.utilization, 0.25);
+    assert.equal(rSub.text, '$75.00 ($25.00 / $100.00) · exp 2027-01-05');
+
+    // 3. Exhausted / invalid balance
+    const rZero = await fetchBackendQuota(acct, {
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ({ isValid: true, remaining: 0, balance: 0, unit: 'USD' }),
+      }),
+    });
+    assert.equal(rZero.utilization, 1);
+    assert.ok(rZero.text.includes('exhausted'));
+  });
+
+  it('exposes MWAPI provider option and usage portal link in dashboard template and i18n', () => {
     const html = fs.readFileSync(path.resolve('src/dashboard/template.html'), 'utf8');
     const i18n = fs.readFileSync(path.resolve('src/dashboard/client/01-i18n.js'), 'utf8');
     assert.ok(html.includes('id="radioProvMwapi"'));
-    assert.ok(html.includes('https://api.mwapi.dev/reseller'));
+    assert.ok(html.includes('https://api.mwapi.dev/usage'));
     assert.ok(html.includes('id="inApiKeyUpstream"'));
     assert.ok(html.includes('id="selApiKeyAuthMode"'));
     assert.ok(html.includes('id="inApiKeyDefaultModel"'));
@@ -290,5 +353,6 @@ describe('MWAPI & custom API-key provider support', () => {
     assert.ok(html.includes('id="inApiKeyQuotaUrl"'));
     assert.ok(i18n.includes('provMwapiOption'));
     assert.ok(i18n.includes('badgeCheckQuota'));
+    assert.ok(i18n.includes('btnOpenQuotaPortal'));
   });
 });

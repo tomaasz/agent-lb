@@ -1,4 +1,4 @@
-/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly */
+/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly */
 /* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note */
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -639,12 +639,24 @@
       }
     }
 
+    if (!isViewerCard && a.hasBackendQuota) {
+      var btnProbeQuota = el('button', 'btn btn-xs', t('badgeCheckQuota'));
+      btnProbeQuota.type = 'button';
+      btnProbeQuota.title = t('badgeCheckQuota');
+      btnProbeQuota.addEventListener('click', function (e) {
+        e.stopPropagation();
+        doProbeAccountQuota(a.id || a.name, a.name, btnProbeQuota);
+      });
+      acts.appendChild(btnProbeQuota);
+    }
+
     if (!isViewerCard && a.quotaUrl && /^https:\/\//i.test(a.quotaUrl)) {
-      var quotaLink = el('a', 'btn btn-xs', t('badgeCheckQuota'));
-      quotaLink.href = a.quotaUrl;
+      var resolvedQuotaUrl = a.quotaUrl.replace(/^https:\/\/api\.mwapi\.dev\/reseller\/?$/i, 'https://api.mwapi.dev/usage');
+      var quotaLink = el('a', 'btn btn-xs', a.hasBackendQuota ? t('btnOpenQuotaPortal') : t('badgeCheckQuota'));
+      quotaLink.href = resolvedQuotaUrl;
       quotaLink.target = '_blank';
       quotaLink.rel = 'noopener noreferrer';
-      quotaLink.title = a.quotaUrl;
+      quotaLink.title = resolvedQuotaUrl;
       quotaLink.addEventListener('click', function (e) { e.stopPropagation(); });
       acts.appendChild(quotaLink);
     }
@@ -741,6 +753,9 @@
       scopedWeeklyRows(q).forEach(function (r) { qBody.appendChild(quotaRow(r.label, r.utilization, r.resetAt)); });
     } else if (q.tokensLimit != null && q.tokensRemaining != null) {
       qBody.appendChild(quotaRow(t('quotaTokens'), 1 - q.tokensRemaining / q.tokensLimit, q.resetsAt));
+    } else if (q.backend && q.backend.text) {
+      var bLbl = q.backend.label === 'Balance' ? t('quotaBalanceLabel') : (q.backend.label || t('quotaSpendLabel'));
+      qBody.appendChild(spendQuotaRow(bLbl, q.backend.utilization, q.backend.text));
     } else {
       qBody.appendChild(el('div', 'usage', t('quotaUnknown')));
     }

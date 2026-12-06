@@ -166,6 +166,7 @@ import {
   DEFAULT_PROVIDER,
 } from "./provider.js";
 import { forbiddenForwardReason } from "./forward-target.js";
+import { fetchBackendQuota, hasBackendQuota } from "./backend-quota.js";
 import { createEgressGuard } from "./egress-guard.js";
 import { safeLine } from "./safe-text.js";
 import {
@@ -2916,7 +2917,21 @@ export function createProxyServer(
         }
 
         const mgr = accountManager.accounts[index];
-        if (hooks.probeAccount) {
+        if (hasBackendQuota(mgr)) {
+          const reading = await fetchBackendQuota(mgr);
+          if (reading && !reading.error) {
+            accountManager.applyBackendQuota(mgr.index, reading);
+          } else {
+            res.writeHead(502, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: reading?.error || "failed to fetch backend quota",
+              }),
+            );
+            return;
+          }
+        } else if (hooks.probeAccount) {
           await hooks.probeAccount(mgr);
         } else if (hooks.probeQuota) {
           await hooks.probeQuota();
@@ -4770,6 +4785,15 @@ export function createProxyServer(
           });
 
           if (hooks.reload) await hooks.reload();
+          const liveIdx = resolveAccountPin(accountManager, newAccount.id || name);
+          if (liveIdx != null && hasBackendQuota(accountManager.accounts[liveIdx])) {
+            const liveAcct = accountManager.accounts[liveIdx];
+            fetchBackendQuota(liveAcct)
+              .then((bq) => {
+                if (bq && !bq.error) accountManager.applyBackendQuota(liveAcct.index, bq);
+              })
+              .catch(() => {});
+          }
           console.log(
             `[AgentLB] Added API key account "${name}" (provider=${reqProvider}${normalizedUpstream ? `, upstream=${normalizedUpstream}` : ""}, web control)`,
           );

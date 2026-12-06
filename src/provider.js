@@ -47,7 +47,7 @@ export const PROVIDER_PRESETS = Object.freeze({
     id: 'mwapi',
     label: 'MWAPI',
     upstream: 'https://api.mwapi.dev',
-    quotaUrl: 'https://api.mwapi.dev/reseller',
+    quotaUrl: 'https://api.mwapi.dev/usage',
     authMode: 'bearer',
     defaultModel: 'claude-sonnet-5',
     provider: 'anthropic',
