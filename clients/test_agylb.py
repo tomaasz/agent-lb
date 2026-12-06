@@ -258,13 +258,17 @@ else:
         self.assertEqual(env['USERPROFILE'], '/private/profile')
         self.assertEqual(env['GEMINI_HOME'], '/private/profile/.gemini')
         self.assertEqual(env['XDG_CONFIG_HOME'], '/private/profile/.config')
-        self.assertEqual(env['SSH_CONNECTION'], '127.0.0.1 0 127.0.0.1 0')
+        self.assertNotIn('SSH_CONNECTION', env)
         self.assertEqual(env['AGY_ACP_FORCE_FILE_STORAGE'], '1')
         self.assertEqual(env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1')
         self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
         self.assertNotIn('AGENT_LB_API_KEY', env)
         self.assertNotIn('agent_lb_api_key', env)
         self.assertNotIn('AGYLB_SKIP_PERMISSIONS', env)
+
+        with patch.dict(os.environ, {'SSH_CONNECTION': '10.0.0.2 54321 10.0.0.1 22'}, clear=False):
+            ssh_env = agylb.child_environment(Path('/private/profile'))
+        self.assertEqual(ssh_env['SSH_CONNECTION'], '10.0.0.2 54321 10.0.0.1 22')
 
     def test_yolo_mode_passes_skip_permissions_for_sessions_only(self):
         trace = self.root / 'trace-yolo'

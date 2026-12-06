@@ -416,10 +416,9 @@ def child_environment(profile_home: Path) -> dict:
             env["HOMEDRIVE"] = drive
             env["HOMEPATH"] = tail or "\\"
     # AGY CLI 1.5+ reads a single shared OS keyring entry (Windows Credential Manager,
-    # macOS Keychain, Linux Secret Service) unless it detects an SSH session. Setting
-    # SSH_CONNECTION + file-storage flags keeps every pool account isolated to its
-    # private profile_home token file instead of falling back to the host's personal login.
-    env["SSH_CONNECTION"] = env.get("SSH_CONNECTION") or "127.0.0.1 0 127.0.0.1 0"
+    # macOS Keychain, Linux Secret Service) unless file-based token storage is forced.
+    # Use the native file-storage flags + GEMINI_HOME instead of synthesizing SSH_CONNECTION,
+    # because AGY blocks local clipboard image paste whenever SSH_CONNECTION is set.
     env["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
     env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
     # Keep AGY updates under the normal installation process ("true" disables interactive auto-update).
