@@ -810,8 +810,11 @@ function configureT3Code(urlStr, key) {
     };
 
     const agylbBase = (process.env.AGYLB_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".local", "share", "agylb");
-    const agylbT3Shim = path.join(agylbBase, "t3", process.platform === "win32" ? "agy.cmd" : "agy");
-    if (fs.existsSync(agylbT3Shim)) {
+    const agylbT3Candidates = process.platform === "win32"
+      ? [path.join(agylbBase, "t3", "agy.exe"), path.join(agylbBase, "t3", "agy.cmd")]
+      : [path.join(agylbBase, "t3", "agy")];
+    const agylbT3Shim = agylbT3Candidates.find((p) => fs.existsSync(p));
+    if (agylbT3Shim) {
       const prevAgy =
         settings.providerInstances.antigravity && typeof settings.providerInstances.antigravity === "object" && !Array.isArray(settings.providerInstances.antigravity)
           ? settings.providerInstances.antigravity
@@ -1235,16 +1238,20 @@ function uninstallClientSettings() {
         }
       }
       const agylbBase = (process.env.AGYLB_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".local", "share", "agylb");
-      const agylbT3Shim = path.join(agylbBase, "t3", process.platform === "win32" ? "agy.cmd" : "agy");
+      const agylbT3Shims = process.platform === "win32"
+        ? [path.join(agylbBase, "t3", "agy.exe"), path.join(agylbBase, "t3", "agy.cmd")]
+        : [path.join(agylbBase, "t3", "agy")];
       const agyInst = t3Cfg.providerInstances.antigravity;
       const agyBin = agyInst && typeof agyInst === "object" && agyInst.config && typeof agyInst.config === "object"
         ? agyInst.config.binaryPath
         : "";
       if (
         typeof agyBin === "string" &&
-        (process.platform === "win32"
-          ? agyBin.toLowerCase() === agylbT3Shim.toLowerCase()
-          : agyBin === agylbT3Shim)
+        agylbT3Shims.some((shimPath) =>
+          process.platform === "win32"
+            ? agyBin.toLowerCase() === shimPath.toLowerCase()
+            : agyBin === shimPath
+        )
       ) {
         delete agyInst.config.binaryPath;
         const cfgKeys = Object.keys(agyInst.config).filter((k) => k !== "authMethod");

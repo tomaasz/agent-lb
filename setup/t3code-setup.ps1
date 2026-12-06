@@ -106,7 +106,10 @@ $ClaudeInstanceId = if ($InstancePrefix) { "$InstancePrefix-claude" } else { 'cl
 $CodexInstanceId = if ($InstancePrefix) { "$InstancePrefix-codex" } else { 'codex' }
 $AgyInstanceId = if ($InstancePrefix) { "$InstancePrefix-antigravity" } else { 'antigravity' }
 $agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $HomeDir '.local\share\agylb' }
-$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+$agylbT3Dir = Join-Path $agylbBase 't3'
+$agylbT3Exe = Join-Path $agylbT3Dir 'agy.exe'
+$agylbT3Cmd = Join-Path $agylbT3Dir 'agy.cmd'
+$agylbT3Shim = if (Test-Path -LiteralPath $agylbT3Exe -PathType Leaf) { $agylbT3Exe } else { $agylbT3Cmd }
 $hasAgylbT3Shim = Test-Path -LiteralPath $agylbT3Shim -PathType Leaf
 $UsageUrl = if ($InstancePrefix) {
 	$baseUsage = "$Url/api/t3code/usage?claudeInstanceId=$ClaudeInstanceId&codexInstanceId=$CodexInstanceId"

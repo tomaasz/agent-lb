@@ -1666,6 +1666,65 @@ class Phase10AgylbTests(unittest.TestCase):
         finally:
             pool.close()
 
+    def test_windows_t3_exe_distlib_builder_and_settings_migration(self):
+        spec = importlib.util.spec_from_file_location('install_agylb_mod', Path(__file__).with_name('install_agylb.py'))
+        inst_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inst_mod)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            target_py = root / "echo_agylb.py"
+            target_py.write_text(
+                "import json, os, sys\n"
+                "print(json.dumps({'shim': os.environ.get('AGYLB_T3_SHIM'), 'home': os.environ.get('AGYLB_REAL_HOME'), 'argv': sys.argv, 'file': __file__}))\n",
+                encoding="utf-8",
+            )
+            fake_pe = b"MZ\x90\x00FAKE_DISTLIB_LAUNCHER_STUB"
+            exe_bytes_1 = inst_mod.build_windows_t3_exe_distlib(r"C:\Program Files\Python313\python.exe", home, target_py, launcher_bytes=fake_pe)
+            exe_bytes_2 = inst_mod.build_windows_t3_exe_distlib(r"C:\Program Files\Python313\python.exe", home, target_py, launcher_bytes=fake_pe)
+            self.assertIsNotNone(exe_bytes_1)
+            self.assertEqual(exe_bytes_1, exe_bytes_2)  # Deterministic across re-installs
+            self.assertTrue(exe_bytes_1.startswith(fake_pe))
+            self.assertIn(b'#!"C:\\Program Files\\Python313\\python.exe"\n', exe_bytes_1)
+
+            # Python natively executes the appended zipapp payload (just like distlib's t64.exe invokes python.exe on the .exe).
+            exe_path = root / "agy.exe"
+            exe_path.write_bytes(exe_bytes_1)
+            run = subprocess.run(
+                [sys.executable, str(exe_path), "acp", "--gemini-dir", "/tmp/g", "--login"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            out = json.loads(run.stdout)
+            self.assertEqual(out["shim"], "1")
+            self.assertEqual(out["home"], str(home))
+            self.assertEqual(out["argv"], [str(target_py), "acp", "--gemini-dir", "/tmp/g", "--login"])
+            self.assertEqual(out["file"], str(target_py))
+
+            # T3 settings migration upgrades legacy t3/agy.cmd to t3/agy.exe without touching custom paths.
+            t3_settings = home / ".t3" / "userdata" / "settings.json"
+            t3_settings.parent.mkdir(parents=True)
+            old_cmd = home / ".local" / "share" / "agylb" / "t3" / "agy.cmd"
+            new_exe = home / ".local" / "share" / "agylb" / "t3" / "agy.exe"
+            t3_settings.write_text(json.dumps({
+                "providerInstances": {
+                    "antigravity": {"driver": "antigravity", "config": {"authMethod": "oauth-personal", "binaryPath": str(old_cmd)}},
+                    "custom-agy": {"driver": "antigravity", "config": {"authMethod": "oauth-personal", "binaryPath": "/opt/custom/agy"}},
+                }
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("T3CODE_HOME", None)
+                self.assertTrue(inst_mod.migrate_windows_t3_settings(home, old_cmd, new_exe))
+                self.assertFalse(inst_mod.migrate_windows_t3_settings(home, old_cmd, new_exe))  # Idempotent
+            migrated = json.loads(t3_settings.read_text(encoding="utf-8"))
+            self.assertEqual(migrated["providerInstances"]["antigravity"]["config"]["binaryPath"], str(new_exe))
+            self.assertEqual(migrated["providerInstances"]["custom-agy"]["config"]["binaryPath"], "/opt/custom/agy")
+
 
 if __name__ == '__main__':
     unittest.main()

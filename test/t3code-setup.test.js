@@ -526,9 +526,11 @@ describe('setup/t3code-setup.sh hardening, T3 settings merge, and rollback', () 
   it('configures T3 Code Antigravity provider when agylb T3 shim is installed and cleans it on uninstall', async () => {
     const setupPs1 = fs.readFileSync(path.resolve('setup/setup.ps1'), 'utf8');
     const t3Ps1 = fs.readFileSync(PS1_SCRIPT, 'utf8');
-    assert.ok(setupPs1.includes("t3') 'agy.cmd'"));
+    assert.ok(setupPs1.includes("'agy.exe'"));
+    assert.ok(setupPs1.includes("'agy.cmd'"));
     assert.ok(setupPs1.includes("'antigravity'"));
-    assert.ok(t3Ps1.includes("t3') 'agy.cmd'"));
+    assert.ok(t3Ps1.includes("'agy.exe'"));
+    assert.ok(t3Ps1.includes("'agy.cmd'"));
     assert.ok(t3Ps1.includes('agyInstanceId='));
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 't3code-agylb-'));

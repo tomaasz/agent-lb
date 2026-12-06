@@ -401,10 +401,15 @@ if ($Uninstall) {
 					}
 				}
 				$agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $homeDir '.local\share\agylb' }
-				$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+				$agylbT3Dir = Join-Path $agylbBase 't3'
+				$agylbT3Shims = @((Join-Path $agylbT3Dir 'agy.exe'), (Join-Path $agylbT3Dir 'agy.cmd'))
 				if ($t3['providerInstances'].ContainsKey('antigravity') -and ($t3['providerInstances']['antigravity'] -is [hashtable]) -and ($t3['providerInstances']['antigravity']['config'] -is [hashtable])) {
 					$agyBin = [string]$t3['providerInstances']['antigravity']['config']['binaryPath']
-					if ($agyBin -and $agyBin.Equals($agylbT3Shim, [System.StringComparison]::OrdinalIgnoreCase)) {
+					$matchesShim = $false
+					foreach ($shimCandidate in $agylbT3Shims) {
+						if ($agyBin -and $agyBin.Equals($shimCandidate, [System.StringComparison]::OrdinalIgnoreCase)) { $matchesShim = $true; break }
+					}
+					if ($matchesShim) {
 						$t3['providerInstances']['antigravity']['config'].Remove('binaryPath')
 						$cfgExtra = @($t3['providerInstances']['antigravity']['config'].Keys | Where-Object { $_ -ne 'authMethod' })
 						$instExtra = @($t3['providerInstances']['antigravity'].Keys | Where-Object { $_ -notin @('driver', 'enabled', 'config') })
@@ -994,7 +999,10 @@ if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
 		$t3Cfg['providerInstances']['codex'] = $prevCodex
 
 		$agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $homeDir '.local\share\agylb' }
-		$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+		$agylbT3Dir = Join-Path $agylbBase 't3'
+		$agylbT3Exe = Join-Path $agylbT3Dir 'agy.exe'
+		$agylbT3Cmd = Join-Path $agylbT3Dir 'agy.cmd'
+		$agylbT3Shim = if (Test-Path -LiteralPath $agylbT3Exe -PathType Leaf) { $agylbT3Exe } else { $agylbT3Cmd }
 		if (Test-Path -LiteralPath $agylbT3Shim -PathType Leaf) {
 			$prevAgy = if ($t3Cfg['providerInstances'].ContainsKey('antigravity') -and ($t3Cfg['providerInstances']['antigravity'] -is [hashtable])) { $t3Cfg['providerInstances']['antigravity'] } else { @{} }
 			$prevAgyCfg = if ($prevAgy.ContainsKey('config') -and ($prevAgy['config'] -is [hashtable])) { $prevAgy['config'] } else { @{} }

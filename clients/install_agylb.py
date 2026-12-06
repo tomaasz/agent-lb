@@ -3,11 +3,14 @@
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 POSIX_YOLO_SHIM = (
@@ -42,7 +45,20 @@ def install_file(path, content, mode):
             stream.write(content)
             if hasattr(os, 'fchmod'):
                 os.fchmod(stream.fileno(), mode)
-        os.replace(temporary, path)
+        try:
+            os.replace(temporary, path)
+        except PermissionError:
+            if os.name != 'nt' or not path.exists():
+                raise
+            # Windows blocks overwriting a running .exe in place, but allows renaming it aside.
+            old_path = path.with_name(path.name + '.old')
+            with contextlib.suppress(OSError):
+                if old_path.exists():
+                    old_path.unlink()
+            os.replace(path, old_path)
+            os.replace(temporary, path)
+            with contextlib.suppress(OSError):
+                old_path.unlink()
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -124,6 +140,180 @@ def windows_t3_shim(python_executable, home, agylb_py, encoding=None):
         return utf8_cmd.encode('utf-8')
 
 
+def _enquote_shebang_executable(executable):
+    if ' ' in executable and not (executable.startswith('"') and executable.endswith('"')):
+        return f'"{executable}"'
+    return executable
+
+
+def build_windows_t3_exe_distlib(python_executable, home, agylb_py, launcher_bytes=None):
+    """Build a native Windows .exe shim using PyPA's distlib console launcher.
+
+    T3 Code spawns Antigravity with `shell: false`, which rejects `.cmd` scripts on Windows.
+    Appending `#!<python>` + a tiny zipapp `__main__.py` to distlib's `t64.exe`/`t32.exe`
+    produces a real PE executable with zero external downloads and exact argv passthrough.
+    """
+    exe = python_executable or sys.executable or 'python'
+    home_str = str(home)
+    py_str = str(agylb_py)
+    if any(ch in val for val in (exe, home_str, py_str) for ch in ('\r', '\n', '\0')):
+        raise RuntimeError('Unsafe characters in installation path')
+    launcher = launcher_bytes
+    if launcher is None:
+        script_maker_cls = None
+        for mod_name in ('pip._vendor.distlib.scripts', 'distlib.scripts'):
+            try:
+                mod = __import__(mod_name, fromlist=['ScriptMaker'])
+                script_maker_cls = getattr(mod, 'ScriptMaker', None)
+                if script_maker_cls is not None:
+                    break
+            except Exception:
+                continue
+        if script_maker_cls is None:
+            return None
+        try:
+            maker = script_maker_cls(None, None)
+            launcher = maker._get_launcher('t')
+        except Exception:
+            return None
+    if not isinstance(launcher, (bytes, bytearray)) or not bytes(launcher).startswith(b'MZ'):
+        return None
+    shebang = f'#!{_enquote_shebang_executable(exe)}\n'.encode('utf-8')
+    main_py = (
+        'import os, runpy, sys\n'
+        "os.environ['AGYLB_T3_SHIM'] = '1'\n"
+        f"os.environ['AGYLB_REAL_HOME'] = {home_str!r}\n"
+        f'sys.argv[0] = {py_str!r}\n'
+        f"runpy.run_path({py_str!r}, run_name='__main__')\n"
+    ).encode('utf-8')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_STORED) as zf:
+        info = zipfile.ZipInfo(filename='__main__.py', date_time=(2026, 1, 1, 0, 0, 0))
+        zf.writestr(info, main_py)
+    return bytes(launcher) + shebang + buf.getvalue()
+
+
+def _cs_string_literal(value):
+    if any(ch in value for ch in ('\r', '\n', '\0')):
+        raise RuntimeError('Unsafe characters in installation path')
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def build_windows_t3_exe_csc(python_executable, home, agylb_py):
+    """Fallback native Windows .exe builder via built-in .NET Framework csc.exe."""
+    if os.name != 'nt':
+        return None
+    windir = Path(os.environ.get('WINDIR') or os.environ.get('SystemRoot') or r'C:\Windows')
+    csc = None
+    for sub in ('Microsoft.NET/Framework64/v4.0.30319/csc.exe', 'Microsoft.NET/Framework/v4.0.30319/csc.exe'):
+        candidate = windir / sub
+        if candidate.is_file():
+            csc = candidate
+            break
+    if csc is None:
+        return None
+    exe = python_executable or sys.executable or 'python'
+    cs_source = (
+        'using System;\n'
+        'using System.Diagnostics;\n'
+        'using System.Text;\n'
+        'internal static class AgylbT3Shim {\n'
+        '    private static string Quote(string arg) {\n'
+        '        if (arg.Length == 0) return "\\"\\"";\n'
+        '        bool need = false;\n'
+        '        foreach (char c in arg) { if (c == \' \' || c == \'\\t\' || c == \'\\"\') { need = true; break; } }\n'
+        '        if (!need) return arg;\n'
+        '        var sb = new StringBuilder();\n'
+        '        sb.Append(\'\\"\');\n'
+        '        int bs = 0;\n'
+        '        foreach (char c in arg) {\n'
+        '            if (c == \'\\\\\') { bs++; continue; }\n'
+        '            if (c == \'\\"\') { sb.Append(\'\\\\\', bs * 2 + 1); sb.Append(\'\\"\'); bs = 0; continue; }\n'
+        '            if (bs > 0) { sb.Append(\'\\\\\', bs); bs = 0; }\n'
+        '            sb.Append(c);\n'
+        '        }\n'
+        '        if (bs > 0) sb.Append(\'\\\\\', bs * 2);\n'
+        '        sb.Append(\'\\"\');\n'
+        '        return sb.ToString();\n'
+        '    }\n'
+        '    public static int Main(string[] args) {\n'
+        '        Console.CancelKeyPress += delegate(object s, ConsoleCancelEventArgs e) { e.Cancel = true; };\n'
+        '        var sb = new StringBuilder();\n'
+        f'        sb.Append(Quote({_cs_string_literal(str(agylb_py))}));\n'
+        '        foreach (string a in args) { sb.Append(\' \'); sb.Append(Quote(a)); }\n'
+        '        var psi = new ProcessStartInfo();\n'
+        f'        psi.FileName = {_cs_string_literal(exe)};\n'
+        '        psi.Arguments = sb.ToString();\n'
+        '        psi.UseShellExecute = false;\n'
+        '        psi.EnvironmentVariables["AGYLB_T3_SHIM"] = "1";\n'
+        f'        psi.EnvironmentVariables["AGYLB_REAL_HOME"] = {_cs_string_literal(str(home))};\n'
+        '        using (var p = Process.Start(psi)) {\n'
+        '            p.WaitForExit();\n'
+        '            return p.ExitCode;\n'
+        '        }\n'
+        '    }\n'
+        '}\n'
+    )
+    with tempfile.TemporaryDirectory(prefix='agylb-csc-') as tmpdir:
+        cs_path = Path(tmpdir) / 'shim.cs'
+        exe_path = Path(tmpdir) / 'agy.exe'
+        cs_path.write_text(cs_source, encoding='utf-8')
+        try:
+            res = subprocess.run(
+                [str(csc), '/nologo', '/target:exe', '/optimize+', f'/out:{exe_path}', str(cs_path)],
+                capture_output=True,
+                timeout=30,
+                check=False,
+            )
+            if res.returncode == 0 and exe_path.is_file():
+                data = exe_path.read_bytes()
+                if data.startswith(b'MZ'):
+                    return data
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return None
+
+
+def build_windows_t3_exe(python_executable, home, agylb_py):
+    return (
+        build_windows_t3_exe_distlib(python_executable, home, agylb_py)
+        or build_windows_t3_exe_csc(python_executable, home, agylb_py)
+    )
+
+
+def migrate_windows_t3_settings(home, old_shim_path, new_shim_path):
+    """Upgrade legacy Windows T3 settings binaryPath from t3\\agy.cmd to native t3\\agy.exe."""
+    raw_t3 = (os.environ.get('T3CODE_HOME') or '').strip()
+    t3_home = Path(raw_t3).expanduser() if raw_t3 else (home / '.t3')
+    settings_path = t3_home / 'userdata/settings.json'
+    if not settings_path.is_file() or settings_path.is_symlink():
+        return False
+    try:
+        data = json.loads(settings_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    instances = data.get('providerInstances')
+    if not isinstance(instances, dict):
+        return False
+    old_norm = os.path.normcase(os.path.normpath(str(old_shim_path)))
+    changed = False
+    for inst in instances.values():
+        if not isinstance(inst, dict):
+            continue
+        cfg = inst.get('config')
+        if not isinstance(cfg, dict):
+            continue
+        cur = cfg.get('binaryPath')
+        if isinstance(cur, str) and os.path.normcase(os.path.normpath(cur)) == old_norm:
+            cfg['binaryPath'] = str(new_shim_path)
+            changed = True
+    if changed:
+        install_file(settings_path, (json.dumps(data, indent=2) + '\n').encode('utf-8'), 0o600)
+    return changed
+
+
 def ensure_posix_path(home):
     updated = []
     for rc_name in ('.bashrc', '.zshrc', '.profile'):
@@ -190,11 +380,21 @@ def main():
     source_bytes = source.encode('utf-8')
     if os.name == 'nt':
         agylb_cmd, yolo_cmd = windows_shims(sys.executable)
-        t3_cmd = windows_t3_shim(sys.executable, home, bin_dir / 'agylb.py')
         install_file(bin_dir / 'agylb.py', source_bytes, 0o700)
         install_file(bin_dir / 'agylb.cmd', agylb_cmd, 0o700)
         install_file(bin_dir / 'agylb-yolo.cmd', yolo_cmd, 0o700)
-        install_file(t3_dir / 'agy.cmd', t3_cmd, 0o700)
+        t3_exe_bytes = build_windows_t3_exe(sys.executable, home, bin_dir / 'agylb.py')
+        if t3_exe_bytes:
+            t3_exe = t3_dir / 'agy.exe'
+            t3_cmd_old = t3_dir / 'agy.cmd'
+            install_file(t3_exe, t3_exe_bytes, 0o700)
+            migrate_windows_t3_settings(home, t3_cmd_old, t3_exe)
+            with contextlib.suppress(OSError):
+                if t3_cmd_old.is_file() and not t3_cmd_old.is_symlink():
+                    t3_cmd_old.unlink()
+        else:
+            t3_cmd = windows_t3_shim(sys.executable, home, bin_dir / 'agylb.py')
+            install_file(t3_dir / 'agy.cmd', t3_cmd, 0o700)
         ensure_windows_user_path(bin_dir)
     else:
         install_file(bin_dir / 'agylb', source_bytes, 0o700)
