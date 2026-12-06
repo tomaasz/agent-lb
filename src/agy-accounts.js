@@ -791,7 +791,7 @@ export class AgyAccountStore {
         }
       }
       const restrictions = ['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation'];
-      // Manual CLI readings are display telemetry. Keep them through normal polls in the same context.
+      // CLI quota readings are display telemetry. Keep them through polls in the same context.
       const previousCliQuota = !tierChanged && (!newPlan || sameContext) ? previous?.telemetry?.cliQuota : null;
       const staleCliContext = planOutdatedBySub &&
         (rawPlanEntry.data.tierId !== (oldPlan?.tierId || prevSubId) || (rawPlanEntry.data.projectId ?? null) !== (oldPlan?.projectId ?? null));

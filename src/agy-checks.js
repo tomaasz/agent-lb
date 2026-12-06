@@ -12,7 +12,7 @@ function timestamp(value) {
 // reset stops triggering checks as soon as a check has observed that reset.
 function quotaReset(diagnostics, after) {
   let reset = Infinity;
-  for (const name of ['models', 'quotaSummary']) {
+  for (const name of ['models', 'quotaSummary', 'cliQuota']) {
     const category = diagnostics?.telemetry?.[name];
     if (category?.stale || !Array.isArray(category?.data)) continue;
     for (const bucket of category.data) {
@@ -117,7 +117,7 @@ export class AgyCheckScheduler {
           // Never persist exception messages: OAuth transports can include tokens.
           result = { status: 'error', reason: 'probe_failed', checkedAt: this.now(), checks: {}, telemetry: {} };
         }
-        if (force && source === 'manual' && result.status === 'available' && this.readCliQuota) {
+        if (result.status === 'available' && this.readCliQuota) {
           const missing = missingAgyGeminiQuotaIds(result.telemetry?.quotaSummary);
           if (missing.length) {
             try {

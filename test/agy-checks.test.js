@@ -29,7 +29,7 @@ function fixture(accounts = [{ id: 'a', enabled: true }], probe = async () => ({
   return { store, scheduler, writes, batches, accounts, now: () => time, advance: ms => { time += ms; } };
 }
 
-test('only forced manual checks read missing Gemini windows from CLI, with the same account token', async () => {
+test('scheduled and manual checks read missing Gemini windows from CLI, skipping complete or restricted accounts', async () => {
   const weekly = { id: 'gemini-weekly', remainingFraction: 0.4 };
   const fiveHour = { id: 'gemini-5h', remainingFraction: 0.8 };
   let upstream = [weekly];
@@ -41,21 +41,23 @@ test('only forced manual checks read missing Gemini windows from CLI, with the s
     if (calls === 3) throw new Error('NEVER_OUTPUT');
     return [fiveHour, { ...weekly, remainingFraction: 0.1 }];
   });
-  await f.scheduler.run({ source: 'scheduled', force: true });
-  assert.equal(calls, 0);
-  await f.scheduler.run({ force: true });
+  await f.scheduler.run({ source: 'scheduled' });
   assert.equal(calls, 1);
   assert.deepEqual(f.writes.at(-1).result.telemetry.cliQuota, { observedAt: f.now(), data: [fiveHour] });
   assert.deepEqual(f.writes.at(-1).result.telemetry.quotaSummary.data, [weekly]);
   upstream = [];
   await f.scheduler.run({ force: true });
+  assert.equal(calls, 2);
   assert.equal(f.writes.at(-1).result.telemetry.cliQuota.data.length, 2);
   assert.equal((await f.scheduler.run({ force: true })).failed, 0);
+  assert.equal(calls, 3);
   assert.ok(!JSON.stringify(f.writes).includes('NEVER_OUTPUT'));
   upstream = [weekly, fiveHour];
+  await f.scheduler.run({ source: 'scheduled', force: true });
   await f.scheduler.run({ force: true });
   status = 'forbidden';
   upstream = [];
+  await f.scheduler.run({ source: 'scheduled', force: true });
   await f.scheduler.run({ force: true });
   assert.equal(calls, 3);
 });
