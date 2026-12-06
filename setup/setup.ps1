@@ -144,6 +144,28 @@ function Check-WslIntegration([string]$serverUrl) {
 	} catch {}
 }
 
+function Test-IsWindowsAdmin {
+	try {
+		$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+		$principal = New-Object Security.Principal.WindowsPrincipal($id)
+		return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+	} catch {
+		return $false
+	}
+}
+
+function Repair-AgylbWindowsAcl([string]$HomeDir) {
+	if (-not (Test-IsWindowsAdmin)) { return }
+	foreach ($rel in @('.config\agylb', '.local\share\agylb', '.local\bin')) {
+		$dir = Join-Path $HomeDir $rel
+		if (-not (Test-Path -LiteralPath $dir)) { continue }
+		try {
+			& takeown /F $dir /R /D Y 2>$null | Out-Null
+			& icacls $dir /reset /T /C 2>$null | Out-Null
+		} catch {}
+	}
+}
+
 function Backup-ConfigFile([string]$Path) {
 	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
 	$backup = "$Path.bak-agent-lb"
@@ -470,10 +492,20 @@ try {
 	$code = $null
 	if ($_.Exception.Response) { $code = [int]$_.Exception.Response.StatusCode }
 	switch ($code) {
-		401 { throw "Serwer odrzucił klucz (401). Podaj prawidłowy klucz stacji roboczej (znajdziesz go w panelu $Url)." }
-		403 { throw "Serwer odrzucił klucz (403). Podaj prawidłowy klucz stacji roboczej (znajdziesz go w panelu $Url)." }
+		401 {
+			Say "[Błąd] Serwer odrzucił klucz (401)."
+			Say "Co zrobić: otwórz panel $Url/dashboard/setup, skopiuj aktualny klucz stacji i uruchom instalator ponownie."
+			throw "Serwer odrzucił klucz (401)."
+		}
+		403 {
+			Say "[Błąd] Serwer odrzucił klucz (403)."
+			Say "Co zrobić: sprawdź w panelu $Url/dashboard/setup, czy stacja jest aktywna i nie wygasła, a następnie uruchom instalator ponownie."
+			throw "Serwer odrzucił klucz (403)."
+		}
 		default {
-			throw "Brak połączenia z $Url ($($_.Exception.Message)). Sprawdź połączenie sieciowe."
+			Say "[Błąd] Brak połączenia z $Url ($($_.Exception.Message))."
+			Say "Co zrobić: sprawdź sieć/VPN/firewall oraz czy adres $Url/health odpowiada w przeglądarce lub PowerShell (irm $Url/health)."
+			throw "Brak połączenia z $Url."
 		}
 	}
 }
@@ -668,6 +700,11 @@ if ($Test) {
 	}
 }
 
+if (Test-IsWindowsAdmin) {
+	Say "[Uwaga] Wykryto uruchomienie PowerShell jako Administrator. Zalecane jest zwykłe okno PowerShell; po instalacji agylb skrypt automatycznie zresetuje uprawnienia katalogów .config\agylb i .local\share\agylb dla bieżącego użytkownika."
+}
+
+$agylbOk = $false
 if ($WithAgylb) {
 	Say ""
 	Say "Instaluję agylb i agylb-yolo (wspólna pula kont Google)..."
@@ -682,6 +719,15 @@ if ($WithAgylb) {
 		} else {
 			& ([scriptblock]::Create((Invoke-RestMethod "$Url/agylb-setup.ps1"))) -Url $Url
 		}
+		Repair-AgylbWindowsAcl $homeDir
+		$agylbOk = $true
+	} catch {
+		$agylbOk = $false
+		Say ""
+		Say "[Uwaga] Instalacja agylb nie powiodła się. Wykonaj kroki naprawcze powyżej,"
+		if ($_.Exception.Message) { Say "        Powód: $($_.Exception.Message)" }
+		Say "        a następnie zainstaluj samo agylb z panelu $Url/dashboard/setup."
+		Say "        Kontynuuję konfigurację pozostałych narzędzi..."
 	} finally {
 		$env:AGENT_LB_API_KEY = $prevAgylbKey
 		$env:AGENT_LB_URL = $prevAgylbUrl
@@ -971,7 +1017,11 @@ if ($oldTsBackups.Count -gt 0) {
 }
 
 Say ""
-Say "=== Wdrożenie i konfiguracja zakończona sukcesem! ==="
+if ($WithAgylb -and -not $agylbOk) {
+	Say "=== Konfiguracja zakończona z uwagami (agylb wymaga naprawy — zobacz kroki powyżej) ==="
+} else {
+	Say "=== Wdrożenie i konfiguracja zakończona sukcesem! ==="
+}
 if (Get-Command claude -ErrorAction SilentlyContinue) {
 	$cv = try { & claude --version 2>$null } catch { "gotowy" }
 	Say "✔ Claude Code CLI: $cv -> uruchom 'claude'"
@@ -981,7 +1031,11 @@ if (Get-Command codex -ErrorAction SilentlyContinue) {
 	Say "✔ OpenAI Codex CLI: $cxv -> uruchom 'codex --profile codexlb' lub 'codex'"
 }
 if ($WithAgylb) {
-	Say "✔ AGY (pula Google): uruchom 'agylb' (standardowo) lub 'agylb-yolo' (bez pytań o akceptację)"
+	if ($agylbOk) {
+		Say "✔ AGY (pula Google): uruchom 'agylb' (standardowo) lub 'agylb-yolo' (bez pytań o akceptację)"
+	} else {
+		Say "✖ AGY (pula Google): nie zainstalowano — wykonaj kroki naprawcze powyżej i uruchom instalator agylb ponownie"
+	}
 }
 if ($configuredIdes.Count -gt 0) {
 	Say "✔ Edytory IDE: $($configuredIdes -join ', ') (rozszerzenie Claude Code skonfigurowane pod proxy)"

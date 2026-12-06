@@ -405,6 +405,7 @@ def child_environment(profile_home: Path) -> dict:
     }
     env["HOME"] = str(profile_home)
     env["USERPROFILE"] = str(profile_home)
+    env["GEMINI_HOME"] = str(profile_home / ".gemini")
     env["XDG_CONFIG_HOME"] = str(profile_home / '.config')
     env["XDG_CACHE_HOME"] = str(profile_home / '.cache')
     env["XDG_DATA_HOME"] = str(profile_home / '.local/share')
@@ -413,8 +414,15 @@ def child_environment(profile_home: Path) -> dict:
         if drive:
             env["HOMEDRIVE"] = drive
             env["HOMEPATH"] = tail or "\\"
-    # Keep AGY updates under the normal installation process.
-    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
+    # AGY CLI 1.5+ reads a single shared OS keyring entry (Windows Credential Manager,
+    # macOS Keychain, Linux Secret Service) unless it detects an SSH session. Setting
+    # SSH_CONNECTION + file-storage flags keeps every pool account isolated to its
+    # private profile_home token file instead of falling back to the host's personal login.
+    env["SSH_CONNECTION"] = env.get("SSH_CONNECTION") or "127.0.0.1 0 127.0.0.1 0"
+    env["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
+    env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    # Keep AGY updates under the normal installation process ("true" disables interactive auto-update).
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
     return env
 
 
@@ -1422,6 +1430,41 @@ def run_quota(
     return 0
 
 
+def _probe_dir_writable(path: Path) -> bool:
+    """Verify real filesystem write access (os.access misses Windows NTFS ACL denials)."""
+    try:
+        if not path.is_dir() or path.is_symlink():
+            return False
+    except OSError:
+        return False
+    probe = path / f".doctor-probe-{uuid.uuid4().hex}"
+    try:
+        fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        return True
+    except OSError:
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            probe.unlink(missing_ok=True)
+
+
+def _permission_error_message() -> str:
+    if os.name == "nt":
+        return (
+            "agylb: Brak uprawnień do lokalnego profilu (PermissionError).\n"
+            "Co zrobić (otwórz PowerShell jako Administrator, wykonaj poniższe komendy, potem wróć do zwykłego PowerShella):\n"
+            '  takeown /F "$env:USERPROFILE\\.config\\agylb" /R /D Y\n'
+            '  icacls "$env:USERPROFILE\\.config\\agylb" /reset /T /C\n'
+            '  takeown /F "$env:USERPROFILE\\.local\\share\\agylb" /R /D Y\n'
+            '  icacls "$env:USERPROFILE\\.local\\share\\agylb" /reset /T /C'
+        )
+    return (
+        "agylb: Brak uprawnień do lokalnego profilu (PermissionError). "
+        "Sprawdź właściciela i uprawnienia ~/.config/agylb oraz ~/.local/share/agylb."
+    )
+
+
 def run_doctor(
     args: list[str],
     command: str | None,
@@ -1454,13 +1497,19 @@ def run_doctor(
         except LauncherError:
             url_ok = False
     key_present = isinstance(key, str) and bool(key) and not any(c in key for c in "\r\n")
-    cfg_exists = config_path.is_file()
+    try:
+        cfg_exists = config_path.is_file()
+    except OSError:
+        cfg_exists = False
     cfg_perms_ok = True
     cfg_mode = None
     if cfg_exists and os.name != "nt":
-        mode_bits = stat.S_IMODE(config_path.stat().st_mode)
-        cfg_mode = oct(mode_bits)
-        cfg_perms_ok = (mode_bits & 0o077) == 0
+        try:
+            mode_bits = stat.S_IMODE(config_path.stat().st_mode)
+            cfg_mode = oct(mode_bits)
+            cfg_perms_ok = (mode_bits & 0o077) == 0
+        except OSError:
+            cfg_perms_ok = False
     config_check = {
         "ok": url_ok and key_present and cfg_perms_ok,
         "url": url,
@@ -1471,17 +1520,24 @@ def run_doctor(
         "mode": cfg_mode,
     }
 
-    profile_exists = profile.is_dir() and not profile.is_symlink()
-    profile_writable = profile_exists and os.access(profile, os.W_OK)
+    try:
+        profile_exists = profile.is_dir() and not profile.is_symlink()
+    except OSError:
+        profile_exists = False
+    profile_writable = _probe_dir_writable(profile) if profile_exists else False
     profile_perms_ok = True
     profile_mode = None
     if profile_exists and os.name != "nt":
-        p_bits = stat.S_IMODE(profile.stat().st_mode)
-        profile_mode = oct(p_bits)
-        profile_perms_ok = p_bits == 0o700
+        try:
+            p_bits = stat.S_IMODE(profile.stat().st_mode)
+            profile_mode = oct(p_bits)
+            profile_perms_ok = p_bits == 0o700
+        except OSError:
+            profile_perms_ok = False
     profile_check = {
         "ok": profile_exists and profile_writable and profile_perms_ok,
         "path": str(profile),
+        "writable": profile_writable,
         "mode": profile_mode,
     }
 
@@ -1574,6 +1630,8 @@ def run_doctor(
         print("Status limitów AGY: niedostępny")
     if not cfg_perms_ok:
         print(f"Uwaga: plik konfiguracji {config_path} ma zbyt szerokie uprawnienia ({cfg_mode}); zalecane 0o600.", file=sys.stderr)
+    if not profile_writable:
+        print(_permission_error_message(), file=sys.stderr)
     return 0 if overall_ok else 1
 
 
@@ -1614,10 +1672,11 @@ def main(args: list[str] | None = None) -> int:
                 raise
             url, key = None, None
         root = Path(os.environ.get("AGYLB_HOME", real_home / ".local/share/agylb")).expanduser().resolve()
-        private_dir(root)
         workspace_id = hashlib.sha256(str(Path.cwd().resolve()).encode()).hexdigest()[:24]
         profile = root / "workspaces" / workspace_id
-        private_dir(profile)
+        with contextlib.suppress(PermissionError):
+            private_dir(root)
+            private_dir(profile)
         return run_doctor(args, command, profile, url, key, config_path)
 
     command = find_agy_command(real_home)
@@ -1729,6 +1788,9 @@ if __name__ == "__main__":
                     continue
                 os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve())])
             sys.exit(result)
+    except PermissionError:
+        print(_permission_error_message(), file=sys.stderr)
+        sys.exit(1)
     except (LauncherError, OSError, ValueError) as exc:
         # Do not print raw network/config errors: they may contain credentials.
         print(f"agylb: {exc if isinstance(exc, LauncherError) else 'Błąd lokalnego profilu; sprawdź uprawnienia i konfigurację.'}", file=sys.stderr)

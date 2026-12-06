@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pty
@@ -250,11 +251,17 @@ else:
         self.assertEqual(self.pool.requests, [])
 
     def test_child_environment_isolates_xdg_and_station_key(self):
-        with patch.dict(os.environ, {'AGENT_LB_API_KEY': 'private', 'agent_lb_api_key': 'private2', 'AGYLB_SKIP_PERMISSIONS': '1', 'XDG_CONFIG_HOME': '/original', 'USERPROFILE': '/original'}):
+        with patch.dict(os.environ, {'AGENT_LB_API_KEY': 'private', 'agent_lb_api_key': 'private2', 'AGYLB_SKIP_PERMISSIONS': '1', 'XDG_CONFIG_HOME': '/original', 'USERPROFILE': '/original'}, clear=False):
+            os.environ.pop('SSH_CONNECTION', None)
             env = agylb.child_environment(Path('/private/profile'))
         self.assertEqual(env['HOME'], '/private/profile')
         self.assertEqual(env['USERPROFILE'], '/private/profile')
+        self.assertEqual(env['GEMINI_HOME'], '/private/profile/.gemini')
         self.assertEqual(env['XDG_CONFIG_HOME'], '/private/profile/.config')
+        self.assertEqual(env['SSH_CONNECTION'], '127.0.0.1 0 127.0.0.1 0')
+        self.assertEqual(env['AGY_ACP_FORCE_FILE_STORAGE'], '1')
+        self.assertEqual(env['AGY_CLI_FORCE_FILE_TOKEN_STORAGE'], '1')
+        self.assertEqual(env['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true')
         self.assertNotIn('AGENT_LB_API_KEY', env)
         self.assertNotIn('agent_lb_api_key', env)
         self.assertNotIn('AGYLB_SKIP_PERMISSIONS', env)
@@ -1430,6 +1437,46 @@ class Phase10AgylbTests(unittest.TestCase):
         self.assertEqual(agylb.normalize_resume_args(["-r=conv-789"]), (["-r=conv-789"], True, "conv-789"))
         self.assertEqual(agylb.normalize_resume_args(["-c"]), (["-c"], True, None))
         self.assertEqual(agylb.normalize_resume_args(["--model", "opus"]), (["--model", "opus"], False, None))
+
+    def test_permission_error_message_and_probe_dir_writable(self):
+        with patch.object(agylb.os, "name", "nt"):
+            msg = agylb._permission_error_message()
+            self.assertIn(r'takeown /F "$env:USERPROFILE\.config\agylb" /R /D Y', msg)
+            self.assertIn(r'icacls "$env:USERPROFILE\.config\agylb" /reset /T /C', msg)
+            self.assertIn(r'takeown /F "$env:USERPROFILE\.local\share\agylb" /R /D Y', msg)
+            self.assertIn(r'icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C', msg)
+        with patch.object(agylb.os, "name", "posix"):
+            msg = agylb._permission_error_message()
+            self.assertIn("~/.config/agylb", msg)
+            self.assertIn("~/.local/share/agylb", msg)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "profile"
+            p.mkdir()
+            self.assertTrue(agylb._probe_dir_writable(p))
+            with patch.object(agylb.os, "open", side_effect=PermissionError(13, "denied")):
+                self.assertFalse(agylb._probe_dir_writable(p))
+            with patch.object(Path, "is_dir", side_effect=PermissionError(13, "denied")):
+                self.assertFalse(agylb._probe_dir_writable(p))
+
+    def test_doctor_json_survives_unreadable_profile_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            cfg = base / "config.json"
+            cfg.write_text('{"url":"http://127.0.0.1:1","apiKey":"k"}', encoding="utf-8")
+            profile = base / "locked" / "profile"
+            buf = io.StringIO()
+            with (
+                patch.object(Path, "is_dir", side_effect=PermissionError(13, "denied")),
+                patch.object(agylb, "pool_request", return_value={}),
+                patch.object(agylb, "pool_json_request", return_value={"accounts": []}),
+                contextlib.redirect_stdout(buf),
+            ):
+                code = agylb.run_doctor(["doctor", "--json"], "agy", profile, "http://127.0.0.1:1", "k", cfg)
+            self.assertEqual(code, 1)
+            report = json.loads(buf.getvalue())
+            self.assertFalse(report["ok"])
+            self.assertFalse(report["checks"]["profileDir"]["ok"])
+            self.assertFalse(report["checks"]["profileDir"]["writable"])
 
 
 if __name__ == '__main__':

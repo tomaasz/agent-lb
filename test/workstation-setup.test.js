@@ -56,8 +56,15 @@ test('dashboard setup UI exposes agylb and agylb-yolo for POSIX and Windows Powe
   assert.match(html, /id="cmdSetupAgylbPs"/);
   assert.match(html, /id="btnCopySetupAgylbPs"/);
   assert.match(html, /id="setupAgylbIncludedPs"/);
+  assert.match(html, /id="setupPsCopyHint"/);
+  assert.match(html, /id="setupPsTroubleshoot"/);
+  assert.match(html, /id="quickPsHint"/);
+  assert.match(html, /takeown \/F/);
+  assert.match(html, /icacls/);
   assert.match(html, /agylb-yolo/);
   assert.equal((html.match(/\bsetupAgylbCopyPs:/g) || []).length, 2, 'setupAgylbCopyPs in PL and EN');
+  assert.equal((html.match(/\bsetupPsTroubleshootSummary:/g) || []).length, 2, 'setupPsTroubleshootSummary in PL and EN');
+  assert.equal((html.match(/\bsetupPsQuickHint:/g) || []).length, 2, 'setupPsQuickHint in PL and EN');
   assert.match(html, /workstationSetupCommand\(hostUrl, '\/setup\.ps1', 'ps', includeAgylb\)/);
   assert.match(html, /if \(setupAgylbUserChoice === null\) agylbCheckbox\.checked = true;/);
 });
@@ -90,7 +97,12 @@ test('public agylb routes serve only whitelisted code and refuse other platforms
     assert.equal(psInstaller.status, 200);
     const psBody = await psInstaller.text();
     assert.match(psBody, /Install interactive agylb and agylb-yolo on Windows/);
+    assert.match(psBody, /os\.name == ''nt''/);
     assert.doesNotMatch(psBody, /\bexit \$LASTEXITCODE\b/);
+    const setupPsRes = await fetch(base + '/setup.ps1');
+    const setupPsBody = await setupPsRes.text();
+    assert.match(setupPsBody, /\$agylbOk = \$false/);
+    assert.match(setupPsBody, /Wykonaj kroki naprawcze powyżej/);
     assert.equal((await fetch(base + '/agylb-setup.js')).status, 404);
     assert.notEqual((await fetch(base + '/clients/config.json')).status, 200);
   } finally {
@@ -292,6 +304,27 @@ test('agylb-setup.sh and agylb-setup.ps1 reject tampered payloads via SHA-256 be
         assert.ok(!error.stderr.includes('tc-private-test'), 'diagnostic error must never leak station key');
         return true;
       });
+    }
+
+    // 5. Windows PS bootstrap gives actionable takeown/icacls recovery steps on PermissionError (non-root)
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const hPerm = await makeHome('agylb-setup.ps1-perm-fail');
+      const lockedBin = path.join(hPerm.home, '.local', 'bin');
+      await fs.chmod(lockedBin, 0o500);
+      try {
+        mode = 'valid';
+        await assert.rejects(run('python3', [psPyPath], { env: hPerm.env, timeout: 30000 }), error => {
+          assert.match(error.stderr, /\[etap=install, typ=PermissionError/);
+          assert.match(error.stderr, /Co zrobić:/);
+          assert.match(error.stderr, /takeown \/F "/);
+          assert.match(error.stderr, /icacls ".*" \/reset \/T \/C/);
+          assert.ok(error.stderr.includes(lockedBin), 'should print target directory path');
+          assert.ok(!error.stderr.includes('tc-private-test'), 'permission hint must never leak station key');
+          return true;
+        });
+      } finally {
+        await fs.chmod(lockedBin, 0o700);
+      }
     }
   } finally {
     await new Promise(resolve => server.close(resolve));

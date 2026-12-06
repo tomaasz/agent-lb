@@ -1910,6 +1910,8 @@
     if (agyDenied) cmd = '# agylb: ta stacja nie ma dostępu do puli Google.';
     var quickCopy = document.getElementById('btnQuickCopyCmd');
     if (quickCopy) quickCopy.disabled = agyDenied || unsupportedPs;
+    var quickPsHint = document.getElementById('quickPsHint');
+    if (quickPsHint) quickPsHint.style.display = currentQuickTab === 'ps' ? '' : 'none';
     if (codeEl) {
       codeEl.textContent = cmd;
       codeEl.dataset.fullCmd = cmd;

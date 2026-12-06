@@ -443,6 +443,10 @@
             </div>
             <a href="https://github.com/tomaasz/agent-lb" target="_blank" rel="noopener" class="login-link"><span data-i18n="githubGuide">instrukcja GitHub</span><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-external"></use></svg></a>
           </div>
+          <div id="quickPsHint" class="quick-station-meta mt-2" style="display:none;">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg>
+            <span data-i18n="setupPsQuickHint">Windows PowerShell: kliknij przycisk „Kopiuj” (ręczne zaznaczanie może zawinąć linię i wywołać błąd po &amp;) i uruchom w zwykłym oknie PowerShell (nie jako Administrator). Przy błędzie uprawnień na .config\agylb lub .local\share\agylb uruchom w PowerShell jako Administrator: takeown /F ... /R /D Y oraz icacls ... /reset /T /C (szczegóły w sekcji problemów poniżej).</span>
+          </div>
           <details class="quick-details">
             <summary data-i18n="quickToolOptional">Pojedyncze narzędzie lub eksport ENV (opcjonalnie)</summary>
             <div class="row-tight mt-2">
@@ -798,6 +802,7 @@
             <div class="code-box">
               <code class="mono code-block fw-semibold" id="cmdSetupPowershellMain"></code>
             </div>
+            <p class="quick-station-meta" id="setupPsCopyHint" data-i18n="setupPsCopyHint">Skopiuj klucz stacji i użyj przycisku „Kopiuj polecenie” (nie zaznaczaj ręcznie — zawinięcie linii psuje operator &amp;). Uruchom w zwykłym oknie PowerShell (nie jako Administrator); polecenie poprosi o wklejenie klucza i nie zapisze go w historii.</p>
             <div class="setup-feature-grid quick-station-meta">
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Claude Code</span> (CLI + VS Code / Cursor / Windsurf / VSCodium / Antigravity)</div>
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">OpenAI Codex</span> (CLI + config.toml + VS Code)</div>
@@ -805,6 +810,36 @@
               <div id="setupAgylbIncludedPs" class="text-ok" style="display:none;"><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> agylb + agylb-yolo — natywnie na Windows (PATH + bez pytań o akceptację)</div>
             </div>
           </div>
+
+          <details class="setup-details" id="setupPsTroubleshoot">
+            <summary>
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-alert"></use></svg> <span data-i18n="setupPsTroubleshootSummary">Problemy w Windows / PowerShell? Co zrobić, aby zadziałało</span>
+            </summary>
+            <div class="stack-compact mt-3 quick-station-meta">
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="setupPsHelpSyntaxTitle">1. Błąd składni (ParserError / Brak wyrażenia po „&amp;”):</div>
+                <div data-i18n="setupPsHelpSyntaxBody">Użyj przycisku „Kopiuj polecenie” zamiast zaznaczać tekst ręcznie — zawinięcie długiej linii w wąskim oknie terminala przerywa polecenie po znaku &amp;.</div>
+              </div>
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="setupPsHelpPermTitle">2. Odmowa dostępu (PermissionError / Błąd lokalnego profilu agylb):</div>
+                <div data-i18n="setupPsHelpPermBody">Otwórz nowe okno PowerShell jako Administrator (PPM -&gt; Uruchom jako administrator), wykonaj poniższe komendy, zamknij okno Administratora i wróć do zwykłego PowerShella:</div>
+                <div class="code-box">
+                  <pre class="mono code-pre">takeown /F "$env:USERPROFILE\.config\agylb" /R /D Y
+icacls "$env:USERPROFILE\.config\agylb" /reset /T /C
+takeown /F "$env:USERPROFILE\.local\share\agylb" /R /D Y
+icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
+                </div>
+              </div>
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="setupPsHelpDepsTitle">3. Brak Pythona 3.8+ lub agy (wymagane przez agylb):</div>
+                <div data-i18n="setupPsHelpDepsBody">Zainstaluj natywnego Pythona dla Windows (winget install Python.Python.3.12) oraz Antigravity CLI (agy), a następnie otwórz nowe okno PowerShell i uruchom instalator ponownie.</div>
+              </div>
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="setupPsHelpPathTitle">4. Polecenie nie jest rozpoznawane po instalacji:</div>
+                <div data-i18n="setupPsHelpPathBody">Zamknij i otwórz nowe okno PowerShell lub VS Code, aby wczytały zaktualizowane zmienne środowiskowe i PATH (dla agylb: %USERPROFILE%\.local\bin).</div>
+              </div>
+            </div>
+          </details>
 
           <details class="setup-details">
             <summary>
