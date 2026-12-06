@@ -1478,6 +1478,171 @@ class Phase10AgylbTests(unittest.TestCase):
             self.assertFalse(report["checks"]["profileDir"]["ok"])
             self.assertFalse(report["checks"]["profileDir"]["writable"])
 
+    def test_t3_shim_installer_and_find_agy_command_avoids_self_recursion(self):
+        installer_spec = importlib.util.spec_from_file_location("install_agylb", SCRIPT.with_name("install_agylb.py"))
+        installer = importlib.util.module_from_spec(installer_spec)
+        installer_spec.loader.exec_module(installer)
+        win_cmd = installer.windows_t3_shim(r"C:\Python312\python.exe", Path(r"C:\Users\alice"), Path(r"C:\Users\alice\.local\bin\agylb.py"), encoding="utf-8").decode("utf-8")
+        self.assertIn('set "AGYLB_T3_SHIM=1"', win_cmd)
+        self.assertIn(r'set "AGYLB_REAL_HOME=C:\Users\alice"', win_cmd)
+        self.assertIn(r'"C:\Python312\python.exe" "C:\Users\alice\.local\bin\agylb.py" %*', win_cmd)
+        win_utf8 = installer.windows_t3_shim(r"C:\Python312\python.exe", Path(r"C:\Users\Łukasz"), Path(r"C:\Users\Łukasz\.local\bin\agylb.py"), encoding="cp437").decode("utf-8")
+        self.assertIn("chcp 65001 >nul", win_utf8)
+        self.assertIn(r'set "AGYLB_REAL_HOME=C:\Users\Łukasz"', win_utf8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            gdir = Path(tmp) / "gdir"
+            gdir.mkdir()
+            for bad in ("../escape", r"C:\escape", "D:escape"):
+                with self.assertRaises(agylb.LauncherError):
+                    agylb._parse_acp_paths(["acp", "--gemini-dir", str(gdir), "--app-data-dir", bad], Path(tmp))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            t3_dir = home / ".local/share/agylb/t3"
+            t3_dir.mkdir(parents=True)
+            t3_shim = t3_dir / "agy"
+            t3_shim.write_bytes(installer.posix_t3_shim(home, home / ".local/bin/agylb"))
+            t3_shim.chmod(0o700)
+            real_bin = home / "realbin"
+            real_bin.mkdir()
+            real_agy = real_bin / "agy"
+            real_agy.write_text("#!/bin/sh\necho 1.5.25\n", encoding="utf-8")
+            real_agy.chmod(0o700)
+            with patch.dict(os.environ, {"PATH": f"{t3_dir}{os.pathsep}{real_bin}", "AGYLB_HOME": str(home / ".local/share/agylb")}, clear=False):
+                os.environ.pop("AGYLB_COMMAND", None)
+                found = agylb.find_agy_command(home)
+            self.assertEqual(Path(found).resolve(), real_agy.resolve())
+
+    def test_t3_acp_version_usage_and_quota_reporting(self):
+        pool = Pool()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                real_home = root / "real_home"
+                real_home.mkdir()
+                fake_agy = root / "fake_agy.py"
+                fake_agy.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, os, sys\n"
+                    "from pathlib import Path\n"
+                    "args = sys.argv[1:]\n"
+                    "assert 'AGENT_LB_API_KEY' not in os.environ\n"
+                    "assert os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE') == 'true'\n"
+                    "assert os.environ.get('AGY_ACP_FORCE_FILE_STORAGE') == '1'\n"
+                    "assert os.environ.get('SSH_CONNECTION')\n"
+                    "if args == ['--version']:\n"
+                    "    print('1.5.25')\n"
+                    "    sys.exit(0)\n"
+                    "if args == ['acp', '--help']:\n"
+                    "    print('Usage: agy acp')\n"
+                    "    sys.exit(0)\n"
+                    "if args[:1] == ['usage']:\n"
+                    "    print(json.dumps({'status': 'SUCCESS', 'home': os.environ.get('HOME')}))\n"
+                    "    sys.exit(0)\n"
+                    "if args[:1] == ['acp']:\n"
+                    "    gdir = Path(os.environ['GEMINI_HOME'])\n"
+                    "    tok_path = gdir / 'antigravity-acp' / 'antigravity-oauth-token'\n"
+                    "    tok = json.loads(tok_path.read_text(encoding='utf-8'))['token']['refresh_token']\n"
+                    "    if os.environ.get('FAKE_REFRESH') == '1':\n"
+                    "        tok_path.write_text(json.dumps({'token': {'refresh_token': 'refreshed-acp-token'}}), encoding='utf-8')\n"
+                    "    req = sys.stdin.readline().strip()\n"
+                    "    print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'token': tok, 'echo': req}), flush=True)\n"
+                    "    if os.environ.get('FAKE_QUOTA') == '1':\n"
+                    "        sys.stderr.write('RESOURCE_EXHAUSTED (code 429): quota exhausted. Resets in 2h30m\\n')\n"
+                    "        sys.stderr.flush()\n"
+                    "    sys.exit(0)\n"
+                    "sys.exit(2)\n",
+                    encoding="utf-8",
+                )
+                fake_agy.chmod(0o700)
+                base_env = {
+                    **os.environ,
+                    "HOME": str(real_home),
+                    "AGYLB_REAL_HOME": str(real_home),
+                    "AGYLB_T3_SHIM": "1",
+                    "AGYLB_COMMAND": str(fake_agy),
+                    "AGENT_LB_URL": pool.url,
+                    "AGENT_LB_API_KEY": "station-secret",
+                }
+
+                # 1. --version under T3 shim returns agy version (1.5.25), not agylb VERSION
+                ver = subprocess.run([sys.executable, str(SCRIPT), "--version"], env=base_env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(ver.returncode, 0, ver.stderr)
+                self.assertEqual(ver.stdout.strip(), "1.5.25")
+
+                # 2. acp --help passes through without touching pool
+                hlp = subprocess.run([sys.executable, str(SCRIPT), "acp", "--help"], env=base_env, capture_output=True, text=True, timeout=10)
+                self.assertEqual(hlp.returncode, 0, hlp.stderr)
+                self.assertIn("Usage: agy acp", hlp.stdout)
+                self.assertEqual(pool.requests, [])
+
+                # 3. usage --json preserves T3's synthetic HOME while still finding AGYLB_REAL_HOME
+                usage_home = root / "usage_home"
+                usage_home.mkdir()
+                usg = subprocess.run(
+                    [sys.executable, str(SCRIPT), "usage", "--json"],
+                    env={**base_env, "HOME": str(usage_home)},
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(usg.returncode, 0, usg.stderr)
+                self.assertEqual(json.loads(usg.stdout), {"status": "SUCCESS", "home": str(usage_home)})
+
+                # 4. acp seeds token from AgentLB pool, keeps stdout pure JSON-RPC, allows --log-file, preserves refreshed token
+                t3_profile = root / "t3_antigravity_profile"
+                acp_cmd = [
+                    sys.executable, str(SCRIPT), "acp",
+                    "--gemini-dir", str(t3_profile),
+                    "--app-data-dir", "antigravity-acp",
+                    "--log-file", str(root / "t3.log"),
+                ]
+                run1 = subprocess.run(
+                    acp_cmd,
+                    input='{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
+                    env={**base_env, "FAKE_REFRESH": "1"},
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(run1.returncode, 0, run1.stderr)
+                msg1 = json.loads(run1.stdout)
+                self.assertEqual(msg1["token"], "secret-account-a")
+
+                # Same account returned again -> refreshed token preserved on disk
+                run2 = subprocess.run(
+                    acp_cmd,
+                    input='{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
+                    env={**base_env, "FAKE_QUOTA": "1"},
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(run2.returncode, 0, run2.stderr)
+                msg2 = json.loads(run2.stdout)
+                self.assertEqual(msg2["token"], "refreshed-acp-token")
+                self.assertIn("RESOURCE_EXHAUSTED", run2.stderr)
+                quota_reports = [body for path, _k, body in pool.requests if path == "/agy/quota"]
+                self.assertEqual(len(quota_reports), 1)
+                self.assertEqual(quota_reports[0]["accountId"], "account-a")
+                self.assertEqual(quota_reports[0]["resetSeconds"], 9000.0)
+
+                # After quota report, pool returns account-b -> token file rotates cleanly
+                run3 = subprocess.run(
+                    acp_cmd,
+                    input='{"jsonrpc":"2.0","id":1,"method":"initialize"}\n',
+                    env=base_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(run3.returncode, 0, run3.stderr)
+                msg3 = json.loads(run3.stdout)
+                self.assertEqual(msg3["token"], "secret-account-b")
+        finally:
+            pool.close()
+
 
 if __name__ == '__main__':
     unittest.main()

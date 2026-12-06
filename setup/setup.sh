@@ -353,6 +353,16 @@ if os.path.isfile(t3_cfg):
                         if len(new_env) != len(inst['environment']):
                             inst['environment'] = new_env
                             changed = True
+                agylb_base = (os.environ.get('AGYLB_HOME') or '').strip().rstrip('/') or os.path.join(home, '.local', 'share', 'agylb')
+                agylb_t3_shim = os.path.join(agylb_base, 't3', 'agy')
+                agy_inst = instances.get('antigravity')
+                if isinstance(agy_inst, dict) and isinstance(agy_inst.get('config'), dict) and agy_inst['config'].get('binaryPath') == agylb_t3_shim:
+                    agy_inst['config'].pop('binaryPath', None)
+                    cfg_extra = [k for k in agy_inst['config'] if k != 'authMethod']
+                    inst_extra = [k for k in agy_inst if k not in ('driver', 'enabled', 'config')]
+                    if not cfg_extra and not inst_extra:
+                        instances.pop('antigravity', None)
+                    changed = True
             if changed:
                 write_atomic(t3_cfg, json.dumps(data, indent=2) + '\n')
     except Exception:
@@ -1342,6 +1352,24 @@ next_codex['environment'] = upsert_env(prev_codex.get('environment'), [
     {'name': 'CODEX_LB_API_KEY', 'value': key, 'sensitive': True},
 ])
 settings['providerInstances']['codex'] = next_codex
+
+agylb_base = (os.environ.get('AGYLB_HOME') or '').strip().rstrip('/') or os.path.join(home, '.local', 'share', 'agylb')
+agylb_t3_shim = os.path.join(agylb_base, 't3', 'agy')
+if os.path.isfile(agylb_t3_shim):
+    prev_agy = settings['providerInstances'].get('antigravity')
+    if not isinstance(prev_agy, dict):
+        prev_agy = {}
+    prev_agy_cfg = prev_agy.get('config')
+    if not isinstance(prev_agy_cfg, dict):
+        prev_agy_cfg = {}
+    next_agy = dict(prev_agy)
+    next_agy['driver'] = 'antigravity'
+    next_agy['enabled'] = True
+    next_agy_cfg = dict(prev_agy_cfg)
+    next_agy_cfg['authMethod'] = 'oauth-personal'
+    next_agy_cfg['binaryPath'] = agylb_t3_shim
+    next_agy['config'] = next_agy_cfg
+    settings['providerInstances']['antigravity'] = next_agy
 
 if not isinstance(settings.get('textGenerators'), dict):
     settings['textGenerators'] = {}

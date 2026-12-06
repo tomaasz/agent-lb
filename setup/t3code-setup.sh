@@ -151,11 +151,18 @@ T3_HOME="${T3_HOME%/}"
 
 CLAUDE_INSTANCE_ID="claudeAgent"
 CODEX_INSTANCE_ID="codex"
+AGY_INSTANCE_ID="antigravity"
+AGYLB_BASE="${AGYLB_HOME:-$HOME/.local/share/agylb}"
+AGYLB_T3_SHIM="${AGYLB_BASE%/}/t3/agy"
 USAGE_URL="$URL/api/t3code/usage"
 if [ -n "$INSTANCE_PREFIX" ]; then
   CLAUDE_INSTANCE_ID="${INSTANCE_PREFIX}-claude"
   CODEX_INSTANCE_ID="${INSTANCE_PREFIX}-codex"
+  AGY_INSTANCE_ID="${INSTANCE_PREFIX}-antigravity"
   USAGE_URL="$URL/api/t3code/usage?claudeInstanceId=${CLAUDE_INSTANCE_ID}&codexInstanceId=${CODEX_INSTANCE_ID}"
+  if [ -f "$AGYLB_T3_SHIM" ]; then
+    USAGE_URL="${USAGE_URL}&agyInstanceId=${AGY_INSTANCE_ID}"
+  fi
 fi
 
 curl_escape() {
@@ -610,6 +617,8 @@ if command -v node >/dev/null 2>&1; then
   T3_OAUTH_SESSION="$OAUTH_SESSION" \
   T3_CLAUDE_ID="$CLAUDE_INSTANCE_ID" \
   T3_CODEX_ID="$CODEX_INSTANCE_ID" \
+  T3_AGY_ID="$AGY_INSTANCE_ID" \
+  T3_AGY_SHIM="$AGYLB_T3_SHIM" \
   T3_USAGE_URL="$USAGE_URL" \
   T3_PREFIX="$INSTANCE_PREFIX" \
   node - << 'EOF'
@@ -623,6 +632,8 @@ const key = process.env.T3_KEY;
 const isOAuth = process.env.T3_OAUTH_SESSION === '1';
 const claudeId = process.env.T3_CLAUDE_ID;
 const codexId = process.env.T3_CODEX_ID;
+const agyId = process.env.T3_AGY_ID;
+const agyShim = process.env.T3_AGY_SHIM || '';
 const usageUrl = process.env.T3_USAGE_URL;
 const prefix = process.env.T3_PREFIX || '';
 
@@ -733,6 +744,29 @@ settings.providerInstances[codexId] = {
   environment: upsertEnvList(prevCodex.environment, codexUpdates),
 };
 
+// Antigravity (agylb) provider instance when T3 shim is installed
+if (agyShim && fs.existsSync(agyShim)) {
+  const prevAgy =
+    settings.providerInstances[agyId] && typeof settings.providerInstances[agyId] === 'object' && !Array.isArray(settings.providerInstances[agyId])
+      ? settings.providerInstances[agyId]
+      : {};
+  const prevAgyCfg =
+    prevAgy.config && typeof prevAgy.config === 'object' && !Array.isArray(prevAgy.config)
+      ? prevAgy.config
+      : {};
+  settings.providerInstances[agyId] = {
+    ...prevAgy,
+    driver: 'antigravity',
+    ...(prefix && !prevAgy.displayName ? { displayName: 'Antigravity (AgentLB)' } : {}),
+    enabled: true,
+    config: {
+      ...prevAgyCfg,
+      authMethod: 'oauth-personal',
+      binaryPath: agyShim,
+    },
+  };
+}
+
 // Text generator (OpenAI-compatible) for thread titles, commit messages, PR descriptions
 settings.textGenerators =
   settings.textGenerators && typeof settings.textGenerators === 'object' && !Array.isArray(settings.textGenerators)
@@ -778,6 +812,8 @@ else
   T3_OAUTH_SESSION="$OAUTH_SESSION" \
   T3_CLAUDE_ID="$CLAUDE_INSTANCE_ID" \
   T3_CODEX_ID="$CODEX_INSTANCE_ID" \
+  T3_AGY_ID="$AGY_INSTANCE_ID" \
+  T3_AGY_SHIM="$AGYLB_T3_SHIM" \
   T3_USAGE_URL="$USAGE_URL" \
   T3_PREFIX="$INSTANCE_PREFIX" \
   python3 - << 'EOF'
@@ -789,6 +825,8 @@ key = os.environ["T3_KEY"]
 is_oauth = os.environ.get("T3_OAUTH_SESSION") == "1"
 claude_id = os.environ["T3_CLAUDE_ID"]
 codex_id = os.environ["T3_CODEX_ID"]
+agy_id = os.environ["T3_AGY_ID"]
+agy_shim = os.environ.get("T3_AGY_SHIM") or ""
 usage_url = os.environ["T3_USAGE_URL"]
 prefix = os.environ.get("T3_PREFIX") or ""
 
@@ -888,6 +926,24 @@ if prefix and not next_codex.get("displayName"):
 next_codex["enabled"] = True
 next_codex["environment"] = upsert_env_list(prev_codex.get("environment"), codex_updates)
 settings["providerInstances"][codex_id] = next_codex
+
+if agy_shim and os.path.isfile(agy_shim):
+    prev_agy = settings["providerInstances"].get(agy_id)
+    if not isinstance(prev_agy, dict):
+        prev_agy = {}
+    prev_agy_cfg = prev_agy.get("config")
+    if not isinstance(prev_agy_cfg, dict):
+        prev_agy_cfg = {}
+    next_agy = dict(prev_agy)
+    next_agy["driver"] = "antigravity"
+    if prefix and not next_agy.get("displayName"):
+        next_agy["displayName"] = "Antigravity (AgentLB)"
+    next_agy["enabled"] = True
+    next_agy_cfg = dict(prev_agy_cfg)
+    next_agy_cfg["authMethod"] = "oauth-personal"
+    next_agy_cfg["binaryPath"] = agy_shim
+    next_agy["config"] = next_agy_cfg
+    settings["providerInstances"][agy_id] = next_agy
 
 if not isinstance(settings.get("textGenerators"), dict):
     settings["textGenerators"] = {}

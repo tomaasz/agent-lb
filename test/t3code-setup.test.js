@@ -522,4 +522,71 @@ describe('setup/t3code-setup.sh hardening, T3 settings merge, and rollback', () 
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('configures T3 Code Antigravity provider when agylb T3 shim is installed and cleans it on uninstall', async () => {
+    const setupPs1 = fs.readFileSync(path.resolve('setup/setup.ps1'), 'utf8');
+    const t3Ps1 = fs.readFileSync(PS1_SCRIPT, 'utf8');
+    assert.ok(setupPs1.includes("t3') 'agy.cmd'"));
+    assert.ok(setupPs1.includes("'antigravity'"));
+    assert.ok(t3Ps1.includes("t3') 'agy.cmd'"));
+    assert.ok(t3Ps1.includes('agyInstanceId='));
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 't3code-agylb-'));
+    const home = path.join(tmpRoot, 'home');
+    const agyShimDir = path.join(home, '.local', 'share', 'agylb', 't3');
+    const agyShimPath = path.join(agyShimDir, 'agy');
+    fs.mkdirSync(path.join(home, '.t3', 'userdata'), { recursive: true });
+    fs.mkdirSync(agyShimDir, { recursive: true });
+    fs.writeFileSync(agyShimPath, '#!/bin/sh\necho 1.5.25\n', { mode: 0o700 });
+    const t3SettingsPath = path.join(home, '.t3', 'userdata', 'settings.json');
+
+    try {
+      await withLoopbackServer(async (url) => {
+        const env = cleanEnv({ HOME: home });
+
+        // 1. t3code-setup.sh with --instance-prefix configures prefixed antigravity instance + agyInstanceId query param
+        const t3Res = await spawnAsync(
+          'bash',
+          [SH_SCRIPT, '--url', url, '--key', 'tc-agy-t3-key', '--instance-prefix', 'pool'],
+          { env },
+        );
+        assert.equal(t3Res.status, 0, t3Res.stderr);
+        const prefixed = JSON.parse(fs.readFileSync(t3SettingsPath, 'utf8'));
+        assert.equal(prefixed.providerInstances['pool-antigravity'].driver, 'antigravity');
+        assert.equal(prefixed.providerInstances['pool-antigravity'].displayName, 'Antigravity (AgentLB)');
+        assert.equal(prefixed.providerInstances['pool-antigravity'].enabled, true);
+        assert.equal(prefixed.providerInstances['pool-antigravity'].config.authMethod, 'oauth-personal');
+        assert.equal(prefixed.providerInstances['pool-antigravity'].config.binaryPath, agyShimPath);
+        assert.equal(
+          prefixed.usageLimitSources.agentlb.url,
+          `${url}/api/t3code/usage?claudeInstanceId=pool-claude&codexInstanceId=pool-codex&agyInstanceId=pool-antigravity`,
+        );
+
+        // 2. setup.js configures default antigravity instance and --uninstall removes it cleanly
+        fs.writeFileSync(t3SettingsPath, '{}\n');
+        const jsInstall = await spawnAsync(
+          process.execPath,
+          [path.resolve('setup/setup.js'), '--url', url, '--key', 'tc-agy-t3-key', '--no-install'],
+          { env },
+        );
+        assert.equal(jsInstall.status, 0, jsInstall.stderr);
+        const afterJs = JSON.parse(fs.readFileSync(t3SettingsPath, 'utf8'));
+        assert.equal(afterJs.providerInstances.antigravity.driver, 'antigravity');
+        assert.equal(afterJs.providerInstances.antigravity.enabled, true);
+        assert.equal(afterJs.providerInstances.antigravity.config.authMethod, 'oauth-personal');
+        assert.equal(afterJs.providerInstances.antigravity.config.binaryPath, agyShimPath);
+
+        const jsUninstall = await spawnAsync(
+          process.execPath,
+          [path.resolve('setup/setup.js'), '--uninstall'],
+          { env },
+        );
+        assert.equal(jsUninstall.status, 0, jsUninstall.stderr);
+        const afterUninstall = JSON.parse(fs.readFileSync(t3SettingsPath, 'utf8'));
+        assert.equal(afterUninstall.providerInstances.antigravity, undefined);
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

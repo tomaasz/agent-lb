@@ -70,8 +70,8 @@ import urllib.parse
 import urllib.request
 
 EXPECTED_SHA256 = {
-    'agylb.py': '98c93283992959b6f935d915490b3d2164e64654bee4d7c049ff36ab61e793ae',
-    'install_agylb.py': 'ee52c23367cf69ca23d0311b12e1bc919457207d3f57aae47a6f2f45f2708b6f',
+    'agylb.py': '83feea5953a961f2ea62f8229ed4a8d5c34f960f4d2855878496d2f93c2e0925',
+    'install_agylb.py': '95f78a6c5d7acbbcddbc6ef77411096dda89da208f889a6ed490f959b5d49175',
 }
 
 def fail(message, hints=None):

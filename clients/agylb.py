@@ -16,6 +16,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -41,7 +42,7 @@ TOKEN_REL = Path(".gemini/antigravity-cli/antigravity-oauth-token")
 NON_SESSION_SUBCOMMANDS = {
     "acp", "agent", "agents", "changelog", "conversations", "doctor", "help",
     "install", "mcp", "mic-serve", "models", "plugin", "plugins", "quota",
-    "remote-control", "update", "vscode",
+    "remote-control", "update", "usage", "vscode",
 }
 QUOTA_SECTIONS = (
     ("gemini-3.8-flash", "Gemini 3.8 Flash"),
@@ -881,13 +882,44 @@ i decyzji użytkownika. Ostatnie polecenie nie jest automatycznie ponawiane.
 """
 
 
+def _real_home() -> Path:
+    raw = os.environ.get("AGYLB_REAL_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home()
+
+
+def _is_self_or_t3_shim(candidate: str, real_home: Path) -> bool:
+    try:
+        resolved = Path(candidate).resolve()
+    except OSError:
+        return False
+    try:
+        if resolved == Path(__file__).resolve():
+            return True
+    except OSError:
+        pass
+    try:
+        raw_agylb_home = (os.environ.get("AGYLB_HOME") or "").strip()
+        agylb_root = Path(raw_agylb_home).expanduser() if raw_agylb_home else (real_home / ".local/share/agylb")
+        t3_dir = agylb_root.resolve() / "t3"
+        if resolved == t3_dir or t3_dir in resolved.parents:
+            return True
+    except OSError:
+        pass
+    return False
+
+
 def find_agy_command(real_home: Path) -> str | None:
     command_name = os.environ.get("AGYLB_COMMAND", "agy")
-    command = shutil.which(command_name)
-    if command:
-        return command
     if command_name != "agy":
-        return None
+        return shutil.which(command_name)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        found = shutil.which(command_name, path=entry)
+        if found and not _is_self_or_t3_shim(found, real_home):
+            return found
     if os.name == "nt":
         local_app = Path(os.environ.get("LOCALAPPDATA") or (real_home / "AppData/Local"))
         candidates = [
@@ -900,9 +932,208 @@ def find_agy_command(real_home: Path) -> str | None:
     else:
         candidates = [real_home / ".local/bin/agy"]
     for candidate in candidates:
-        if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
+        if (
+            candidate.is_file()
+            and (os.name == "nt" or os.access(candidate, os.X_OK))
+            and not _is_self_or_t3_shim(str(candidate), real_home)
+        ):
             return str(candidate)
     return None
+
+
+def _t3_passthrough_env() -> dict:
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("AGENT_LB_", "AGENTLB_", "CODEX_LB_", "AGYLB_", "HERMES_AGY_"))
+    }
+    env["SSH_CONNECTION"] = env.get("SSH_CONNECTION") or "127.0.0.1 0 127.0.0.1 0"
+    env["AGY_ACP_FORCE_FILE_STORAGE"] = "1"
+    env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    return env
+
+
+def _spawn_argv(command: str, args: list[str]) -> list[str] | str:
+    argv = [command, *args]
+    if os.name == "nt" and command.lower().endswith((".cmd", ".bat")):
+        comspec = os.environ.get("COMSPEC", "cmd.exe")
+        return f'"{comspec}" /d /s /c "{subprocess.list2cmdline(argv)}"'
+    return argv
+
+
+def _parse_acp_paths(args: list[str], real_home: Path) -> tuple[Path, Path]:
+    gemini_raw: str | None = None
+    app_data_raw = "antigravity-cli"
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--gemini-dir", "--gemini_dir") and i + 1 < len(args):
+            gemini_raw = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith(("--gemini-dir=", "--gemini_dir=")):
+            gemini_raw = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg in ("--app-data-dir", "--app_data_dir") and i + 1 < len(args):
+            app_data_raw = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith(("--app-data-dir=", "--app_data_dir=")):
+            app_data_raw = arg.split("=", 1)[1]
+            i += 1
+            continue
+        i += 1
+
+    gemini_dir = Path(gemini_raw or os.environ.get("GEMINI_HOME") or (real_home / ".gemini")).expanduser()
+    clean_app = app_data_raw.lstrip("/\\") or "antigravity-cli"
+    app_rel = Path(clean_app)
+    if re.match(r"^[A-Za-z]:", clean_app) or app_rel.drive or app_rel.root or app_rel.is_absolute():
+        raise LauncherError("Niebezpieczna ścieżka katalogu ACP.")
+    app_parts = app_rel.parts
+    if ".." in app_parts:
+        raise LauncherError("Niebezpieczna ścieżka katalogu ACP.")
+    app_data_dir = gemini_dir.joinpath(*app_parts)
+    try:
+        base_resolved = str(gemini_dir.resolve())
+        target_resolved = str(app_data_dir.resolve())
+        if os.path.commonpath([base_resolved, target_resolved]) != base_resolved:
+            raise LauncherError("Niebezpieczna ścieżka katalogu ACP.")
+    except ValueError:
+        raise LauncherError("Niebezpieczna ścieżka katalogu ACP.") from None
+    return gemini_dir, app_data_dir
+
+
+def _seed_acp_token(app_data_dir: Path, credential: dict) -> Path:
+    token_path = app_data_dir / "antigravity-oauth-token"
+    state_path = app_data_dir / ".agylb-acp-state.json"
+    account_id = credential["account"]["id"]
+    prev_account_id = None
+    with contextlib.suppress(LauncherError, OSError, ValueError):
+        prev_account_id = load_json(state_path).get("accountId")
+    if prev_account_id == account_id:
+        with contextlib.suppress(OSError):
+            if not token_path.is_symlink() and token_path.is_file() and token_path.stat().st_size > 0:
+                return token_path
+    private_dir(app_data_dir)
+    save_json(token_path, credential["token"])
+    save_json(state_path, {"accountId": account_id})
+    return token_path
+
+
+def run_t3_passthrough(command: str, args: list[str]) -> int:
+    result = subprocess.run(_spawn_argv(command, args), env=_t3_passthrough_env(), check=False)
+    return int(result.returncode)
+
+
+def run_acp(command: str, args: list[str], real_home: Path) -> int:
+    """Run `agy acp` with pure JSON-RPC stdio while sourcing Google credentials from AgentLB."""
+    if any(flag in args for flag in ("-h", "--help")):
+        return run_t3_passthrough(command, args)
+
+    url, key = configuration(real_home)
+    gemini_dir, app_data_dir = _parse_acp_paths(args, real_home)
+    credential = pool_request(url, key, "/agy/credential")
+    account_id = credential["account"]["id"]
+    _seed_acp_token(app_data_dir, credential)
+
+    env = _t3_passthrough_env()
+    env["GEMINI_HOME"] = str(gemini_dir)
+    proc = subprocess.Popen(_spawn_argv(command, args), env=env, stderr=subprocess.PIPE)
+    quota_reported = False
+    quota_thread: threading.Thread | None = None
+
+    def _report_quota_async(message: str) -> None:
+        with contextlib.suppress(Exception):
+            body: dict = {"accountId": account_id, "message": message}
+            reset = reset_seconds(message)
+            if reset is not None:
+                body["resetSeconds"] = reset
+            with PoolClient(url, key, timeout=5.0) as report_client:
+                pool_json_request(url, key, "/agy/quota", body=body, client=report_client)
+
+    def _check_quota_line(line: bytes) -> None:
+        nonlocal quota_reported, quota_thread
+        if quota_reported or b"Tool call to " in line:
+            return
+        match = QUOTA.search(line.decode("utf-8", errors="replace"))
+        if match:
+            quota_reported = True
+            quota_thread = threading.Thread(
+                target=_report_quota_async,
+                args=(match[1].strip(),),
+                daemon=True,
+            )
+            quota_thread.start()
+
+    def _pump_stderr() -> None:
+        pipe = proc.stderr
+        if pipe is None:
+            return
+        pending = b""
+        fd = pipe.fileno()
+        try:
+            while True:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    if pending:
+                        _check_quota_line(pending)
+                    break
+                with contextlib.suppress(OSError):
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.buffer.flush()
+                if not quota_reported:
+                    lines = (pending + chunk).split(b"\n")
+                    pending = lines.pop()[-65536:]
+                    for line in lines:
+                        _check_quota_line(line)
+                        if quota_reported:
+                            break
+        except OSError:
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                pipe.close()
+
+    stderr_thread = threading.Thread(target=_pump_stderr, daemon=True)
+    stderr_thread.start()
+
+    previous_sigterm = None
+    previous_sigint = None
+
+    def _stop_child() -> None:
+        if proc.poll() is not None:
+            return
+        if os.name == "nt":
+            _kill_windows_tree(proc)
+        else:
+            with contextlib.suppress(OSError):
+                proc.terminate()
+
+    def _forward_signal(_signum, _frame) -> None:
+        _stop_child()
+
+    try:
+        if hasattr(signal, "SIGTERM"):
+            previous_sigterm = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, _forward_signal)
+        previous_sigint = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGINT, _forward_signal)
+        code = int(proc.wait())
+    finally:
+        if proc.poll() is None:
+            _stop_child()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                proc.wait(timeout=3)
+        if previous_sigterm is not None:
+            signal.signal(signal.SIGTERM, previous_sigterm)
+        if previous_sigint is not None:
+            signal.signal(signal.SIGINT, previous_sigint)
+        stderr_thread.join(timeout=2.0)
+        if quota_thread is not None:
+            quota_thread.join(timeout=1.5)
+    return code
 
 
 def _write_lock_owner(lock_fd: int, child_pid: int | None = None) -> None:
@@ -1645,6 +1876,23 @@ def main(args: list[str] | None = None) -> int:
         if len(args) != 1:
             raise LauncherError('Użyj agylb vscode bez dodatkowych argumentów, w katalogu projektu.')
         args = []
+    t3_shim = os.environ.get("AGYLB_T3_SHIM") == "1"
+    real_home = _real_home()
+    if t3_shim and args == ["--version"]:
+        command = find_agy_command(real_home)
+        if not command:
+            raise LauncherError("Nie znaleziono programu agy.")
+        return run_t3_passthrough(command, args)
+    if t3_shim and args and args[0] == "usage":
+        command = find_agy_command(real_home)
+        if not command:
+            raise LauncherError("Nie znaleziono programu agy.")
+        return run_t3_passthrough(command, args)
+    if args and args[0] == "acp":
+        command = find_agy_command(real_home)
+        if not command:
+            raise LauncherError("Nie znaleziono programu agy.")
+        return run_acp(command, args, real_home)
     if args in (["--help"], ["-h"]):
         print(HELP)
         return 0
@@ -1653,7 +1901,6 @@ def main(args: list[str] | None = None) -> int:
         return 0
     if any(arg == "--log-file" or arg.startswith("--log-file=") for arg in args):
         raise LauncherError("agylb zarządza logiem; usuń --log-file.")
-    real_home = Path.home()
     config_path = real_home / ".config/agylb/config.json"
 
     if args and args[0] == "quota":

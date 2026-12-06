@@ -809,6 +809,29 @@ function configureT3Code(urlStr, key) {
       ]),
     };
 
+    const agylbBase = (process.env.AGYLB_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".local", "share", "agylb");
+    const agylbT3Shim = path.join(agylbBase, "t3", process.platform === "win32" ? "agy.cmd" : "agy");
+    if (fs.existsSync(agylbT3Shim)) {
+      const prevAgy =
+        settings.providerInstances.antigravity && typeof settings.providerInstances.antigravity === "object" && !Array.isArray(settings.providerInstances.antigravity)
+          ? settings.providerInstances.antigravity
+          : {};
+      const prevAgyCfg =
+        prevAgy.config && typeof prevAgy.config === "object" && !Array.isArray(prevAgy.config)
+          ? prevAgy.config
+          : {};
+      settings.providerInstances.antigravity = {
+        ...prevAgy,
+        driver: "antigravity",
+        enabled: true,
+        config: {
+          ...prevAgyCfg,
+          authMethod: "oauth-personal",
+          binaryPath: agylbT3Shim,
+        },
+      };
+    }
+
     settings.textGenerators =
       settings.textGenerators && typeof settings.textGenerators === "object" && !Array.isArray(settings.textGenerators)
         ? settings.textGenerators
@@ -1210,6 +1233,26 @@ function uninstallClientSettings() {
             t3Changed = true;
           }
         }
+      }
+      const agylbBase = (process.env.AGYLB_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".local", "share", "agylb");
+      const agylbT3Shim = path.join(agylbBase, "t3", process.platform === "win32" ? "agy.cmd" : "agy");
+      const agyInst = t3Cfg.providerInstances.antigravity;
+      const agyBin = agyInst && typeof agyInst === "object" && agyInst.config && typeof agyInst.config === "object"
+        ? agyInst.config.binaryPath
+        : "";
+      if (
+        typeof agyBin === "string" &&
+        (process.platform === "win32"
+          ? agyBin.toLowerCase() === agylbT3Shim.toLowerCase()
+          : agyBin === agylbT3Shim)
+      ) {
+        delete agyInst.config.binaryPath;
+        const cfgKeys = Object.keys(agyInst.config).filter((k) => k !== "authMethod");
+        const instKeys = Object.keys(agyInst).filter((k) => !["driver", "enabled", "config"].includes(k));
+        if (cfgKeys.length === 0 && instKeys.length === 0) {
+          delete t3Cfg.providerInstances.antigravity;
+        }
+        t3Changed = true;
       }
     }
     if (t3Changed) writeTextAtomic(t3Path, JSON.stringify(t3Cfg, null, 2) + "\n", 0o600);

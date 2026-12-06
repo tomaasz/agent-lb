@@ -400,6 +400,20 @@ if ($Uninstall) {
 						}
 					}
 				}
+				$agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $homeDir '.local\share\agylb' }
+				$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+				if ($t3['providerInstances'].ContainsKey('antigravity') -and ($t3['providerInstances']['antigravity'] -is [hashtable]) -and ($t3['providerInstances']['antigravity']['config'] -is [hashtable])) {
+					$agyBin = [string]$t3['providerInstances']['antigravity']['config']['binaryPath']
+					if ($agyBin -and $agyBin.Equals($agylbT3Shim, [System.StringComparison]::OrdinalIgnoreCase)) {
+						$t3['providerInstances']['antigravity']['config'].Remove('binaryPath')
+						$cfgExtra = @($t3['providerInstances']['antigravity']['config'].Keys | Where-Object { $_ -ne 'authMethod' })
+						$instExtra = @($t3['providerInstances']['antigravity'].Keys | Where-Object { $_ -notin @('driver', 'enabled', 'config') })
+						if ($cfgExtra.Count -eq 0 -and $instExtra.Count -eq 0) {
+							$t3['providerInstances'].Remove('antigravity')
+						}
+						$changed = $true
+					}
+				}
 			}
 			if ($changed) { Write-Utf8NoBom $t3CfgPath (($t3 | ConvertTo-Json -Depth 20) + "`n") }
 		} catch { Say "[Uwaga] Nie udało się wyczyścić $t3CfgPath" }
@@ -978,6 +992,19 @@ if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
 			@{ name = 'CODEX_LB_API_KEY'; value = $Key; sensitive = $true }
 		) @()
 		$t3Cfg['providerInstances']['codex'] = $prevCodex
+
+		$agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $homeDir '.local\share\agylb' }
+		$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+		if (Test-Path -LiteralPath $agylbT3Shim -PathType Leaf) {
+			$prevAgy = if ($t3Cfg['providerInstances'].ContainsKey('antigravity') -and ($t3Cfg['providerInstances']['antigravity'] -is [hashtable])) { $t3Cfg['providerInstances']['antigravity'] } else { @{} }
+			$prevAgyCfg = if ($prevAgy.ContainsKey('config') -and ($prevAgy['config'] -is [hashtable])) { $prevAgy['config'] } else { @{} }
+			$prevAgyCfg['authMethod'] = 'oauth-personal'
+			$prevAgyCfg['binaryPath'] = $agylbT3Shim
+			$prevAgy['driver'] = 'antigravity'
+			$prevAgy['enabled'] = $true
+			$prevAgy['config'] = $prevAgyCfg
+			$t3Cfg['providerInstances']['antigravity'] = $prevAgy
+		}
 
 		if (-not $t3Cfg.ContainsKey('textGenerators') -or -not ($t3Cfg['textGenerators'] -is [hashtable])) { $t3Cfg['textGenerators'] = @{} }
 		$t3Cfg['textGenerators']['agentlb'] = @{ kind = 'openaiCompatible'; label = 'AgentLB'; baseUrl = "$Url/v1"; apiKey = $Key; enabled = $true }

@@ -104,8 +104,13 @@ $T3Home = $T3Home.TrimEnd('\', '/')
 
 $ClaudeInstanceId = if ($InstancePrefix) { "$InstancePrefix-claude" } else { 'claudeAgent' }
 $CodexInstanceId = if ($InstancePrefix) { "$InstancePrefix-codex" } else { 'codex' }
+$AgyInstanceId = if ($InstancePrefix) { "$InstancePrefix-antigravity" } else { 'antigravity' }
+$agylbBase = if ($env:AGYLB_HOME -and $env:AGYLB_HOME.Trim()) { $env:AGYLB_HOME.Trim().TrimEnd('\', '/') } else { Join-Path $HomeDir '.local\share\agylb' }
+$agylbT3Shim = Join-Path (Join-Path $agylbBase 't3') 'agy.cmd'
+$hasAgylbT3Shim = Test-Path -LiteralPath $agylbT3Shim -PathType Leaf
 $UsageUrl = if ($InstancePrefix) {
-	"$Url/api/t3code/usage?claudeInstanceId=$ClaudeInstanceId&codexInstanceId=$CodexInstanceId"
+	$baseUsage = "$Url/api/t3code/usage?claudeInstanceId=$ClaudeInstanceId&codexInstanceId=$CodexInstanceId"
+	if ($hasAgylbT3Shim) { "$baseUsage&agyInstanceId=$AgyInstanceId" } else { $baseUsage }
 } else {
 	"$Url/api/t3code/usage"
 }
@@ -424,6 +429,22 @@ model_reasoning_effort = "xhigh"
 	$prevCodex['enabled'] = $true
 	$prevCodex['environment'] = Update-ProviderEnvList -Existing $prevCodex['environment'] -Updates $codexUpdates
 	$t3Settings['providerInstances'][$CodexInstanceId] = $prevCodex
+
+	if ($hasAgylbT3Shim) {
+		$prevAgy = if ($t3Settings['providerInstances'][$AgyInstanceId] -is [System.Collections.IDictionary]) {
+			$t3Settings['providerInstances'][$AgyInstanceId]
+		} else { [ordered]@{} }
+		$prevAgyCfg = if ($prevAgy['config'] -is [System.Collections.IDictionary]) {
+			$prevAgy['config']
+		} else { [ordered]@{} }
+		$prevAgyCfg['authMethod'] = 'oauth-personal'
+		$prevAgyCfg['binaryPath'] = $agylbT3Shim
+		$prevAgy['driver'] = 'antigravity'
+		if ($InstancePrefix -and -not $prevAgy['displayName']) { $prevAgy['displayName'] = 'Antigravity (AgentLB)' }
+		$prevAgy['enabled'] = $true
+		$prevAgy['config'] = $prevAgyCfg
+		$t3Settings['providerInstances'][$AgyInstanceId] = $prevAgy
+	}
 
 	if (-not ($t3Settings['textGenerators'] -is [System.Collections.IDictionary])) {
 		$t3Settings['textGenerators'] = [ordered]@{}

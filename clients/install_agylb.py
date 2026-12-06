@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -80,6 +81,49 @@ def windows_shims(python_executable, encoding=None):
     return agylb_cmd.encode(enc), yolo_cmd.encode(enc)
 
 
+def posix_t3_shim(home, agylb_bin):
+    return (
+        '#!/bin/sh\n'
+        f'AGYLB_T3_SHIM=1 AGYLB_REAL_HOME={shlex.quote(str(home))} '
+        f'exec {shlex.quote(str(agylb_bin))} "$@"\n'
+    ).encode('utf-8')
+
+
+def windows_t3_shim(python_executable, home, agylb_py, encoding=None):
+    exe = python_executable or 'python'
+    if any(ch in exe for ch in '"\r\n'):
+        exe = 'python'
+    home_str = str(home)
+    py_str = str(agylb_py)
+    if any(ch in home_str for ch in '"\r\n') or any(ch in py_str for ch in '"\r\n'):
+        raise RuntimeError('Unsafe characters in installation path')
+    escaped_exe = exe.replace('%', '%%')
+    escaped_home = home_str.replace('%', '%%')
+    escaped_py = py_str.replace('%', '%%')
+    enc = encoding or windows_oem_encoding()
+    cmd = (
+        '@echo off\r\n'
+        'setlocal\r\n'
+        'set "AGYLB_T3_SHIM=1"\r\n'
+        f'set "AGYLB_REAL_HOME={escaped_home}"\r\n'
+        f'"{escaped_exe}" "{escaped_py}" %*\r\n'
+        'exit /b %ERRORLEVEL%\r\n'
+    )
+    try:
+        return cmd.encode(enc)
+    except UnicodeEncodeError:
+        utf8_cmd = (
+            '@echo off\r\n'
+            'setlocal\r\n'
+            'chcp 65001 >nul\r\n'
+            'set "AGYLB_T3_SHIM=1"\r\n'
+            f'set "AGYLB_REAL_HOME={escaped_home}"\r\n'
+            f'"{escaped_exe}" "{escaped_py}" %*\r\n'
+            'exit /b %ERRORLEVEL%\r\n'
+        )
+        return utf8_cmd.encode('utf-8')
+
+
 def ensure_posix_path(home):
     updated = []
     for rc_name in ('.bashrc', '.zshrc', '.profile'):
@@ -141,16 +185,21 @@ def main():
     if os.name != 'nt':
         config_dir.chmod(0o700)
     bin_dir = home / '.local/bin'
+    raw_agylb_home = (os.environ.get('AGYLB_HOME') or '').strip()
+    t3_dir = (Path(raw_agylb_home).expanduser() if raw_agylb_home else (home / '.local/share/agylb')) / 't3'
     source_bytes = source.encode('utf-8')
     if os.name == 'nt':
         agylb_cmd, yolo_cmd = windows_shims(sys.executable)
+        t3_cmd = windows_t3_shim(sys.executable, home, bin_dir / 'agylb.py')
         install_file(bin_dir / 'agylb.py', source_bytes, 0o700)
         install_file(bin_dir / 'agylb.cmd', agylb_cmd, 0o700)
         install_file(bin_dir / 'agylb-yolo.cmd', yolo_cmd, 0o700)
+        install_file(t3_dir / 'agy.cmd', t3_cmd, 0o700)
         ensure_windows_user_path(bin_dir)
     else:
         install_file(bin_dir / 'agylb', source_bytes, 0o700)
         install_file(bin_dir / 'agylb-yolo', POSIX_YOLO_SHIM.encode('utf-8'), 0o700)
+        install_file(t3_dir / 'agy', posix_t3_shim(home, bin_dir / 'agylb'), 0o700)
         ensure_posix_path(home)
     install_file(config_dir / 'config.json', json.dumps(settings).encode('utf-8'), 0o600)
     print('Installed agylb and agylb-yolo; source sha256=' + hashlib.sha256(source_bytes).hexdigest())
