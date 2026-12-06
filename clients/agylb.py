@@ -1633,7 +1633,10 @@ def main(args: list[str] | None = None) -> int:
         state_path = profile / "state.json"
         state = load_json(state_path)
         args, resume, conv_id = normalize_resume_args(args)
-        current = resolve_conversation_account(profile, state, conv_id) if resume else state.get("accountId")
+        previous_account_id = state.get("accountId") if isinstance(state.get("accountId"), str) else None
+        # Only resume/continue pins to the conversation's previous account; fresh sessions always
+        # switch to whichever account AgentLB currently considers active.
+        current = resolve_conversation_account(profile, state, conv_id) if resume else None
         endpoint = "/agy/credential" + ("?current=" + urllib.parse.quote(current, safe="") if isinstance(current, str) else "")
         account = pool_request(url, key, endpoint, client=pool_client)
         if resume and (state.get("rotationRequired") or (current and current != account["account"]["id"])):
@@ -1671,7 +1674,20 @@ def main(args: list[str] | None = None) -> int:
         os.close(fd)
         for stale in sorted(logs.glob("run-*.log"), reverse=True)[50:]:
             stale.unlink(missing_ok=True)
-        print("agylb: konto z puli AgentLB; rozmowy są zapisywane.", file=sys.stderr)
+        acct_info = account.get("account") if isinstance(account.get("account"), dict) else {}
+        raw_label = acct_info.get("email") or acct_info.get("id") or account_id
+        acct_label = (
+            "".join(ch for ch in str(raw_label) if ch.isprintable()).strip()
+            or "".join(ch for ch in str(account_id) if ch.isprintable()).strip()
+            or "unknown"
+        )
+        if previous_account_id and previous_account_id != account_id:
+            print(
+                f"agylb: przełączono na aktywne konto z puli AgentLB ({acct_label}); rozmowy są zapisywane.",
+                file=sys.stderr,
+            )
+        else:
+            print(f"agylb: konto z puli AgentLB ({acct_label}); rozmowy są zapisywane.", file=sys.stderr)
         status, message = run_agy(command, launch_args, profile_home, log, lock.fileno(), vscode=vscode)
         if not message:
             return status

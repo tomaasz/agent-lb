@@ -317,6 +317,30 @@ else:
         self.assertEqual((self.account_home() / 'history-test').read_text(), 'saved conversation')
         self.assertNotEqual(self.account_home(), self.account_home('account-b'))
 
+    def test_fresh_launch_syncs_to_active_pool_account_without_sticky_current(self):
+        # Start on account-a, exhaust it, move to account-b, then simulate account-a becoming active again on server.
+        self.assertEqual(self.run_cli().returncode, 0)
+        self.assertEqual(self.run_cli(mode='quota').returncode, 75)
+        on_b = self.run_cli()
+        self.assertEqual(on_b.returncode, 0, on_b.stderr)
+        self.assertIn('OK:account-b', on_b.stdout)
+        self.assertIn('przełączono na aktywne konto z puli AgentLB (account-b)', on_b.stderr)
+
+        # Server resets account-a back to active priority; a fresh agylb launch must NOT pin ?current=account-b.
+        self.pool.spent.clear()
+        self.pool.requests.clear()
+        synced = self.run_cli()
+        self.assertEqual(synced.returncode, 0, synced.stderr)
+        self.assertIn('OK:account-a', synced.stdout)
+        self.assertIn('przełączono na aktywne konto z puli AgentLB (account-a)', synced.stderr)
+        self.assertEqual(self.pool.requests[0][0], '/agy/credential')
+
+        # By contrast, --continue keeps ?current=account-a so resume verifies conversation ownership.
+        self.pool.requests.clear()
+        resumed = self.run_cli('--continue')
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        self.assertEqual(self.pool.requests[0][0], '/agy/credential?current=account-a')
+
     def test_models_does_not_allow_resume_on_another_account(self):
         self.assertEqual(self.run_cli().returncode, 0)
         self.assertEqual(self.run_cli(mode='quota').returncode, 75)

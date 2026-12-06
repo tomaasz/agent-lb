@@ -220,6 +220,91 @@ describe('AGY account store', () => {
     assert.equal(store.credentialFor('x'), null);
   });
 
+  it('select() deprioritizes accounts with active modelQuotas or measured 0% Gemini windows and falls back when all are partially blocked', () => {
+    let now = 2_000_000;
+    const store = new AgyAccountStore(path.join(tmpDir(), 'agy.json'), () => now);
+    const a = store.upsert(agyToken('a@example.com'));
+    const b = store.upsert(agyToken('b@example.com'));
+    store.pin(a.id);
+
+    // Per-model 429 on pinned account A routes stations to healthy account B.
+    store.markQuota(a.id, 600, 'AGY quota exhausted', 'gemini-4-hydrogen-high');
+    assert.equal(store.credentialFor('host-1', a.id).account.id, b.id);
+
+    // If B also gets a per-model block, select() falls back to available pinned A rather than 404.
+    store.markQuota(b.id, 600, 'AGY quota exhausted', 'gemini-4-hydrogen-high');
+    assert.equal(store.credentialFor('host-1', a.id).account.id, a.id);
+
+    // Clear modelQuotas; measured 0% Gemini 5h CLI quota on A routes stations to B.
+    now += 700_000;
+    assert.equal(store.credentialFor('host-1').account.id, a.id);
+    const snapA = store.snapshot(a.id);
+    store.applyDiagnostics(a.id, snapA.version, {
+      status: 'available',
+      checkedAt: now,
+      checks: {},
+      telemetry: {
+        quotaSummary: { observedAt: now, data: [{ id: '3p-5h', groupName: 'Claude/GPT', remainingFraction: 1, resetAt: now + 3_600_000 }] },
+        cliQuota: { observedAt: now, data: [{ id: 'gemini-5h', remainingFraction: 0, resetAt: now + 3_600_000 }] },
+      },
+    });
+    assert.equal(store.credentialFor('host-1', a.id).account.id, b.id);
+
+    // 0% on Claude/GPT (3p) alone does NOT mark Gemini exhausted.
+    const snapB = store.snapshot(b.id);
+    store.applyDiagnostics(b.id, snapB.version, {
+      status: 'available',
+      checkedAt: now,
+      checks: {},
+      telemetry: {
+        quotaSummary: { observedAt: now, data: [{ id: '3p-5h', groupName: 'Claude/GPT', remainingFraction: 0, resetAt: now + 3_600_000 }] },
+      },
+    });
+    assert.equal(store.credentialFor('host-1', a.id).account.id, b.id);
+
+    // Once A's 5h window resets, pinned A is selected again.
+    now += 3_601_000;
+    assert.equal(store.credentialFor('host-1', b.id).account.id, a.id);
+
+    // Fresh 0% cliQuota must still deprioritize A even when outer quotaSummary is stale.
+    store.applyDiagnostics(a.id, store.snapshot(a.id).version, {
+      status: 'available',
+      checkedAt: now,
+      checks: {},
+      telemetry: {
+        quotaSummary: { observedAt: now - 2_000_000, stale: true, data: [{ id: '3p-5h', groupName: 'Claude/GPT', remainingFraction: 1, resetAt: now + 3_600_000 }] },
+        cliQuota: { observedAt: now, data: [{ id: 'gemini-5h', remainingFraction: 0, resetAt: now + 3_600_000 }] },
+      },
+    });
+    assert.equal(store.credentialFor('host-1', a.id).account.id, b.id);
+
+    // Fresh 0% in diagnostics.telemetry.models deprioritizes A when quotaSummary omits Gemini.
+    now += 3_700_000;
+    store.applyDiagnostics(a.id, store.snapshot(a.id).version, {
+      status: 'available',
+      checkedAt: now,
+      checks: {},
+      telemetry: {
+        quotaSummary: { observedAt: now, data: [{ id: '3p-5h', groupName: 'Claude/GPT', remainingFraction: 1, resetAt: now + 3_600_000 }] },
+        models: { observedAt: now, data: [{ id: 'gemini-4-hydrogen-high', remainingFraction: 0, resetAt: now + 3_600_000 }] },
+      },
+    });
+    assert.equal(store.credentialFor('host-1', a.id).account.id, b.id);
+
+    // Older 0% in a.usage.models does NOT override a newer fresh quotaSummary showing Gemini > 0%.
+    store.setUsage(a.id, [{ label: 'gemini-4-hydrogen-high', remaining: 0, resetAt: now + 3_600_000 }]);
+    now += 5_000;
+    store.applyDiagnostics(a.id, store.snapshot(a.id).version, {
+      status: 'available',
+      checkedAt: now,
+      checks: {},
+      telemetry: {
+        quotaSummary: { observedAt: now, data: [{ id: 'gemini-5h', groupName: 'Gemini', remainingFraction: 0.9, resetAt: now + 3_600_000 }] },
+      },
+    });
+    assert.equal(store.credentialFor('host-1', b.id).account.id, a.id);
+  });
+
   it('honours pin, enable and order', () => {
     const store = new AgyAccountStore(path.join(tmpDir(), 'agy.json'));
     const a = store.upsert(agyToken('a@example.com'));

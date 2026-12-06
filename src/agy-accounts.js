@@ -1250,12 +1250,28 @@ export class AgyAccountStore {
     return true;
   }
 
-  /** The account a station should use: pinned, else its current one, else the first free. */
+  /** True when the account has an active per-model block or a fresh measured 0% Gemini window. */
+  _hasExhaustedGeminiQuota(a) {
+    const now = this.now();
+    if (Object.values(a.modelQuotas || {}).some(until => Number.isFinite(until) && until > now)) return true;
+    const groups = buildAgyQuotaGroups({ ...a, diagnostics: diagnosticsWithCliQuota(a.diagnostics, now) }, now);
+    const gemini = groups?.find(g => g.id === 'gemini');
+    return Boolean(gemini?.readings?.some(r => !r.stale && r.remaining === 0 && (!r.resetAt || r.resetAt > now)));
+  }
+
+  /** The account a station should use: pinned, else its current one, else the first free.
+   *  Accounts with active modelQuotas or measured 0% Gemini windows are deprioritized in
+   *  favor of healthy accounts, with fallback if every enabled account is partially blocked. */
   select(current = null) {
     this.data = this._load();
+    const ready = a => this._available(a) && !this._hasExhaustedGeminiQuota(a);
     const pinned = this.data.pinned && this._find(this.data.pinned);
-    if (pinned && this._available(pinned)) return pinned;
+    if (pinned && ready(pinned)) return pinned;
     const mine = current && this._find(current);
+    if (mine && ready(mine)) return mine;
+    const clean = this.data.accounts.find(ready);
+    if (clean) return clean;
+    if (pinned && this._available(pinned)) return pinned;
     if (mine && this._available(mine)) return mine;
     return this.data.accounts.find(a => this._available(a)) || null;
   }
