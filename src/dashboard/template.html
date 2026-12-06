@@ -1515,6 +1515,9 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           <label class="quick-check-label">
             <input type="radio" name="addAccountProvider" value="codex" id="radioProvCodex"> <span class="status-dot status-dot-codex" aria-hidden="true"></span><span data-i18n="provCodexOption">OpenAI (Codex / ChatGPT)</span>
           </label>
+          <label class="quick-check-label">
+            <input type="radio" name="addAccountProvider" value="mwapi" id="radioProvMwapi"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</span>
+          </label>
         </div>
       </div>
       <div class="tabs-bar">
@@ -1528,6 +1531,13 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
       <!-- Tab 1: API Key -->
       <div id="tabContentApiKey" class="tab-content">
         <div class="form-grid">
+          <div id="mwapiHintBox" class="step-box" style="display:none;">
+            <div class="quick-station-meta">
+              <strong data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</strong> —
+              <span data-i18n="mwapiHintDesc">kompatybilny z Anthropic (Claude Code) oraz OpenAI.</span>
+              <a href="https://api.mwapi.dev/reseller" target="_blank" rel="noopener noreferrer" class="login-link" data-i18n="mwapiResellerLink">Sprawdź limit i datę ważności (api.mwapi.dev/reseller)</a>
+            </div>
+          </div>
           <div>
             <label id="lblApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
             <input id="inApiKey" type="password" placeholder="sk-ant-api03-..." autocomplete="off">
@@ -1542,6 +1552,45 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
               <input id="inApiKeyPrio" type="number" value="0">
             </div>
           </div>
+          <details id="apiKeyCustomBox" class="mt-2">
+            <summary class="col-hint fw-semibold details-summary-toggle" data-i18n="apiKeyCustomSummary">Własny endpoint / kompatybilny dostawca (opcjonalnie)</summary>
+            <div class="form-grid mt-2">
+              <div id="mwapiProtocolRow" style="display:none;">
+                <label for="selApiKeyProtocol" data-i18n="lblApiKeyProtocol">Protokół API</label>
+                <select id="selApiKeyProtocol">
+                  <option value="anthropic" data-i18n="optProtoAnthropic">Anthropic Compatible (Claude Code)</option>
+                  <option value="codex" data-i18n="optProtoOpenai">OpenAI Compatible (Codex / Cline)</option>
+                </select>
+              </div>
+              <div class="form-row">
+                <div class="flex-1">
+                  <label for="inApiKeyUpstream" data-i18n="lblApiKeyUpstream">Base URL (opcjonalnie)</label>
+                  <input id="inApiKeyUpstream" type="url" placeholder="https://api.mwapi.dev" class="mono" autocomplete="off">
+                </div>
+                <div class="flex-1">
+                  <label for="selApiKeyAuthMode" data-i18n="lblApiKeyAuthMode">Nagłówek autoryzacji</label>
+                  <select id="selApiKeyAuthMode">
+                    <option value="x-api-key">x-api-key (Anthropic)</option>
+                    <option value="bearer">Authorization: Bearer (ANTHROPIC_AUTH_TOKEN / OpenAI)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="flex-1">
+                  <label for="inApiKeyDefaultModel" data-i18n="lblApiKeyDefaultModel">Model domyślny / docelowy (opcjonalnie)</label>
+                  <input id="inApiKeyDefaultModel" type="text" placeholder="np. claude-sonnet-5" class="mono" autocomplete="off">
+                </div>
+                <div class="flex-1">
+                  <label for="inApiKeyQuotaUrl" data-i18n="lblApiKeyQuotaUrl">Portal limitów / Reseller URL (opcjonalnie)</label>
+                  <input id="inApiKeyQuotaUrl" type="url" placeholder="https://api.mwapi.dev/reseller" class="mono" autocomplete="off">
+                </div>
+              </div>
+              <label class="quick-check-label">
+                <input type="checkbox" id="chkApiKeyMapAll">
+                <span data-i18n="lblApiKeyMapAll">Mapuj wszystkie modele na model docelowy (modelMap: *)</span>
+              </label>
+            </div>
+          </details>
           <div class="mt-2">
             <button class="btn btn-accent" id="btnSubmitApiKey" type="button" data-i18n="btnSubmitApiKey">Dodaj konto API</button>
           </div>

@@ -13,6 +13,8 @@
 // re-serialising tool calls, streaming events and cache breakpoints, which is
 // exactly the fidelity loss this proxy exists to avoid.
 
+import { modelGlobMatches } from './model.js';
+
 /** Providers keyed by the value used in an account's `provider` field. */
 export const PROVIDERS = {
   anthropic: {
@@ -38,6 +40,65 @@ export const PROVIDERS = {
 };
 
 export const DEFAULT_PROVIDER = 'anthropic';
+
+/** Built-in presets for third-party Anthropic/OpenAI-compatible API providers. */
+export const PROVIDER_PRESETS = Object.freeze({
+  mwapi: Object.freeze({
+    id: 'mwapi',
+    label: 'MWAPI',
+    upstream: 'https://api.mwapi.dev',
+    quotaUrl: 'https://api.mwapi.dev/reseller',
+    authMode: 'bearer',
+    defaultModel: 'claude-sonnet-5',
+    provider: 'anthropic',
+  }),
+});
+
+/** Whether an account uses a static API key (supporting both legacy 'apikey' and 'api-key'). */
+export function isApiKeyAccount(account) {
+  return account?.type === 'apikey' || account?.type === 'api-key';
+}
+
+/**
+ * Resolve a model ID through an account's `modelMap`:
+ * 1) exact own key match,
+ * 2) first matching glob pattern (excluding bare '*'),
+ * 3) wildcard '*' fallback.
+ */
+export function resolveMappedModel(model, modelMap) {
+  if (typeof model !== 'string' || !model || !modelMap || typeof modelMap !== 'object') {
+    return model;
+  }
+  if (Object.hasOwn(modelMap, model) && typeof modelMap[model] === 'string' && modelMap[model]) {
+    return modelMap[model];
+  }
+  for (const key of Object.keys(modelMap)) {
+    if (key === '*' || !key.includes('*')) continue;
+    const target = modelMap[key];
+    if (typeof target === 'string' && target && modelGlobMatches(key, model)) {
+      return target;
+    }
+  }
+  if (Object.hasOwn(modelMap, '*') && typeof modelMap['*'] === 'string' && modelMap['*']) {
+    return modelMap['*'];
+  }
+  return model;
+}
+
+/** Resolve the probe/health-check model for an account, respecting modelMap / defaultModel / models. */
+export function resolveHealthCheckModel(account, fallbackModel) {
+  if (account?.modelMap && typeof account.modelMap === 'object') {
+    const mapped = resolveMappedModel(fallbackModel, account.modelMap);
+    if (mapped && mapped !== fallbackModel) return mapped;
+  }
+  if (typeof account?.defaultModel === 'string' && account.defaultModel.trim()) {
+    return account.defaultModel.trim();
+  }
+  if (Array.isArray(account?.models) && typeof account.models[0] === 'string' && account.models[0].trim()) {
+    return account.models[0].trim();
+  }
+  return fallbackModel;
+}
 
 /**
  * The provider an account belongs to. Accounts written before providers
@@ -167,11 +228,15 @@ export function providerForPath(url) {
 export function applyAuthHeaders(headers, account) {
   const provider = providerOf(account);
   if (provider === 'codex') {
-    headers['authorization'] = `Bearer ${account.credential}`;
-    if (account.accountId) headers['chatgpt-account-id'] = account.accountId;
+    if (isApiKeyAccount(account) && account.authMode === 'x-api-key') {
+      headers['x-api-key'] = account.credential;
+    } else {
+      headers['authorization'] = `Bearer ${account.credential}`;
+      if (account.accountId) headers['chatgpt-account-id'] = account.accountId;
+    }
     return;
   }
-  if (account.type === 'oauth') {
+  if (account.type === 'oauth' || account.authMode === 'bearer') {
     headers['authorization'] = `Bearer ${account.credential}`;
   } else {
     headers['x-api-key'] = account.credential;
@@ -188,13 +253,13 @@ export function applyAuthHeaders(headers, account) {
  * traffic to an Anthropic host.
  */
 export function upstreamFor(account, configuredUpstream) {
-  if (account?.upstream) return account.upstream;
+  if (account?.upstream) return String(account.upstream).replace(/\/+$/, '');
   const provider = providerOf(account);
   if (provider === 'codex') {
-    return account?.type === 'api-key' ? 'https://api.openai.com' : PROVIDERS.codex.upstream;
+    return isApiKeyAccount(account) ? 'https://api.openai.com' : PROVIDERS.codex.upstream;
   }
   if (provider !== DEFAULT_PROVIDER) return PROVIDERS[provider].upstream;
-  return configuredUpstream || PROVIDERS.anthropic.upstream;
+  return (configuredUpstream || PROVIDERS.anthropic.upstream).replace(/\/+$/, '');
 }
 
 /** Whether the Anthropic-only body rewrites apply to this account. */

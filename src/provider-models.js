@@ -1,6 +1,6 @@
 // Availability comes from each enabled account, never from compatibility metadata.
 import { createHash } from 'node:crypto';
-import { applyAuthHeaders, providerOf, upstreamFor } from './provider.js';
+import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor } from './provider.js';
 import { upstreamFetch } from './upstream-fetch.js';
 
 const TTL_MS = 5 * 60_000;
@@ -62,7 +62,7 @@ export class ProviderModelCatalog {
 
   async load(account, version) {
     const provider = providerOf(account);
-    const subscription = provider === 'codex' && account.type !== 'api-key';
+    const subscription = provider === 'codex' && !isApiKeyAccount(account);
     const base = upstreamFor(account, this.config.upstream).replace(/\/$/, '');
     const url = new URL(base + (subscription ? '/backend-api/codex/models' : '/v1/models'));
     if (subscription) url.searchParams.set('client_version', version);

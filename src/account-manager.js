@@ -117,6 +117,10 @@ function makeAccount(acct, index) {
 
     maxUsage: acct.maxUsage ?? null,
     upstream: acct.upstream || null,
+    upstreamLabel: acct.upstreamLabel || null,
+    authMode: acct.authMode || null,
+    defaultModel: acct.defaultModel || null,
+    quotaUrl: acct.quotaUrl || null,
     modelMap: acct.modelMap || null,
     // Fields to drop from request bodies for this account (third-party upstreams
     // that reject e.g. `context_management`). See server.js stripBodyFields.
@@ -4781,6 +4785,11 @@ export class AccountManager {
           priority: a.priority || 0,
           disabled: a.disabled || false,
           routingPolicy: a.routingPolicy || 'normal',
+          upstream: a.upstream || null,
+          upstreamLabel: a.upstreamLabel || null,
+          authMode: a.authMode || null,
+          defaultModel: a.defaultModel || null,
+          quotaUrl: a.quotaUrl || null,
           expiresAt: a.expiresAt || null,
           hasRefreshToken: Boolean(a.refreshToken),
           deadRefreshToken: Boolean(

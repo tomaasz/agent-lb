@@ -4,6 +4,7 @@
 
 import { sseFrameMayHaveUsage } from './stream-lifecycle.js';
 import { createBodyEnvelope, rewriteEnvelopeForAccount } from './request-pipeline.js';
+import { resolveMappedModel } from './provider.js';
 
 const SESSION_ID_SHAPE = /^[A-Za-z0-9._-]{1,128}$/;
 
@@ -356,13 +357,12 @@ export function stripBodyFields(body, fields) {
 export function rewriteModel(body, modelMap) {
   try {
     const obj = JSON.parse(body.toString('utf8'));
-    if (
-      typeof obj.model === 'string' &&
-      Object.hasOwn(modelMap, obj.model) &&
-      typeof modelMap[obj.model] === 'string'
-    ) {
-      obj.model = modelMap[obj.model];
-      return Buffer.from(JSON.stringify(obj), 'utf8');
+    if (typeof obj.model === 'string') {
+      const mapped = resolveMappedModel(obj.model, modelMap);
+      if (mapped !== obj.model) {
+        obj.model = mapped;
+        return Buffer.from(JSON.stringify(obj), 'utf8');
+      }
     }
   } catch {
     /* not JSON — pass through unchanged */

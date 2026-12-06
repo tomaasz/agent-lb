@@ -15,7 +15,7 @@
 //   envelope.raw Buffer reference is returned unchanged (zero copies / zero
 //   serialization).
 
-import { providerOf, rewritesBody } from './provider.js';
+import { providerOf, resolveMappedModel, rewritesBody } from './provider.js';
 import { cacheControlSubfieldsToStrip } from './cache-control-sanitize.js';
 import {
   DEFAULT_CONTEXT_DROP_OPTIONS,
@@ -715,15 +715,13 @@ export function rewriteEnvelopeForAccount(
     }
   }
 
-  // 3. Per-account modelMap (own keys only to guard against prototype lookups)
+  // 3. Per-account modelMap (exact key, glob pattern, or '*' fallback)
   if (
     account.modelMap &&
     typeof account.modelMap === 'object' &&
-    typeof current.model === 'string' &&
-    Object.hasOwn(account.modelMap, current.model) &&
-    typeof account.modelMap[current.model] === 'string'
+    typeof current.model === 'string'
   ) {
-    const mapped = account.modelMap[current.model];
+    const mapped = resolveMappedModel(current.model, account.modelMap);
     if (mapped !== current.model) {
       ensureDraft().model = mapped;
       dirty = true;

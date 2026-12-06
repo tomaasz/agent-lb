@@ -160,8 +160,12 @@ import {
   providerForPath,
   providerOf,
   isSubscriptionAccount,
+  isKnownProvider,
+  PROVIDER_PRESETS,
+  resolveMappedModel,
   DEFAULT_PROVIDER,
 } from "./provider.js";
+import { forbiddenForwardReason } from "./forward-target.js";
 import { createEgressGuard } from "./egress-guard.js";
 import { safeLine } from "./safe-text.js";
 import {
@@ -3640,15 +3644,21 @@ export function createProxyServer(
 
             if (servingProvider === "anthropic") {
               const upstreamUrl = `${upstreamFor(account, upstream)}/v1/messages`;
+              const effectiveModel = resolveMappedModel(model, account.modelMap);
+              responseModel = effectiveModel;
               const payload = {
-                model,
+                model: effectiveModel,
                 max_tokens: 512,
-                system: [
-                  {
-                    type: "text",
-                    text: "x-anthropic-billing-header: cc_version=2.1.280.80a; cc_entrypoint=sdk-cli;",
-                  },
-                ],
+                ...(account.type === "oauth" || !account.upstream
+                  ? {
+                      system: [
+                        {
+                          type: "text",
+                          text: "x-anthropic-billing-header: cc_version=2.1.280.80a; cc_entrypoint=sdk-cli;",
+                        },
+                      ],
+                    }
+                  : {}),
                 messages: [{ role: "user", content: message }],
               };
               const reqHeaders = {
@@ -3694,7 +3704,7 @@ export function createProxyServer(
               const durationMs = Date.now() - startTime;
               if (upstreamRes.ok) {
                 const data = await upstreamRes.json();
-                responseModel = data.model || model;
+                responseModel = data.model || effectiveModel;
                 replyText = Array.isArray(data.content)
                   ? data.content
                       .filter((c) => c.type === "text")
@@ -3917,7 +3927,7 @@ export function createProxyServer(
               const sentCredential = account.credential;
               applyAuthHeaders(reqHeaders, account);
 
-              let effectiveModel = model;
+              let effectiveModel = resolveMappedModel(model, account.modelMap);
               if (isOauth) {
                 if (effectiveModel === "gpt-6") {
                   effectiveModel = "gpt-6-astra";
@@ -4108,7 +4118,7 @@ export function createProxyServer(
                     } catch {
                       data = { response: rawText };
                     }
-                    responseModel = data.model || model;
+                    responseModel = data.model || effectiveModel;
                     if (isOauth) {
                       replyText =
                         data.output?.[0]?.content?.[0]?.text ||
@@ -4529,30 +4539,229 @@ export function createProxyServer(
           ? body.priority
           : parseInt(body?.priority, 10) || 0;
 
-        // 1. Anthropic API Key (type: "api" or "apikey")
+        // 1. API Key (Anthropic, OpenAI/Codex, MWAPI, or custom compatible upstream)
         if (type === "api" || type === "apikey") {
           const apiKey =
             typeof body?.apiKey === "string" ? body.apiKey.trim() : "";
-          if (!apiKey) {
+          if (!apiKey || /[\r\n]/.test(apiKey)) {
             res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ ok: false, error: 'missing "apiKey"' }));
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: !apiKey ? 'missing "apiKey"' : 'invalid "apiKey"',
+              }),
+            );
             return;
           }
 
+          const rawPreset =
+            typeof body?.preset === "string"
+              ? body.preset.trim().toLowerCase()
+              : "";
+          const presetObj = rawPreset
+            ? Object.hasOwn(PROVIDER_PRESETS, rawPreset)
+              ? PROVIDER_PRESETS[rawPreset]
+              : null
+            : null;
+          if (rawPreset && !presetObj) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({ ok: false, error: `unknown preset "${rawPreset}"` }),
+            );
+            return;
+          }
+
+          const reqProvider =
+            typeof body?.provider === "string" && body.provider.trim()
+              ? body.provider.trim().toLowerCase()
+              : presetObj?.provider || DEFAULT_PROVIDER;
+          if (!isKnownProvider(reqProvider)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: `unsupported provider "${reqProvider}"`,
+              }),
+            );
+            return;
+          }
+
+          const rawUpstream =
+            body?.upstream !== undefined
+              ? typeof body.upstream === "string"
+                ? body.upstream.trim()
+                : ""
+              : presetObj?.upstream || "";
+          let normalizedUpstream = null;
+          if (rawUpstream) {
+            if (rawUpstream.length > 512 || /[\r\n]/.test(rawUpstream)) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: 'invalid "upstream" URL' }));
+              return;
+            }
+            let parsedUpstream;
+            try {
+              parsedUpstream = new URL(rawUpstream);
+            } catch {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: 'invalid "upstream" URL' }));
+              return;
+            }
+            if (
+              parsedUpstream.protocol !== "https:" ||
+              parsedUpstream.username ||
+              parsedUpstream.password ||
+              parsedUpstream.search ||
+              parsedUpstream.hash ||
+              forbiddenForwardReason(parsedUpstream.hostname)
+            ) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: '"upstream" must be a public https:// URL without credentials or query string',
+                }),
+              );
+              return;
+            }
+            normalizedUpstream = `${parsedUpstream.origin}${parsedUpstream.pathname.replace(/\/+$/, "")}`;
+          }
+
+          const rawQuotaUrl =
+            body?.quotaUrl !== undefined
+              ? typeof body.quotaUrl === "string"
+                ? body.quotaUrl.trim()
+                : ""
+              : presetObj?.quotaUrl || "";
+          let normalizedQuotaUrl = null;
+          if (rawQuotaUrl) {
+            if (rawQuotaUrl.length > 512 || /[\r\n]/.test(rawQuotaUrl)) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: 'invalid "quotaUrl"' }));
+              return;
+            }
+            let parsedQuota;
+            try {
+              parsedQuota = new URL(rawQuotaUrl);
+            } catch {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: 'invalid "quotaUrl"' }));
+              return;
+            }
+            if (
+              parsedQuota.protocol !== "https:" ||
+              parsedQuota.username ||
+              parsedQuota.password ||
+              forbiddenForwardReason(parsedQuota.hostname)
+            ) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: '"quotaUrl" must be a public https:// URL',
+                }),
+              );
+              return;
+            }
+            normalizedQuotaUrl = parsedQuota.toString();
+          }
+
+          const rawAuthMode =
+            typeof body?.authMode === "string" && body.authMode.trim()
+              ? body.authMode.trim().toLowerCase()
+              : presetObj?.authMode || (reqProvider === "codex" ? "bearer" : "x-api-key");
+          if (rawAuthMode !== "x-api-key" && rawAuthMode !== "bearer") {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: '"authMode" must be "x-api-key" or "bearer"',
+              }),
+            );
+            return;
+          }
+
+          const rawDefaultModel =
+            body?.defaultModel !== undefined
+              ? typeof body.defaultModel === "string"
+                ? body.defaultModel.trim()
+                : ""
+              : presetObj?.defaultModel || "";
+          if (rawDefaultModel && !/^[a-zA-Z0-9._:/-]{1,128}$/.test(rawDefaultModel)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'invalid "defaultModel"' }));
+            return;
+          }
+
+          let normalizedModelMap = null;
+          if (body?.modelMap !== undefined && body.modelMap !== null) {
+            if (typeof body.modelMap !== "object" || Array.isArray(body.modelMap)) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: '"modelMap" must be an object' }));
+              return;
+            }
+            const entries = Object.entries(body.modelMap);
+            if (entries.length > 64) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: '"modelMap" has too many entries' }));
+              return;
+            }
+            const cleanMap = {};
+            for (const [k, v] of entries) {
+              if (
+                k === "__proto__" ||
+                k === "constructor" ||
+                k === "prototype" ||
+                !/^[a-zA-Z0-9._:/*-]{1,128}$/.test(k) ||
+                typeof v !== "string" ||
+                !/^[a-zA-Z0-9._:/-]{1,128}$/.test(v.trim())
+              ) {
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({ ok: false, error: `invalid "modelMap" entry "${k}"` }),
+                );
+                return;
+              }
+              cleanMap[k] = v.trim();
+            }
+            if (Object.keys(cleanMap).length > 0) normalizedModelMap = cleanMap;
+          } else if (body?.mapAllModels && rawDefaultModel) {
+            normalizedModelMap = { "*": rawDefaultModel };
+          }
+
+          const rawLabel =
+            typeof body?.upstreamLabel === "string" && body.upstreamLabel.trim()
+              ? body.upstreamLabel.trim().replace(/[\r\n\x00-\x1f\x7f]+/g, " ").slice(0, 40)
+              : presetObj?.label || null;
+
           let name = typeof body?.name === "string" ? body.name.trim() : "";
           if (!name) {
+            const prefix = presetObj
+              ? presetObj.id
+              : reqProvider === "codex"
+                ? "codex-api"
+                : "api";
             const count =
-              (config.accounts || []).filter((a) => a.name.startsWith("api-"))
+              (config.accounts || []).filter((a) => a.name.startsWith(`${prefix}-`))
                 .length + 1;
-            name = `api-${count}`;
+            name = `${prefix}-${count}`;
           }
 
           const newAccount = {
             id: mintAccountId(),
             name,
             type: "apikey",
+            provider: reqProvider,
             apiKey,
             priority,
+            ...(normalizedUpstream ? { upstream: normalizedUpstream } : {}),
+            ...(rawLabel ? { upstreamLabel: rawLabel } : {}),
+            ...(rawAuthMode !== (reqProvider === "codex" ? "bearer" : "x-api-key") || normalizedUpstream
+              ? { authMode: rawAuthMode }
+              : {}),
+            ...(rawDefaultModel ? { defaultModel: rawDefaultModel } : {}),
+            ...(normalizedModelMap ? { modelMap: normalizedModelMap } : {}),
+            ...(normalizedQuotaUrl ? { quotaUrl: normalizedQuotaUrl } : {}),
           };
 
           await atomicConfigUpdate((disk) => {
@@ -4562,7 +4771,7 @@ export function createProxyServer(
 
           if (hooks.reload) await hooks.reload();
           console.log(
-            `[AgentLB] Added API key account "${name}" (web control)`,
+            `[AgentLB] Added API key account "${name}" (provider=${reqProvider}${normalizedUpstream ? `, upstream=${normalizedUpstream}` : ""}, web control)`,
           );
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
@@ -4571,6 +4780,9 @@ export function createProxyServer(
               account: name,
               id: newAccount.id,
               type: "api",
+              provider: reqProvider,
+              ...(normalizedUpstream ? { upstream: normalizedUpstream } : {}),
+              ...(normalizedQuotaUrl ? { quotaUrl: normalizedQuotaUrl } : {}),
             }),
           );
           return;

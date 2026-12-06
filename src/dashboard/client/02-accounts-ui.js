@@ -451,6 +451,19 @@
       titleGroup.appendChild(el('span', 'badge badge-plan', planName));
     }
 
+    // Custom upstream provider badge (e.g. MWAPI / api.mwapi.dev)
+    if (a.upstreamLabel || a.upstream) {
+      var upText = a.upstreamLabel || '';
+      if (!upText && a.upstream) {
+        try { upText = new URL(a.upstream).host; } catch (_u) { upText = a.upstream; }
+      }
+      if (upText) {
+        var upBadge = el('span', 'badge badge-plan', upText);
+        if (a.upstream) upBadge.title = a.upstream;
+        titleGroup.appendChild(upBadge);
+      }
+    }
+
     if (a.name === current) {
       var isTopActive = rankIndex === 0;
       titleGroup.appendChild(el('span', 'badge current', isTopActive ? t('badgeActive') : t('badgeActiveRotation')));
@@ -624,6 +637,16 @@
         btnReloginIcon.addEventListener('click', function () { startReLogin(a.name, a.priority, a.provider, { deadRefreshToken: !!a.deadRefreshToken }); });
         acts.appendChild(btnReloginIcon);
       }
+    }
+
+    if (!isViewerCard && a.quotaUrl && /^https:\/\//i.test(a.quotaUrl)) {
+      var quotaLink = el('a', 'btn btn-xs', t('badgeCheckQuota'));
+      quotaLink.href = a.quotaUrl;
+      quotaLink.target = '_blank';
+      quotaLink.rel = 'noopener noreferrer';
+      quotaLink.title = a.quotaUrl;
+      quotaLink.addEventListener('click', function (e) { e.stopPropagation(); });
+      acts.appendChild(quotaLink);
     }
 
     var btnToggle = el('button', 'btn-icon');

@@ -2742,6 +2742,11 @@
     th, td { padding: var(--space-2) var(--space-1); }
   }
 
+  /* Interactive <details><summary> toggles */
+  .details-summary-toggle {
+    cursor: pointer;
+  }
+
   /* Accessibility: Respect prefers-reduced-motion (WCAG 2.1 AA — A11Y-01) */
   @media (prefers-reduced-motion: reduce) {
     *,

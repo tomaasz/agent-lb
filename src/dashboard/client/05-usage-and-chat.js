@@ -9,11 +9,20 @@
     closeModal('modalAddAccount');
   });
 
-  ['radioProvAnthropic', 'radioProvCodex'].forEach(function (id) {
+  ['radioProvAnthropic', 'radioProvCodex', 'radioProvMwapi'].forEach(function (id) {
     var r = document.getElementById(id);
     if (r) {
       r.addEventListener('change', function () {
         updateAddAccountProviderUI();
+      });
+    }
+  });
+
+  ['inApiKeyUpstream', 'inApiKeyDefaultModel', 'inApiKeyQuotaUrl'].forEach(function (id) {
+    var inp = document.getElementById(id);
+    if (inp) {
+      inp.addEventListener('input', function () {
+        delete this.dataset.presetValue;
       });
     }
   });

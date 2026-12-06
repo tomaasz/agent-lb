@@ -937,33 +937,66 @@
   }
 
   function getSelectedAddProvider() {
+    var mwapiRadio = document.getElementById('radioProvMwapi');
+    if (mwapiRadio && mwapiRadio.checked) return 'mwapi';
     var codexRadio = document.getElementById('radioProvCodex');
     return (codexRadio && codexRadio.checked) ? 'codex' : 'anthropic';
+  }
+
+  function resetAddApiKeyForm() {
+    var ids = ['inApiKey', 'inApiKeyName', 'inApiKeyUpstream', 'inApiKeyDefaultModel', 'inApiKeyQuotaUrl'];
+    ids.forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) {
+        node.value = '';
+        delete node.dataset.presetValue;
+      }
+    });
+    var prioEl = document.getElementById('inApiKeyPrio');
+    if (prioEl) prioEl.value = '0';
+    var protoEl = document.getElementById('selApiKeyProtocol');
+    if (protoEl) protoEl.value = 'anthropic';
+    var mapAllEl = document.getElementById('chkApiKeyMapAll');
+    if (mapAllEl) mapAllEl.checked = false;
   }
 
   function doAddApiKey(btn) {
     var key = document.getElementById('inApiKey').value.trim();
     var name = document.getElementById('inApiKeyName').value.trim();
     var prio = parseInt(document.getElementById('inApiKeyPrio').value.trim(), 10) || 0;
+    var selected = getSelectedAddProvider();
+    var isMwapi = selected === 'mwapi';
+    var protoEl = document.getElementById('selApiKeyProtocol');
+    var upstreamEl = document.getElementById('inApiKeyUpstream');
+    var authModeEl = document.getElementById('selApiKeyAuthMode');
+    var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
+    var mapAllEl = document.getElementById('chkApiKeyMapAll');
+    var quotaUrlEl = document.getElementById('inApiKeyQuotaUrl');
     if (!key) {
       note('error', currentLang === 'pl' ? 'Klucz API jest wymagany' : 'API key is required');
       return;
     }
-    btn.disabled = true;
-    apiCall('/agent-lb/api/accounts/add', 'POST', {
+    var payload = {
       type: 'api',
       apiKey: key,
       name: name,
       priority: prio,
-      provider: getSelectedAddProvider(),
-    })
+      provider: isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : selected,
+    };
+    if (isMwapi) payload.preset = 'mwapi';
+    if (upstreamEl && (isMwapi || upstreamEl.value.trim())) payload.upstream = upstreamEl.value.trim();
+    if (authModeEl && authModeEl.value) payload.authMode = authModeEl.value;
+    if (defaultModelEl && (isMwapi || defaultModelEl.value.trim())) payload.defaultModel = defaultModelEl.value.trim();
+    if (mapAllEl && mapAllEl.checked) payload.mapAllModels = true;
+    if (quotaUrlEl && (isMwapi || quotaUrlEl.value.trim())) payload.quotaUrl = quotaUrlEl.value.trim();
+    btn.disabled = true;
+    apiCall('/agent-lb/api/accounts/add', 'POST', payload)
       .then(function (res) {
         btn.disabled = false;
         if (!res) return;
         if (res.ok) {
           note('ok', currentLang === 'pl' ? ('Dodano konto API "' + res.account + '"') : ('Added API account "' + res.account + '"'));
-          document.getElementById('inApiKey').value = '';
-          document.getElementById('inApiKeyName').value = '';
+          resetAddApiKeyForm();
           closeModal('modalAddAccount');
           poll();
         } else {
@@ -1053,17 +1086,86 @@
   }
 
   function updateAddAccountProviderUI() {
-    var isCodex = getSelectedAddProvider() === 'codex';
+    var selected = getSelectedAddProvider();
+    var isCodex = selected === 'codex';
+    var isMwapi = selected === 'mwapi';
 
     var titleEl = document.getElementById('modalAddAccountTitle');
     if (titleEl) {
-      titleEl.textContent = isCodex ? (currentLang === 'pl' ? 'Dodaj konto OpenAI Codex' : 'Add OpenAI Codex Account') : (currentLang === 'pl' ? 'Dodaj konto Claude (Anthropic)' : 'Add Claude (Anthropic) Account');
+      titleEl.textContent = isMwapi
+        ? (currentLang === 'pl' ? 'Dodaj konto MWAPI (api.mwapi.dev)' : 'Add MWAPI Account (api.mwapi.dev)')
+        : isCodex
+          ? (currentLang === 'pl' ? 'Dodaj konto OpenAI Codex' : 'Add OpenAI Codex Account')
+          : (currentLang === 'pl' ? 'Dodaj konto Claude (Anthropic)' : 'Add Claude (Anthropic) Account');
     }
 
     var lblApiKey = document.getElementById('lblApiKey');
-    if (lblApiKey) lblApiKey.textContent = isCodex ? (currentLang === 'pl' ? 'Klucz API OpenAI (sk-...) *' : 'OpenAI Platform API Key (sk-...) *') : (currentLang === 'pl' ? 'Klucz API Anthropic Console (sk-ant-...) *' : 'Anthropic Console API Key (sk-ant-...) *');
+    if (lblApiKey) {
+      lblApiKey.textContent = isMwapi
+        ? t('lblApiKeyMwapi')
+        : isCodex
+          ? (currentLang === 'pl' ? 'Klucz API OpenAI (sk-...) *' : 'OpenAI Platform API Key (sk-...) *')
+          : (currentLang === 'pl' ? 'Klucz API Anthropic Console (sk-ant-...) *' : 'Anthropic Console API Key (sk-ant-...) *');
+    }
     var inApiKey = document.getElementById('inApiKey');
-    if (inApiKey) inApiKey.placeholder = isCodex ? 'sk-proj-...' : 'sk-ant-api03-...';
+    if (inApiKey) inApiKey.placeholder = isMwapi ? 'sk-...' : (isCodex ? 'sk-proj-...' : 'sk-ant-api03-...');
+    var inApiKeyName = document.getElementById('inApiKeyName');
+    if (inApiKeyName) inApiKeyName.placeholder = isMwapi ? 'np. mwapi-1' : (isCodex ? 'np. codex-api-1' : 'np. api-console-1');
+
+    var mwapiHint = document.getElementById('mwapiHintBox');
+    if (mwapiHint) mwapiHint.style.display = isMwapi ? 'block' : 'none';
+    var mwapiProtoRow = document.getElementById('mwapiProtocolRow');
+    if (mwapiProtoRow) mwapiProtoRow.style.display = isMwapi ? 'block' : 'none';
+    var customBox = document.getElementById('apiKeyCustomBox');
+    var upstreamEl = document.getElementById('inApiKeyUpstream');
+    var authModeEl = document.getElementById('selApiKeyAuthMode');
+    var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
+    var mapAllEl = document.getElementById('chkApiKeyMapAll');
+    var quotaUrlEl = document.getElementById('inApiKeyQuotaUrl');
+    if (isMwapi) {
+      if (customBox) customBox.open = true;
+      if (upstreamEl && (!upstreamEl.value || upstreamEl.dataset.presetValue === 'mwapi')) {
+        upstreamEl.value = 'https://api.mwapi.dev';
+        upstreamEl.dataset.presetValue = 'mwapi';
+      }
+      if (authModeEl) authModeEl.value = 'bearer';
+      if (defaultModelEl && (!defaultModelEl.value || defaultModelEl.dataset.presetValue === 'mwapi')) {
+        defaultModelEl.value = 'claude-sonnet-5';
+        defaultModelEl.dataset.presetValue = 'mwapi';
+      }
+      if (mapAllEl) mapAllEl.checked = true;
+      if (quotaUrlEl && (!quotaUrlEl.value || quotaUrlEl.dataset.presetValue === 'mwapi')) {
+        quotaUrlEl.value = 'https://api.mwapi.dev/reseller';
+        quotaUrlEl.dataset.presetValue = 'mwapi';
+      }
+    } else {
+      if (customBox) customBox.open = false;
+      if (upstreamEl && upstreamEl.dataset.presetValue === 'mwapi') {
+        upstreamEl.value = '';
+        delete upstreamEl.dataset.presetValue;
+      }
+      if (authModeEl) authModeEl.value = isCodex ? 'bearer' : 'x-api-key';
+      if (defaultModelEl && defaultModelEl.dataset.presetValue === 'mwapi') {
+        defaultModelEl.value = '';
+        delete defaultModelEl.dataset.presetValue;
+      }
+      if (mapAllEl) mapAllEl.checked = false;
+      if (quotaUrlEl && quotaUrlEl.dataset.presetValue === 'mwapi') {
+        quotaUrlEl.value = '';
+        delete quotaUrlEl.dataset.presetValue;
+      }
+    }
+
+    ['tabBtnOAuth', 'tabBtnImport', 'tabBtnBrowserOAuth'].forEach(function (id) {
+      var tabEl = document.getElementById(id);
+      if (tabEl) tabEl.style.display = isMwapi ? 'none' : '';
+    });
+    var dcBtn = document.getElementById('tabBtnDeviceCode');
+    if (dcBtn) dcBtn.style.display = isCodex ? '' : 'none';
+    if (isMwapi) {
+      var apiKeyBtn = document.getElementById('tabBtnApiKey');
+      if (apiKeyBtn) apiKeyBtn.click();
+    }
 
     var pOAuth = document.getElementById('pOAuthHelp');
     if (pOAuth) {
@@ -1103,9 +1205,6 @@
         ? (currentLang === 'pl' ? '2. Zaloguj się w OpenAI / ChatGPT i skopiuj kod autoryzacyjny lub adres URL (http://localhost:1455/auth/callback?code=...):' : '2. Sign in to OpenAI / ChatGPT and copy authorization code or callback URL:')
         : (currentLang === 'pl' ? '2. Zaloguj się w Claude.ai i skopiuj kod autoryzacyjny lub pełny adres URL:' : '2. Sign in to Claude.ai and copy authorization code or callback URL:');
     }
-
-    var dcBtn = document.getElementById('tabBtnDeviceCode');
-    if (dcBtn) dcBtn.style.display = isCodex ? '' : 'none';
   }
 
   function doStartOAuth(btn) {
@@ -3737,16 +3836,15 @@
   }
 
   function openAddAccountModal(provider) {
+    resetAddApiKeyForm();
     var isCodex = provider === 'codex';
+    var isMwapi = provider === 'mwapi';
     var rAnthropic = document.getElementById('radioProvAnthropic');
     var rCodex = document.getElementById('radioProvCodex');
-    if (isCodex) {
-      if (rCodex) rCodex.checked = true;
-      if (rAnthropic) rAnthropic.checked = false;
-    } else {
-      if (rAnthropic) rAnthropic.checked = true;
-      if (rCodex) rCodex.checked = false;
-    }
+    var rMwapi = document.getElementById('radioProvMwapi');
+    if (rAnthropic) rAnthropic.checked = !isCodex && !isMwapi;
+    if (rCodex) rCodex.checked = isCodex;
+    if (rMwapi) rMwapi.checked = isMwapi;
 
     updateAddAccountProviderUI();
     document.getElementById('oauthStep1').style.display = 'block';

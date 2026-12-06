@@ -10,7 +10,7 @@
 //    guarantee a one-token generation; its deadline bounds probe duration.
 
 import { upstreamFetch } from './upstream-fetch.js';
-import { providerOf, applyAuthHeaders, upstreamFor } from './provider.js';
+import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel } from './provider.js';
 import { scrubStringSecrets } from './backup-export.js';
 
 export const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
@@ -356,16 +356,20 @@ export class FleetHealthChecker {
       signal.throwIfAborted();
       if (provider === 'anthropic') {
         const upstreamUrl = `${upstreamFor(account, this.configuredUpstream)}/v1/messages`;
-        const model = 'claude-haiku-4-5-20251001';
+        const model = resolveHealthCheckModel(account, 'claude-haiku-4-5-20251001');
         const payload = {
           model,
           max_tokens: 1,
-          system: [
-            {
-              type: 'text',
-              text: 'x-anthropic-billing-header: cc_version=2.1.280.80a; cc_entrypoint=sdk-cli;'
-            }
-          ],
+          ...(account.type === 'oauth' || !account.upstream
+            ? {
+                system: [
+                  {
+                    type: 'text',
+                    text: 'x-anthropic-billing-header: cc_version=2.1.280.80a; cc_entrypoint=sdk-cli;'
+                  }
+                ],
+              }
+            : {}),
           messages: [{ role: 'user', content: '1' }]
         };
         const reqHeaders = {
@@ -557,7 +561,7 @@ export class FleetHealthChecker {
         const upstreamUrl = isOauth
           ? `${upstreamFor(account)}/backend-api/codex/responses`
           : `${upstreamFor(account)}/v1/chat/completions`;
-        const model = 'gpt-5.6-sol';
+        const model = resolveHealthCheckModel(account, 'gpt-5.6-sol');
         const payload = isOauth
           ? {
               model,

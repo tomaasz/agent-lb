@@ -99,6 +99,10 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // constructor's normalization, letting a removal on disk revert the account
     // to the fleet default instead of sticking on the old value.
     mgr.upstream = diskAcct.upstream || null;
+    mgr.upstreamLabel = diskAcct.upstreamLabel || null;
+    mgr.authMode = diskAcct.authMode || null;
+    mgr.defaultModel = diskAcct.defaultModel || null;
+    mgr.quotaUrl = diskAcct.quotaUrl || null;
     mgr.modelMap = diskAcct.modelMap || null;
     // Mirror onto the memConfig entry: the TUI save stencil rebuilds
     // diskConfig.accounts from config.accounts as `{ ...diskAcct, ...live }`,
@@ -108,6 +112,10 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // the same shape a hand edit produces.
     if (cfgAcct) {
       if (diskAcct.upstream) cfgAcct.upstream = diskAcct.upstream; else delete cfgAcct.upstream;
+      if (diskAcct.upstreamLabel) cfgAcct.upstreamLabel = diskAcct.upstreamLabel; else delete cfgAcct.upstreamLabel;
+      if (diskAcct.authMode) cfgAcct.authMode = diskAcct.authMode; else delete cfgAcct.authMode;
+      if (diskAcct.defaultModel) cfgAcct.defaultModel = diskAcct.defaultModel; else delete cfgAcct.defaultModel;
+      if (diskAcct.quotaUrl) cfgAcct.quotaUrl = diskAcct.quotaUrl; else delete cfgAcct.quotaUrl;
       if (diskAcct.modelMap) cfgAcct.modelMap = diskAcct.modelMap; else delete cfgAcct.modelMap;
       if (diskAcct.maxUsage != null) cfgAcct.maxUsage = diskAcct.maxUsage; else delete cfgAcct.maxUsage;
     }

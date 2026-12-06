@@ -108,7 +108,8 @@ export function isForbiddenForwardAddress(ip) {
  * so no dial is attempted for the obvious spelling.
  */
 export function forbiddenForwardReason(host, resolvedAddress = null) {
-  const name = String(host || '').toLowerCase().replace(/\.$/, '');
+  const raw = String(host || '').toLowerCase().replace(/\.$/, '');
+  const name = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
   if (name === 'localhost' || name.endsWith('.localhost')) return `${host} is a loopback name`;
   const byName = forbiddenAddressReason(name);
   if (byName) return `${host} is ${article(byName)} ${byName} address`;
