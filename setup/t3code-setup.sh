@@ -86,6 +86,36 @@ agentlb_require_url "$URL"
 while [ "${URL%/}" != "$URL" ]; do
   URL="${URL%/}"
 done
+
+if [ -z "$KEY" ]; then
+  _t3_saved_src=""
+  for _env_cand in "$HOME/.config/agent-lb.env" "$HOME/.config/claude-lb.env"; do
+    [ -f "$_env_cand" ] && [ ! -L "$_env_cand" ] && [ -r "$_env_cand" ] || continue
+    _cand_key="$(sed -n -e 's/^export AGENT_LB_API_KEY=//p' -e 's/^export CODEX_LB_API_KEY=//p' -e 's/^export ANTHROPIC_API_KEY=//p' "$_env_cand" | head -1 | sed -e "s/^'//" -e "s/'$//" -e 's/^"//' -e 's/"$//')"
+    case "$_cand_key" in
+      ""|\<*\>) _cand_key="" ;;
+    esac
+    if [ -n "$_cand_key" ]; then
+      KEY="$_cand_key"
+      _t3_saved_src="$_env_cand"
+      break
+    fi
+  done
+  if [ -n "$KEY" ] && [ -n "$_t3_saved_src" ] && [ -t 0 ]; then
+    if [ "${#KEY}" -gt 9 ]; then
+      _masked_key="${KEY:0:5}...${KEY: -4}"
+    else
+      _masked_key="****"
+    fi
+    printf 'Wykryto istniejącą instalację (%s, klucz %s). Enter aby zachować lub wklej nowy klucz: ' "$_t3_saved_src" "$_masked_key"
+    read -rs _new_key
+    printf '\n'
+    if [ -n "$_new_key" ]; then
+      KEY="$_new_key"
+    fi
+  fi
+fi
+
 agentlb_ensure_key "$0"
 
 case "$KEY" in
@@ -270,7 +300,8 @@ backup_existing() {
   local file="$1"
   [ -f "$file" ] || return 0
   local backup
-  backup="${file}.bak-$(date +%s)"
+  backup="${file}.bak-agent-lb"
+  [ -e "$backup" ] && return 0
   tx_record "$backup"
   if cp -p "$file" "$backup" 2>/dev/null || cp "$file" "$backup" 2>/dev/null; then
     chmod 600 "$backup" 2>/dev/null || true

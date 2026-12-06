@@ -145,8 +145,9 @@ function Check-WslIntegration([string]$serverUrl) {
 }
 
 function Backup-ConfigFile([string]$Path) {
-	if (-not (Test-Path $Path)) { return }
-	$backup = "$Path.bak-$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())"
+	if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+	$backup = "$Path.bak-agent-lb"
+	if (Test-Path -LiteralPath $backup) { return }
 	try { Copy-Item -LiteralPath $Path -Destination $backup -ErrorAction Stop }
 	catch { Say "[Uwaga] Nie udało się utworzyć kopii ${Path}: $($_.Exception.Message)" }
 }
@@ -402,6 +403,7 @@ if ($Uninstall) {
 if ($Key -and ($Key -match '^<.*>$' -or $Key -eq '<KLUCZ_STACJI>' -or $Key -eq '<KEY>' -or $Key -eq '<TWÓJ_KLUCZ>')) {
 	$Key = ''
 }
+$savedKeyFromStore = $false
 if (-not $Key) {
 	if ($env:AGENT_LB_API_KEY) { $Key = $env:AGENT_LB_API_KEY }
 	elseif ($env:AGENTLB_API_KEY) { $Key = $env:AGENTLB_API_KEY }
@@ -413,9 +415,27 @@ if (-not $Key) {
 		}
 	}
 	elseif ($env:ANTHROPIC_API_KEY) { $Key = $env:ANTHROPIC_API_KEY }
+	else {
+		foreach ($regName in @('AGENT_LB_API_KEY', 'CODEX_LB_API_KEY', 'CLAUDE_LB_API_KEY', 'ANTHROPIC_API_KEY')) {
+			$regVal = [Environment]::GetEnvironmentVariable($regName, 'User')
+			if ($regVal) { $Key = $regVal; $savedKeyFromStore = $true; break }
+		}
+	}
 }
 if ($Key -and ($Key -match '^<.*>$' -or $Key -eq '<KLUCZ_STACJI>' -or $Key -eq '<KEY>' -or $Key -eq '<TWÓJ_KLUCZ>')) {
 	$Key = ''
+	$savedKeyFromStore = $false
+}
+if ($Key -and $savedKeyFromStore) {
+	$interactive = $false
+	try { $interactive = -not [Console]::IsInputRedirected } catch { $interactive = $false }
+	if ($interactive) {
+		$masked = if ($Key.Length -gt 9) { $Key.Substring(0, 5) + '...' + $Key.Substring($Key.Length - 4) } else { '****' }
+		$secureNew = Read-Host -Prompt "Wykryto istniejącą instalację (klucz $masked). Enter aby zachować lub wklej nowy klucz" -AsSecureString
+		$entered = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+			[Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureNew))
+		if ($entered -and $entered.Trim()) { $Key = $entered.Trim() }
+	}
 }
 if (-not $Key) {
 	$secure = Read-Host -Prompt "Klucz API z Agent LB ($Url), wklej i Enter" -AsSecureString
@@ -478,11 +498,8 @@ if (Test-Path $credsPath) {
 		$oauth = if ($cred.claudeAiOauth) { $cred.claudeAiOauth } elseif ($cred.oauth) { $cred.oauth } else { $cred }
 		$oauthSession = [bool]($oauth.accessToken -is [string] -and $oauth.accessToken.Length -gt 0)
 	} catch { $oauthSession = $false }
-	$bak = "$credsPath.bak-$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
-	try {
-		Copy-Item -Path $credsPath -Destination $bak -Force -ErrorAction Stop
-		Say "[OK] Wykryto sesję logowania OAuth. Zrobiono kopię zapasową ($([System.IO.Path]::GetFileName($bak)))."
-	} catch { Say '[Uwaga] Nie udało się utworzyć kopii .credentials.json; plik pozostawiono bez zmian.' }
+	Backup-ConfigFile $credsPath
+	if ($oauthSession) { Say '[OK] Wykryto sesję logowania OAuth (plik .credentials.json pozostaje nietknięty).' }
 }
 if ($oauthSession) { Say '[OK] Zachowuję tryb OAuth Claude Code; klucz proxy przekazuję przez ANTHROPIC_CUSTOM_HEADERS.' }
 
@@ -930,6 +947,27 @@ if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
 	} catch {
 		Say "[Uwaga] Nie udało się skonfigurować T3 Code: $($_.Exception.Message)"
 	}
+}
+
+# Sprzątanie przestarzałych elementów ze starszych wersji instalatora (claude-lb)
+$cleanedLegacy = @()
+$legacyClaudeEnv = Join-Path $homeDir '.config\claude-lb.env'
+if (Test-Path -LiteralPath $legacyClaudeEnv -PathType Leaf) {
+	try { Remove-Item -LiteralPath $legacyClaudeEnv -Force -ErrorAction Stop; $cleanedLegacy += '.config\claude-lb.env' } catch {}
+}
+if ([Environment]::GetEnvironmentVariable('CLAUDE_LB_API_KEY', 'User')) {
+	try { [Environment]::SetEnvironmentVariable('CLAUDE_LB_API_KEY', $null, 'User'); $cleanedLegacy += 'CLAUDE_LB_API_KEY' } catch {}
+}
+if ($cleanedLegacy.Count -gt 0) {
+	Say "[OK] Usunięto przestarzałe elementy starej instalacji: $($cleanedLegacy -join ', ')."
+}
+$oldTsBackups = @()
+foreach ($scanDir in @((Join-Path $homeDir '.claude'), (Join-Path $homeDir '.codex'), (Join-Path $homeDir '.config'), (Join-Path $t3Home 'userdata'))) {
+	if (-not (Test-Path -LiteralPath $scanDir -PathType Container)) { continue }
+	$oldTsBackups += @(Get-ChildItem -LiteralPath $scanDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(settings\.json|\.credentials\.json|agent-lb\.env|config\.json|config\.toml)\.bak-\d+$' })
+}
+if ($oldTsBackups.Count -gt 0) {
+	Say "[Info] Wykryto $($oldTsBackups.Count) starych kopii *.bak-<czas> z poprzednich wersji instalatora (nowe aktualizacje utrzymują pojedynczą kopię .bak-agent-lb; stare można bezpiecznie usunąć po weryfikacji)."
 }
 
 Say ""

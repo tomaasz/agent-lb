@@ -344,8 +344,10 @@ describe('setup/t3code-setup.sh hardening, T3 settings merge, and rollback', () 
     }
   });
 
-  it('setup/t3code-setup.ps1 contains required common-inlining markers and T3 Code configuration blocks', () => {
-    const ps1 = fs.readFileSync(PS1_SCRIPT, 'utf8');
+  it('setup/t3code-setup.ps1 is BOM-free UTF-8 and contains required common-inlining markers, key reuse, single backup, and rollback blocks', () => {
+    const rawBytes = fs.readFileSync(PS1_SCRIPT);
+    assert.ok(!(rawBytes[0] === 0xef && rawBytes[1] === 0xbb && rawBytes[2] === 0xbf), 't3code-setup.ps1 must not have UTF-8 BOM');
+    const ps1 = rawBytes.toString('utf8');
     assert.ok(ps1.includes('# __AGENTLB_COMMON_PS1_BEGIN__'));
     assert.ok(ps1.includes('# __AGENTLB_COMMON_PS1_END__'));
     assert.ok(ps1.includes('__AGENT_LB_URL__'));
@@ -354,6 +356,73 @@ describe('setup/t3code-setup.sh hardening, T3 settings merge, and rollback', () 
     assert.ok(ps1.includes("textGenerators"));
     assert.ok(ps1.includes("usageLimitSources"));
     assert.ok(ps1.includes('[Rollback]'));
+    assert.ok(ps1.includes('.bak-agent-lb'));
+    assert.ok(ps1.includes('Enter aby zachować lub wklej nowy'));
+  });
+
+  it('reuses saved key from agent-lb.env on update and cleans legacy claude-lb leftovers in isolated homes without creating backup spam', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlb-update-cleanup-'));
+    const t3Home = path.join(tmpRoot, 'home-t3');
+    const jsHome = path.join(tmpRoot, 'home-js');
+    const shHome = path.join(tmpRoot, 'home-sh');
+    for (const h of [t3Home, jsHome, shHome]) {
+      fs.mkdirSync(path.join(h, '.config'), { recursive: true });
+      fs.mkdirSync(path.join(h, '.codex'), { recursive: true });
+      fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
+      fs.mkdirSync(path.join(h, '.t3', 'userdata'), { recursive: true });
+    }
+
+    const savedKey = 'tc-existing-saved-key-9999';
+    fs.writeFileSync(path.join(t3Home, '.config', 'agent-lb.env'), `export AGENT_LB_API_KEY='${savedKey}'\n`, { mode: 0o600 });
+
+    // Isolated HOME for setup.js migrating directly from claude-lb (with 0600 .bashrc!)
+    fs.writeFileSync(path.join(jsHome, '.config', 'claude-lb.env'), `export ANTHROPIC_API_KEY='${savedKey}'\n`, { mode: 0o600 });
+    fs.writeFileSync(path.join(jsHome, '.bashrc'), '# keep\n. "$HOME/.config/claude-lb.env" # claude-lb\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(jsHome, '.claude', 'settings.json.bak-1700000000'), '{"old":true}\n', { mode: 0o600 });
+
+    // Isolated HOME for setup.sh with explicit CLAUDE_LB_ENV_FILE pointing to claude-lb.env
+    const customLegacyPath = path.join(shHome, '.config', 'claude-lb.env');
+    fs.writeFileSync(customLegacyPath, `export ANTHROPIC_API_KEY='${savedKey}'\n`, { mode: 0o600 });
+
+    try {
+      await withLoopbackServer(async (url) => {
+        // 1. t3code-setup.sh reuses saved key from ~/.config/agent-lb.env without --key and writes single .bak-agent-lb
+        const t3Env = cleanEnv({ HOME: t3Home });
+        const t3Run1 = await spawnAsync('bash', [SH_SCRIPT, '--url', url], { env: t3Env });
+        assert.equal(t3Run1.status, 0, t3Run1.stderr);
+        const t3Run2 = await spawnAsync('bash', [SH_SCRIPT, '--url', url], { env: t3Env });
+        assert.equal(t3Run2.status, 0, t3Run2.stderr);
+        const t3Backups = fs.readdirSync(path.join(t3Home, '.t3', 'userdata')).filter((f) => f.includes('.bak'));
+        assert.deepEqual(t3Backups, ['settings.json.bak-agent-lb'], 'repeated runs must keep a single .bak-agent-lb');
+
+        // 2. Standalone setup.js migrates # claude-lb -> # agent-lb, preserves .bashrc mode 0600, deletes claude-lb.env, and reports old timestamped backups
+        const jsUpdate = await spawnAsync(
+          process.execPath,
+          [path.resolve('setup/setup.js'), '--url', url, '--no-install'],
+          { env: cleanEnv({ HOME: jsHome }) },
+        );
+        assert.equal(jsUpdate.status, 0, `setup.js update failed:\nstdout: ${jsUpdate.stdout}\nstderr: ${jsUpdate.stderr}`);
+        assert.equal(fs.existsSync(path.join(jsHome, '.config', 'claude-lb.env')), false, 'legacy claude-lb.env must be removed on update');
+        assert.equal(fs.existsSync(path.join(jsHome, '.codex', 'codexlb.config.toml')), true, 'active codexlb.config.toml must remain present');
+        const bashrc = fs.readFileSync(path.join(jsHome, '.bashrc'), 'utf8');
+        assert.ok(!bashrc.includes('# claude-lb'), 'legacy # claude-lb line must be cleaned from .bashrc');
+        assert.ok(bashrc.includes('# agent-lb'), 'new # agent-lb line must be written during standalone migration');
+        assert.equal(fs.statSync(path.join(jsHome, '.bashrc')).mode & 0o777, 0o600, '.bashrc mode must be preserved');
+        assert.match(jsUpdate.stdout, /starych kopii \*\.bak-<czas>/, 'old timestamped backups must be reported without silent deletion');
+        assert.equal(fs.existsSync(path.join(jsHome, '.claude', 'settings.json.bak-1700000000')), true, 'old timestamped backup preserved safely');
+
+        // 3. setup.sh never deletes ENV_FILE when CLAUDE_LB_ENV_FILE explicitly points to claude-lb.env
+        const shUpdate = await spawnAsync(
+          'bash',
+          [path.resolve('setup/setup.sh'), '--url', url, '--no-install'],
+          { env: cleanEnv({ HOME: shHome, CLAUDE_LB_ENV_FILE: customLegacyPath }) },
+        );
+        assert.equal(shUpdate.status, 0, `setup.sh update failed:\nstdout: ${shUpdate.stdout}\nstderr: ${shUpdate.stderr}`);
+        assert.equal(fs.existsSync(customLegacyPath), true, 'explicit CLAUDE_LB_ENV_FILE must not be deleted by legacy cleanup');
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('works identically via python3 fallback when node is unavailable on PATH', {

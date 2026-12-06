@@ -1498,6 +1498,7 @@ async function main() {
   }
 
   // 1. Sprawdzenie / zapytanie o klucz API
+  let savedKeySource = "";
   if (!apiKey) {
     // Sprawdź czy nie ma zapisanego w ~/.claude/settings.json
     const claudeSettingsPath = path.join(
@@ -1512,8 +1513,8 @@ async function main() {
         existingClaudeSettings?.env?.ANTHROPIC_CUSTOM_HEADERS,
       );
     if (savedKey) {
-      console.log(`Wykryto wcześniej zapisany klucz w ${claudeSettingsPath}.`);
       apiKey = savedKey;
+      savedKeySource = claudeSettingsPath;
     }
   }
 
@@ -1525,11 +1526,11 @@ async function main() {
         try {
           const content = fs.readFileSync(p, "utf-8");
           const match = content.match(
-            /export (?:CODEX_LB_API_KEY|ANTHROPIC_API_KEY)=["']?([^"'\r\n]+)/,
+            /export (?:AGENT_LB_API_KEY|CODEX_LB_API_KEY|ANTHROPIC_API_KEY)=["']?([^"'\r\n]+)/,
           );
           if (match && match[1]) {
-            console.log(`Wykryto wcześniej zapisany klucz w ${p}.`);
             apiKey = match[1];
+            savedKeySource = p;
             break;
           }
         } catch {}
@@ -1545,6 +1546,22 @@ async function main() {
       apiKey === "<TWÓJ_KLUCZ>")
   ) {
     apiKey = "";
+    savedKeySource = "";
+  }
+
+  if (apiKey && savedKeySource) {
+    if (process.stdin.isTTY) {
+      const masked = apiKey.length > 9 ? `${apiKey.slice(0, 5)}...${apiKey.slice(-4)}` : "****";
+      const entered = (
+        await promptHidden(
+          `Wykryto istniejącą instalację (${savedKeySource}, klucz ${masked}). Enter aby zachować lub wklej nowy klucz: `,
+        )
+      ).trim();
+      console.log("");
+      if (entered) apiKey = entered;
+    } else {
+      console.log(`Wykryto wcześniej zapisany klucz w ${savedKeySource}.`);
+    }
   }
 
   if (!apiKey) {
@@ -1860,10 +1877,7 @@ async function main() {
             const rcPath = path.join(os.homedir(), rcName);
             if (fs.existsSync(rcPath)) {
               const rcContent = fs.readFileSync(rcPath, "utf-8");
-              if (
-                !rcContent.includes("# agent-lb") &&
-                !rcContent.includes("# claude-lb")
-              ) {
+              if (!rcContent.includes("# agent-lb")) {
                 tx.writeText(
                   rcPath,
                   `${rcContent}${rcContent.endsWith("\n") ? "" : "\n"}${srcLine}\n`,
@@ -1928,6 +1942,53 @@ async function main() {
   const configuredHermes = configureHermes(targetUrl, apiKey);
   const configuredT3Code = configureT3Code(targetUrl, apiKey);
   const herdrResult = configureHerdr();
+
+  // 10. Sprzątanie przestarzałych plików z wcześniejszych wersji (claude-lb)
+  const cleanedLegacy = [];
+  const homeDirCleanup = os.homedir();
+  const activeEnvFile =
+    process.env.AGENT_LB_ENV_FILE ||
+    process.env.CLAUDE_LB_ENV_FILE ||
+    path.join(homeDirCleanup, ".config", "agent-lb.env");
+  const legacyEnvFile = path.join(homeDirCleanup, ".config", "claude-lb.env");
+  if (
+    !skipEnv &&
+    path.resolve(activeEnvFile) !== path.resolve(legacyEnvFile) &&
+    fs.existsSync(activeEnvFile) &&
+    fs.existsSync(legacyEnvFile)
+  ) {
+    try {
+      fs.unlinkSync(legacyEnvFile);
+      cleanedLegacy.push("~/.config/claude-lb.env");
+    } catch {}
+  }
+  if (!isWin && !skipEnv) {
+    for (const rcName of [".bashrc", ".zshrc", ".profile"]) {
+      const rcPath = path.join(homeDirCleanup, rcName);
+      if (!fs.existsSync(rcPath)) continue;
+      try {
+        const rawRc = fs.readFileSync(rcPath, "utf8");
+        if (/# claude-lb/.test(rawRc)) {
+          const rcMode = fs.statSync(rcPath).mode & 0o777;
+          const nextRc = rawRc
+            .split("\n")
+            .filter((line) => !line.includes("# claude-lb"))
+            .join("\n");
+          writeTextAtomic(rcPath, nextRc, rcMode);
+          cleanedLegacy.push(`wpis # claude-lb w ${rcName}`);
+        }
+      } catch {}
+    }
+  }
+  if (cleanedLegacy.length > 0) {
+    console.log(`[OK] Usunięto przestarzałe elementy starej instalacji: ${cleanedLegacy.join(", ")}.`);
+  }
+  const oldBackups = legacyBackups();
+  if (oldBackups.length > 0) {
+    console.log(
+      `[Info] Wykryto ${oldBackups.length} starych kopii *.bak-<czas> z poprzednich wersji instalatora (nowe aktualizacje utrzymują pojedynczą kopię .bak-agent-lb).`,
+    );
+  }
 
   console.log("\n=== Konfiguracja zakończona sukcesem! ===");
   console.log(

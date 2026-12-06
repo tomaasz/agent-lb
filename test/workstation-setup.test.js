@@ -46,6 +46,8 @@ test('generated shell commands prompt for credentials and have valid quoting', a
   const psStandalone = workstationSetupCommand('https://agentlb.test', '/agylb-setup.ps1', 'ps');
   assert.match(psStandalone, /\/agylb-setup\.ps1/);
   assert.doesNotMatch(psStandalone, /-Key |tc-/);
+  assert.match(basic, /Wykryto klucz .*Enter aby zachowac lub wklej nowy/);
+  assert.match(ps, /Wykryto klucz .*Enter aby zachowac lub wklej nowy/);
 });
 
 test('dashboard setup UI exposes agylb and agylb-yolo for POSIX and Windows PowerShell', () => {

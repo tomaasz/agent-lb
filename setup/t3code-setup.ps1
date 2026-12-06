@@ -45,10 +45,32 @@ if ($Url -match '[\r\n"\\]') {
 	throw 'BŁĄD: Adres URL zawiera niedozwolone znaki (CR/LF, cudzysłów lub ukośnik odwrotny).'
 }
 
+$savedKeyFromStore = $false
 if (-not $Key) {
 	if ($env:AGENT_LB_API_KEY) { $Key = $env:AGENT_LB_API_KEY }
 	elseif ($env:AGENTLB_API_KEY) { $Key = $env:AGENTLB_API_KEY }
 	elseif ($env:OPENAI_API_KEY) { $Key = $env:OPENAI_API_KEY }
+	else {
+		foreach ($regName in @('AGENT_LB_API_KEY', 'CODEX_LB_API_KEY', 'ANTHROPIC_API_KEY')) {
+			$regVal = [Environment]::GetEnvironmentVariable($regName, 'User')
+			if ($regVal) { $Key = $regVal; $savedKeyFromStore = $true; break }
+		}
+	}
+}
+if ($Key -and $savedKeyFromStore) {
+	$interactive = $false
+	try { $interactive = -not [Console]::IsInputRedirected } catch { $interactive = $false }
+	if ($interactive) {
+		$masked = if ($Key.Length -gt 9) { $Key.Substring(0, 5) + '...' + $Key.Substring($Key.Length - 4) } else { '****' }
+		$secNew = Read-Host -Prompt "Wykryto istniejącą instalację (klucz $masked). Enter aby zachować lub wklej nowy klucz" -AsSecureString
+		$bstrNew = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secNew)
+		try {
+			$entered = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstrNew)
+		} finally {
+			[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstrNew)
+		}
+		if ($entered -and $entered.Trim()) { $Key = $entered.Trim() }
+	}
 }
 if (-not $Key) {
 	$secKey = Read-Host -Prompt 'Podaj klucz stacji AgentLB (tc-...)' -AsSecureString
@@ -251,6 +273,15 @@ function Merge-AnthropicCustomHeaders {
 	return ($lines -join "`n")
 }
 
+function Backup-T3ConfigOnce {
+	param([string]$Target)
+	if (-not (Test-Path -LiteralPath $Target -PathType Leaf)) { return $null }
+	$backup = "$Target.bak-agent-lb"
+	if (Test-Path -LiteralPath $backup) { return $null }
+	Copy-Item -LiteralPath $Target -Destination $backup -Force
+	return $backup
+}
+
 try {
 	$claudeDir = Join-Path $HomeDir '.claude'
 	$oauthCreds = Join-Path $claudeDir '.credentials.json'
@@ -263,7 +294,7 @@ try {
 	$claudeSettingsPath = Join-Path $claudeDir 'settings.json'
 	Register-TxFile -Target $claudeSettingsPath
 	if (Test-Path -LiteralPath $claudeSettingsPath -PathType Leaf) {
-		$bak = Backup-AgentLbFile -Path $claudeSettingsPath
+		$bak = Backup-T3ConfigOnce -Target $claudeSettingsPath
 		if ($bak) { Register-TxFile -Target $bak }
 	}
 	$claudeData = Read-JsonObjectSafe -Path $claudeSettingsPath
@@ -300,7 +331,7 @@ try {
 	$codexConfPath = Join-Path $codexDir 'config.json'
 	Register-TxFile -Target $codexConfPath
 	if (Test-Path -LiteralPath $codexConfPath -PathType Leaf) {
-		$bak = Backup-AgentLbFile -Path $codexConfPath
+		$bak = Backup-T3ConfigOnce -Target $codexConfPath
 		if ($bak) { Register-TxFile -Target $bak }
 	}
 	$codexData = Read-JsonObjectSafe -Path $codexConfPath
@@ -315,7 +346,7 @@ try {
 	} else { '' }
 	if ($existingToml -notlike '*model_providers.codex-lb*') {
 		if (Test-Path -LiteralPath $codexTomlPath -PathType Leaf) {
-			$bak = Backup-AgentLbFile -Path $codexTomlPath
+			$bak = Backup-T3ConfigOnce -Target $codexTomlPath
 			if ($bak) { Register-TxFile -Target $bak }
 		}
 		$tomlBlock = @"
@@ -343,7 +374,7 @@ model_reasoning_effort = "xhigh"
 	$t3SettingsPath = Join-Path (Join-Path $T3Home 'userdata') 'settings.json'
 	Register-TxFile -Target $t3SettingsPath
 	if (Test-Path -LiteralPath $t3SettingsPath -PathType Leaf) {
-		$bak = Backup-AgentLbFile -Path $t3SettingsPath
+		$bak = Backup-T3ConfigOnce -Target $t3SettingsPath
 		if ($bak) { Register-TxFile -Target $bak }
 	}
 	$t3Settings = Read-JsonObjectSafe -Path $t3SettingsPath -Strict

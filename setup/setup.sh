@@ -421,12 +421,37 @@ fi
 if [ -z "$KEY" ] && [ -n "${ANTHROPIC_CUSTOM_HEADERS:-}" ]; then
 	KEY="$(printf '%s\n' "$ANTHROPIC_CUSTOM_HEADERS" | sed -n 's/^[Xx]-[Aa][Pp][Ii]-[Kk][Ee][Yy][[:space:]]*:[[:space:]]*//p' | head -1)"
 fi
-if [ -z "$KEY" ] && [ -r "$ENV_FILE" ]; then
-	KEY="$(sed -n -e 's/^export CODEX_LB_API_KEY=//p' -e 's/^export ANTHROPIC_API_KEY=//p' "$ENV_FILE" | tr -d '"'\''' | head -1)"
-	case "$KEY" in
-		\<*\>) KEY="" ;;
-		*) [ -n "$KEY" ] && say "Używam klucza zapisanego w $ENV_FILE." ;;
-	esac
+SAVED_KEY_SOURCE=""
+if [ -z "$KEY" ]; then
+	for _env_cand in "$ENV_FILE" "$HOME/.config/claude-lb.env"; do
+		[ -f "$_env_cand" ] && [ ! -L "$_env_cand" ] && [ -r "$_env_cand" ] || continue
+		_cand_key="$(sed -n -e 's/^export AGENT_LB_API_KEY=//p' -e 's/^export CODEX_LB_API_KEY=//p' -e 's/^export ANTHROPIC_API_KEY=//p' "$_env_cand" | head -1 | sed -e "s/^'//" -e "s/'$//" -e 's/^"//' -e 's/"$//')"
+		case "$_cand_key" in
+			""|\<*\>) _cand_key="" ;;
+		esac
+		if [ -n "$_cand_key" ]; then
+			KEY="$_cand_key"
+			SAVED_KEY_SOURCE="$_env_cand"
+			break
+		fi
+	done
+fi
+if [ -n "$KEY" ] && [ -n "$SAVED_KEY_SOURCE" ]; then
+	if [ -t 0 ]; then
+		if [ "${#KEY}" -gt 9 ]; then
+			_masked_key="${KEY:0:5}...${KEY: -4}"
+		else
+			_masked_key="****"
+		fi
+		printf 'Wykryto istniejącą instalację (%s, klucz %s). Enter aby zachować lub wklej nowy klucz: ' "$SAVED_KEY_SOURCE" "$_masked_key"
+		read -rs _new_key
+		printf '\n'
+		if [ -n "$_new_key" ]; then
+			KEY="$_new_key"
+		fi
+	else
+		say "Używam klucza zapisanego w $SAVED_KEY_SOURCE."
+	fi
 fi
 if [ -z "$KEY" ]; then
 	printf 'Klucz API z Agent LB (%s), wklej i Enter: ' "$URL"
@@ -1361,6 +1386,32 @@ PY
 			say "[Ostrzeżenie] Nie udało się skonfigurować T3 Code (pomijam)."
 		fi
 	fi
+fi
+
+# Sprzątanie przestarzałych plików z wcześniejszych wersji (claude-lb)
+CLEANED_LEGACY=""
+if [ "$ENV_FILE" != "$HOME/.config/claude-lb.env" ] && [ -f "$ENV_FILE" ] && [ -f "$HOME/.config/claude-lb.env" ]; then
+	rm -f "$HOME/.config/claude-lb.env" 2>/dev/null && CLEANED_LEGACY="${CLEANED_LEGACY:+$CLEANED_LEGACY, }~/.config/claude-lb.env" || true
+fi
+for _rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+	if [ -f "$_rc" ] && grep -q '# claude-lb' "$_rc" 2>/dev/null; then
+		_rc_tmp="${_rc}.tmp.$$"
+		if sed '/# claude-lb/d' "$_rc" > "$_rc_tmp" && mv "$_rc_tmp" "$_rc"; then
+			CLEANED_LEGACY="${CLEANED_LEGACY:+$CLEANED_LEGACY, }wpis # claude-lb w $(basename "$_rc")"
+		else
+			rm -f "$_rc_tmp" 2>/dev/null || true
+		fi
+	fi
+done
+if [ -n "$CLEANED_LEGACY" ]; then
+	say "[OK] Usunięto przestarzałe elementy starej instalacji: $CLEANED_LEGACY."
+fi
+OLD_TS_BACKUPS="$(find "$HOME/.claude" "$HOME/.codex" "$HOME/.config" "$T3_HOME/userdata" -maxdepth 1 -type f -name '*.bak-[0-9]*' 2>/dev/null \
+	| grep -E '/(settings\.json|\.credentials\.json|agent-lb\.env|config\.json|config\.toml)\.bak-[0-9]+$' \
+	| sort -u || true)"
+if [ -n "$OLD_TS_BACKUPS" ]; then
+	OLD_TS_COUNT="$(printf '%s\n' "$OLD_TS_BACKUPS" | wc -l | tr -d ' ')"
+	say "[Info] Wykryto $OLD_TS_COUNT starych kopii *.bak-<czas> z poprzednich wersji instalatora (nowe aktualizacje utrzymują pojedynczą kopię .bak-agent-lb; stare można bezpiecznie usunąć po weryfikacji)."
 fi
 
 # Nie zabijamy procesów Codex hurtem (to przerywało trwające sesje użytkownika) —

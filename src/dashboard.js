@@ -469,10 +469,22 @@ export function workstationSetupCommand(origin, script, platform = "bash", withA
   function quote(value) { return "'" + value.replace(/'/g, "'\\''") + "'"; }
   if (platform === "ps") {
     function psQuote(value) { return "'" + value.replace(/'/g, "''") + "'"; }
-    return '& { $previousKey = $env:AGENT_LB_API_KEY; try { $secret = Read-Host "Klucz stacji" -AsSecureString; $env:AGENT_LB_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password; & ([scriptblock]::Create((irm ' + psQuote(origin + script) + '))) -Url ' + psQuote(origin) + (withAgylb ? " -WithAgylb" : "") + ' } finally { $env:AGENT_LB_API_KEY = $previousKey } }';
+    return '& { $previousKey = $env:AGENT_LB_API_KEY; try { $existing = $previousKey; if (-not $existing) { foreach ($n in @(\'AGENT_LB_API_KEY\',\'CODEX_LB_API_KEY\',\'CLAUDE_LB_API_KEY\',\'ANTHROPIC_API_KEY\')) { $v = [Environment]::GetEnvironmentVariable($n,\'User\'); if ($v) { $existing = $v; break } } }; if ($existing -and $existing -notmatch \'^<.*>$\') { $m = if ($existing.Length -gt 9) { $existing.Substring(0,5) + \'...\' + $existing.Substring($existing.Length-4) } else { \'****\' }; $secret = Read-Host "Wykryto klucz ($m) - Enter aby zachowac lub wklej nowy" -AsSecureString; $entered = [System.Net.NetworkCredential]::new("", $secret).Password.Trim(); $env:AGENT_LB_API_KEY = if ($entered) { $entered } else { $existing } } else { $secret = Read-Host "Klucz stacji" -AsSecureString; $env:AGENT_LB_API_KEY = [System.Net.NetworkCredential]::new("", $secret).Password.Trim() }; & ([scriptblock]::Create((irm ' + psQuote(origin + script) + '))) -Url ' + psQuote(origin) + (withAgylb ? " -WithAgylb" : "") + ' } finally { $env:AGENT_LB_API_KEY = $previousKey } }';
   }
   var runner = platform === "node" ? "node -" : "bash -s --";
-  var inner = 'set -o pipefail; read -rsp "Klucz stacji: " AGENT_LB_API_KEY < /dev/tty || exit 1; printf "\\n"; export AGENT_LB_API_KEY; curl -fsSL ' + quote(origin + script) + " | " + runner + " --url " + quote(origin) + (withAgylb ? " --with-agylb" : "");
+  var inner =
+    'set -o pipefail; _k="${AGENT_LB_API_KEY:-}"; ' +
+    'if [ -z "$_k" ]; then for _f in "$HOME/.config/agent-lb.env" "$HOME/.config/claude-lb.env"; do ' +
+    '[ -f "$_f" ] && [ ! -L "$_f" ] && [ -r "$_f" ] || continue; ' +
+    '_k="$(sed -n -e "s/^export AGENT_LB_API_KEY=//p" -e "s/^export CODEX_LB_API_KEY=//p" -e "s/^export ANTHROPIC_API_KEY=//p" "$_f" | head -1 | sed -e "s/^\'//" -e "s/\'$//" -e \'s/^"//\' -e \'s/"$//\')"; ' +
+    '[ -n "$_k" ] && break; done; fi; ' +
+    'case "$_k" in \\<*\\>) _k="" ;; esac; ' +
+    'if [ -n "$_k" ]; then ' +
+    'if [ ${#_k} -gt 9 ]; then _m="${_k:0:5}...${_k: -4}"; else _m="****"; fi; ' +
+    'read -rsp "Wykryto klucz ($_m) — Enter aby zachowac lub wklej nowy: " _n < /dev/tty || exit 1; ' +
+    'AGENT_LB_API_KEY="${_n:-$_k}"; ' +
+    'else read -rsp "Klucz stacji: " AGENT_LB_API_KEY < /dev/tty || exit 1; fi; ' +
+    'printf "\\n"; export AGENT_LB_API_KEY; curl -fsSL ' + quote(origin + script) + " | " + runner + " --url " + quote(origin) + (withAgylb ? " --with-agylb" : "");
   return "bash -c " + quote(inner);
 }
 
