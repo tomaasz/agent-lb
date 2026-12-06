@@ -395,4 +395,62 @@ describe('setup/t3code-setup.sh hardening, T3 settings merge, and rollback', () 
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('main all-in-one installers (setup.sh, setup.js, setup.ps1) and dashboard auto-detect and uninstall T3 Code', async () => {
+    execFileSync('bash', ['-n', path.resolve('setup/setup.sh')]);
+    const templateHtml = fs.readFileSync(path.resolve('src/dashboard/template.html'), 'utf8');
+    const autoMatches = templateHtml.match(/Auto-wykrywane aplikacje:<\/span> T3 Code,/g) || [];
+    assert.equal(autoMatches.length, 2, 'both Bash and Windows PowerShell hero sections must list T3 Code under Auto-wykrywane aplikacje');
+
+    const setupPs1 = fs.readFileSync(path.resolve('setup/setup.ps1'), 'utf8');
+    assert.ok(setupPs1.includes('# T3 Code'));
+    assert.ok(setupPs1.includes('/api/t3code/usage'));
+
+    // Verify setup.js auto-detects ~/.t3 when present and cleans it on --uninstall
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 't3code-autodetect-'));
+    const home = path.join(tmpRoot, 'home');
+    fs.mkdirSync(path.join(home, '.t3', 'userdata'), { recursive: true });
+    const t3SettingsPath = path.join(home, '.t3', 'userdata', 'settings.json');
+    fs.writeFileSync(t3SettingsPath, JSON.stringify({
+      enableProviderUpdateChecks: false,
+      providerInstances: {
+        claudeAgent: { driver: 'claudeAgent', environment: [{ name: 'KEEP_ME', value: '1', sensitive: false }] },
+      },
+    }, null, 2) + '\n');
+
+    try {
+      await withLoopbackServer(async (url) => {
+        const env = cleanEnv({ HOME: home });
+        const install = await spawnAsync(
+          process.execPath,
+          [path.resolve('setup/setup.js'), '--url', url, '--key', 'tc-auto-key', '--no-install'],
+          { env },
+        );
+        assert.equal(install.status, 0, `setup.js failed:\nstdout: ${install.stdout}\nstderr: ${install.stderr}`);
+        assert.match(install.stdout, /T3 Code/);
+
+        const afterInstall = JSON.parse(fs.readFileSync(t3SettingsPath, 'utf8'));
+        assert.equal(afterInstall.enableProviderUpdateChecks, false);
+        assert.equal(afterInstall.textGenerators.agentlb.baseUrl, `${url}/v1`);
+        assert.equal(afterInstall.usageLimitSources.agentlb.url, `${url}/api/t3code/usage`);
+        assert.ok(afterInstall.providerInstances.claudeAgent.environment.some((e) => e.name === 'KEEP_ME'));
+        assert.ok(afterInstall.providerInstances.claudeAgent.environment.some((e) => e.name === 'ANTHROPIC_BASE_URL' && e.value === url));
+
+        const uninstall = await spawnAsync(
+          process.execPath,
+          [path.resolve('setup/setup.js'), '--uninstall'],
+          { env },
+        );
+        assert.equal(uninstall.status, 0, uninstall.stderr);
+        const afterUninstall = JSON.parse(fs.readFileSync(t3SettingsPath, 'utf8'));
+        assert.equal(afterUninstall.enableProviderUpdateChecks, false);
+        assert.equal(afterUninstall.textGenerators.agentlb, undefined);
+        assert.equal(afterUninstall.usageLimitSources.agentlb, undefined);
+        assert.ok(afterUninstall.providerInstances.claudeAgent.environment.some((e) => e.name === 'KEEP_ME'));
+        assert.ok(!afterUninstall.providerInstances.claudeAgent.environment.some((e) => e.name === 'ANTHROPIC_BASE_URL'));
+      });
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

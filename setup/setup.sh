@@ -328,6 +328,35 @@ if os.path.isfile(hermes_env):
             write_atomic(hermes_env, new_text)
     except Exception:
         pass
+
+t3_home = (os.environ.get('T3CODE_HOME') or '').strip() or os.path.join(home, '.t3')
+t3_cfg = os.path.join(t3_home.rstrip('/'), 'userdata', 'settings.json')
+if os.path.isfile(t3_cfg):
+    try:
+        with open(t3_cfg, encoding='utf-8') as f: data = json.loads(strip_json_comments(f.read()))
+        if isinstance(data, dict):
+            changed = False
+            for section in ('textGenerators', 'usageLimitSources'):
+                if isinstance(data.get(section), dict) and 'agentlb' in data[section]:
+                    data[section].pop('agentlb', None)
+                    changed = True
+            instances = data.get('providerInstances')
+            if isinstance(instances, dict):
+                remove_map = {
+                    'claudeAgent': {'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS'},
+                    'codex': {'CODEX_BASE_URL', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'CODEX_LB_API_KEY'},
+                }
+                for inst_id, keys in remove_map.items():
+                    inst = instances.get(inst_id)
+                    if isinstance(inst, dict) and isinstance(inst.get('environment'), list):
+                        new_env = [e for e in inst['environment'] if not (isinstance(e, dict) and e.get('name') in keys)]
+                        if len(new_env) != len(inst['environment']):
+                            inst['environment'] = new_env
+                            changed = True
+            if changed:
+                write_atomic(t3_cfg, json.dumps(data, indent=2) + '\n')
+    except Exception:
+        pass
 PY
 	fi
 	if [ -f "$HOME/.aider.conf.yml" ]; then
@@ -1184,6 +1213,153 @@ if command -v herdr >/dev/null 2>&1 || [ -d "$HOME/.config/herdr" ]; then
 		EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS, }Herdr ($HERDR_DONE)"
 	else
 		EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS, }Herdr"
+	fi
+fi
+
+T3_HOME="${T3CODE_HOME:-$HOME/.t3}"
+T3_HOME="${T3_HOME%/}"
+if command -v t3 >/dev/null 2>&1 || [ -d "$T3_HOME" ]; then
+	if command -v python3 >/dev/null 2>&1; then
+		if SETUP_URL="$URL" SETUP_KEY="$KEY" SETUP_HOME="$HOME" SETUP_T3_HOME="$T3_HOME" python3 - <<'PY' 2>/dev/null; then
+import json, os, shutil, uuid
+
+home = os.environ['SETUP_HOME']
+url = os.environ['SETUP_URL'].rstrip('/')
+key = os.environ['SETUP_KEY']
+t3_home = os.environ['SETUP_T3_HOME'].rstrip('/')
+userdata = os.path.join(t3_home, 'userdata')
+p = os.path.join(userdata, 'settings.json')
+if os.path.islink(p):
+    raise RuntimeError('Refusing to overwrite symlink')
+if os.path.isdir(p):
+    raise RuntimeError('Target is a directory')
+
+settings = {}
+if os.path.isfile(p):
+    if not os.path.exists(p + '.bak-agent-lb'):
+        try:
+            shutil.copy2(p, p + '.bak-agent-lb')
+            os.chmod(p + '.bak-agent-lb', 0o600)
+        except Exception:
+            pass
+    with open(p, encoding='utf-8') as f:
+        raw = f.read().strip()
+    if raw:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise RuntimeError('settings.json is not a JSON object')
+        settings = parsed
+
+is_oauth = os.path.isfile(os.path.join(home, '.claude', '.credentials.json'))
+
+def upsert_env(existing, updates, removals=()):
+    rem = set(removals)
+    by_name, order = {}, []
+    if isinstance(existing, list):
+        for item in existing:
+            if isinstance(item, dict) and isinstance(item.get('name'), str) and item['name'] not in rem:
+                if item['name'] not in by_name:
+                    order.append(item['name'])
+                by_name[item['name']] = item
+    for upd in updates:
+        n = upd['name']
+        if n not in by_name:
+            order.append(n)
+        by_name[n] = {'name': n, 'value': upd['value'], 'sensitive': bool(upd.get('sensitive', False))}
+    return [by_name[n] for n in order]
+
+def merge_headers(existing_env, key_val, include_key):
+    raw_val = ''
+    if isinstance(existing_env, list):
+        for e in existing_env:
+            if isinstance(e, dict) and e.get('name') == 'ANTHROPIC_CUSTOM_HEADERS' and isinstance(e.get('value'), str) and not e.get('valueRedacted'):
+                raw_val = e['value']
+                break
+    lines = [l.strip() for l in raw_val.split('\n') if l.strip() and not l.strip().lower().startswith('x-api-key:')]
+    if include_key:
+        lines.append(f'x-api-key: {key_val}')
+    return '\n'.join(lines)
+
+if not isinstance(settings.get('providerInstances'), dict):
+    settings['providerInstances'] = {}
+
+prev_claude = settings['providerInstances'].get('claudeAgent')
+if not isinstance(prev_claude, dict):
+    prev_claude = {}
+c_updates = [{'name': 'ANTHROPIC_BASE_URL', 'value': url, 'sensitive': False}]
+c_removals = []
+if is_oauth:
+    c_removals.append('ANTHROPIC_API_KEY')
+    c_updates.append({'name': 'ANTHROPIC_CUSTOM_HEADERS', 'value': merge_headers(prev_claude.get('environment'), key, True), 'sensitive': True})
+else:
+    c_updates.append({'name': 'ANTHROPIC_API_KEY', 'value': key, 'sensitive': True})
+    rem_hdr = merge_headers(prev_claude.get('environment'), key, False)
+    if rem_hdr:
+        c_updates.append({'name': 'ANTHROPIC_CUSTOM_HEADERS', 'value': rem_hdr, 'sensitive': False})
+    else:
+        c_removals.append('ANTHROPIC_CUSTOM_HEADERS')
+next_claude = dict(prev_claude)
+next_claude['driver'] = 'claudeAgent'
+next_claude['enabled'] = True
+next_claude['environment'] = upsert_env(prev_claude.get('environment'), c_updates, c_removals)
+settings['providerInstances']['claudeAgent'] = next_claude
+
+prev_codex = settings['providerInstances'].get('codex')
+if not isinstance(prev_codex, dict):
+    prev_codex = {}
+next_codex = dict(prev_codex)
+next_codex['driver'] = 'codex'
+next_codex['enabled'] = True
+next_codex['environment'] = upsert_env(prev_codex.get('environment'), [
+    {'name': 'CODEX_BASE_URL', 'value': url + '/backend-api/codex', 'sensitive': False},
+    {'name': 'OPENAI_BASE_URL', 'value': url + '/v1', 'sensitive': False},
+    {'name': 'OPENAI_API_KEY', 'value': key, 'sensitive': True},
+    {'name': 'CODEX_LB_API_KEY', 'value': key, 'sensitive': True},
+])
+settings['providerInstances']['codex'] = next_codex
+
+if not isinstance(settings.get('textGenerators'), dict):
+    settings['textGenerators'] = {}
+settings['textGenerators']['agentlb'] = {
+    'kind': 'openaiCompatible',
+    'label': 'AgentLB',
+    'baseUrl': url + '/v1',
+    'apiKey': key,
+    'enabled': True,
+}
+
+if not isinstance(settings.get('usageLimitSources'), dict):
+    settings['usageLimitSources'] = {}
+settings['usageLimitSources']['agentlb'] = {
+    'kind': 'http',
+    'label': 'AgentLB Pool',
+    'url': url + '/api/t3code/usage',
+    'managementKey': key,
+    'enabled': True,
+}
+
+os.makedirs(userdata, exist_ok=True, mode=0o700)
+try:
+    os.chmod(userdata, 0o700)
+except Exception:
+    pass
+tmp = os.path.join(userdata, f'.settings.json.tmp-{uuid.uuid4().hex}')
+try:
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(settings, f, indent=2)
+        f.write('\n')
+        os.fchmod(f.fileno(), 0o600)
+    os.replace(tmp, p)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+			say "[OK] Skonfigurowano T3 Code ($T3_HOME/userdata/settings.json)."
+			EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS, }T3 Code"
+		else
+			say "[Ostrzeżenie] Nie udało się skonfigurować T3 Code (pomijam)."
+		fi
 	fi
 fi
 

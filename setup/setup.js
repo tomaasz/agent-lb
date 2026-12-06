@@ -718,6 +718,131 @@ function configureAider(urlStr, key) {
   }
 }
 
+function configureT3Code(urlStr, key) {
+  const home = os.homedir();
+  const t3Home = (process.env.T3CODE_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".t3");
+  if (!hasCommand("t3") && !fs.existsSync(t3Home)) return false;
+  const userdata = path.join(t3Home, "userdata");
+  const cfgPath = path.join(userdata, "settings.json");
+  try {
+    let settings = {};
+    if (fs.existsSync(cfgPath)) {
+      const raw = fs.readFileSync(cfgPath, "utf8").trim();
+      if (raw) {
+        const parsed = JSON.parse(stripJsonComments(raw));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("settings.json nie jest obiektem JSON");
+        }
+        settings = parsed;
+      }
+    }
+    const isOAuth = fs.existsSync(path.join(home, ".claude", ".credentials.json"));
+    const upsertEnv = (existing, updates, removals = []) => {
+      const removeSet = new Set(removals);
+      const byName = new Map();
+      const order = [];
+      if (Array.isArray(existing)) {
+        for (const item of existing) {
+          if (!item || typeof item !== "object" || typeof item.name !== "string") continue;
+          if (removeSet.has(item.name)) continue;
+          if (!byName.has(item.name)) order.push(item.name);
+          byName.set(item.name, item);
+        }
+      }
+      for (const upd of updates) {
+        if (!byName.has(upd.name)) order.push(upd.name);
+        byName.set(upd.name, { name: upd.name, value: upd.value, sensitive: Boolean(upd.sensitive) });
+      }
+      return order.map((n) => byName.get(n));
+    };
+    const mergeHeaders = (existingEnv, includeKey) => {
+      const entry = Array.isArray(existingEnv)
+        ? existingEnv.find((e) => e && e.name === "ANTHROPIC_CUSTOM_HEADERS" && typeof e.value === "string" && !e.valueRedacted)
+        : null;
+      const lines = String(entry ? entry.value : "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !l.toLowerCase().startsWith("x-api-key:"));
+      if (includeKey) lines.push(`x-api-key: ${key}`);
+      return lines.join("\n");
+    };
+
+    settings.providerInstances =
+      settings.providerInstances && typeof settings.providerInstances === "object" && !Array.isArray(settings.providerInstances)
+        ? settings.providerInstances
+        : {};
+    const prevClaude =
+      settings.providerInstances.claudeAgent && typeof settings.providerInstances.claudeAgent === "object"
+        ? settings.providerInstances.claudeAgent
+        : {};
+    const cUpdates = [{ name: "ANTHROPIC_BASE_URL", value: urlStr, sensitive: false }];
+    const cRemovals = [];
+    if (isOAuth) {
+      cRemovals.push("ANTHROPIC_API_KEY");
+      cUpdates.push({ name: "ANTHROPIC_CUSTOM_HEADERS", value: mergeHeaders(prevClaude.environment, true), sensitive: true });
+    } else {
+      cUpdates.push({ name: "ANTHROPIC_API_KEY", value: key, sensitive: true });
+      const remHdr = mergeHeaders(prevClaude.environment, false);
+      if (remHdr) cUpdates.push({ name: "ANTHROPIC_CUSTOM_HEADERS", value: remHdr, sensitive: false });
+      else cRemovals.push("ANTHROPIC_CUSTOM_HEADERS");
+    }
+    settings.providerInstances.claudeAgent = {
+      ...prevClaude,
+      driver: "claudeAgent",
+      enabled: true,
+      environment: upsertEnv(prevClaude.environment, cUpdates, cRemovals),
+    };
+
+    const prevCodex =
+      settings.providerInstances.codex && typeof settings.providerInstances.codex === "object"
+        ? settings.providerInstances.codex
+        : {};
+    settings.providerInstances.codex = {
+      ...prevCodex,
+      driver: "codex",
+      enabled: true,
+      environment: upsertEnv(prevCodex.environment, [
+        { name: "CODEX_BASE_URL", value: `${urlStr}/backend-api/codex`, sensitive: false },
+        { name: "OPENAI_BASE_URL", value: `${urlStr}/v1`, sensitive: false },
+        { name: "OPENAI_API_KEY", value: key, sensitive: true },
+        { name: "CODEX_LB_API_KEY", value: key, sensitive: true },
+      ]),
+    };
+
+    settings.textGenerators =
+      settings.textGenerators && typeof settings.textGenerators === "object" && !Array.isArray(settings.textGenerators)
+        ? settings.textGenerators
+        : {};
+    settings.textGenerators.agentlb = {
+      kind: "openaiCompatible",
+      label: "AgentLB",
+      baseUrl: `${urlStr}/v1`,
+      apiKey: key,
+      enabled: true,
+    };
+
+    settings.usageLimitSources =
+      settings.usageLimitSources && typeof settings.usageLimitSources === "object" && !Array.isArray(settings.usageLimitSources)
+        ? settings.usageLimitSources
+        : {};
+    settings.usageLimitSources.agentlb = {
+      kind: "http",
+      label: "AgentLB Pool",
+      url: `${urlStr}/api/t3code/usage`,
+      managementKey: key,
+      enabled: true,
+    };
+
+    fs.mkdirSync(userdata, { recursive: true, mode: 0o700 });
+    writeJsonSafe(cfgPath, settings, 0o600);
+    console.log(`[OK] Skonfigurowano T3 Code (${cfgPath}).`);
+    return true;
+  } catch (err) {
+    console.warn(`[Ostrzeżenie] Nie udało się skonfigurować T3 Code: ${err.message}`);
+    return false;
+  }
+}
+
 function configureOpenClaw(urlStr, key) {
   const home = os.homedir();
   const clawDir = path.join(home, ".openclaw");
@@ -1059,6 +1184,35 @@ function uninstallClientSettings() {
     } catch (err) {
       console.warn(`[Ostrzeżenie] Nie udało się wyczyścić ~/.hermes/.env: ${err.message}`);
     }
+  }
+  const t3Home = (process.env.T3CODE_HOME || "").trim().replace(/[\\/]+$/, "") || path.join(home, ".t3");
+  const t3Path = path.join(t3Home, "userdata", "settings.json");
+  const t3Cfg = safeReadJson(t3Path);
+  if (t3Cfg && typeof t3Cfg === "object" && !Array.isArray(t3Cfg)) {
+    let t3Changed = false;
+    for (const sec of ["textGenerators", "usageLimitSources"]) {
+      if (t3Cfg[sec] && typeof t3Cfg[sec] === "object" && Object.hasOwn(t3Cfg[sec], "agentlb")) {
+        delete t3Cfg[sec].agentlb;
+        t3Changed = true;
+      }
+    }
+    if (t3Cfg.providerInstances && typeof t3Cfg.providerInstances === "object") {
+      const remMap = {
+        claudeAgent: new Set(["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS"]),
+        codex: new Set(["CODEX_BASE_URL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "CODEX_LB_API_KEY"]),
+      };
+      for (const [instId, keys] of Object.entries(remMap)) {
+        const inst = t3Cfg.providerInstances[instId];
+        if (inst && typeof inst === "object" && Array.isArray(inst.environment)) {
+          const nextEnv = inst.environment.filter((e) => !(e && typeof e === "object" && keys.has(e.name)));
+          if (nextEnv.length !== inst.environment.length) {
+            inst.environment = nextEnv;
+            t3Changed = true;
+          }
+        }
+      }
+    }
+    if (t3Changed) writeTextAtomic(t3Path, JSON.stringify(t3Cfg, null, 2) + "\n", 0o600);
   }
   for (const file of [
     path.join(home, ".config", "agent-lb.env"),
@@ -1772,6 +1926,7 @@ async function main() {
   const configuredAider = configureAider(targetUrl, apiKey);
   const configuredOpenClaw = configureOpenClaw(targetUrl, apiKey);
   const configuredHermes = configureHermes(targetUrl, apiKey);
+  const configuredT3Code = configureT3Code(targetUrl, apiKey);
   const herdrResult = configureHerdr();
 
   console.log("\n=== Konfiguracja zakończona sukcesem! ===");
@@ -1796,6 +1951,7 @@ async function main() {
     );
   }
   const extraTools = [];
+  if (configuredT3Code) extraTools.push("T3 Code (providerInstances + Text Generator + Usage Limits)");
   if (configuredOpenCode) extraTools.push("OpenCode (provider 'agentlb')");
   if (herdrResult) {
     extraTools.push(

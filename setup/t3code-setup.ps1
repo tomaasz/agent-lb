@@ -1,4 +1,4 @@
-﻿# t3code-setup.ps1 — Konfigurator integracji AgentLB z T3 Code (github.com/pingdotgg/t3code) dla Windows PowerShell
+# t3code-setup.ps1 — Konfigurator integracji AgentLB z T3 Code (github.com/pingdotgg/t3code) dla Windows PowerShell
 #
 # Użycie:
 #   & ([scriptblock]::Create((irm https://agent-lb.example.com/t3code-setup.ps1))) -Key <KLUCZ_STACJI>

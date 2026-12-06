@@ -350,6 +350,37 @@ if ($Uninstall) {
 			Write-Utf8NoBom $hermesEnv $(if ($hLines.Count -gt 0) { ($hLines -join "`n") + "`n" } else { '' })
 		} catch { Say "[Uwaga] Nie udało się wyczyścić $hermesEnv" }
 	}
+	$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME.TrimEnd('\', '/') } else { Join-Path $homeDir '.t3' }
+	$t3CfgPath = Join-Path (Join-Path $t3Home 'userdata') 'settings.json'
+	if (Test-Path -LiteralPath $t3CfgPath -PathType Leaf) {
+		try {
+			$t3 = Read-JsonHashtable $t3CfgPath
+			$changed = $false
+			foreach ($sec in @('textGenerators', 'usageLimitSources')) {
+				if ($t3.ContainsKey($sec) -and ($t3[$sec] -is [hashtable]) -and $t3[$sec].ContainsKey('agentlb')) {
+					$t3[$sec].Remove('agentlb')
+					$changed = $true
+				}
+			}
+			if ($t3.ContainsKey('providerInstances') -and ($t3['providerInstances'] -is [hashtable])) {
+				$remMap = @{
+					claudeAgent = @('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_CUSTOM_HEADERS')
+					codex = @('CODEX_BASE_URL', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'CODEX_LB_API_KEY')
+				}
+				foreach ($instId in $remMap.Keys) {
+					if ($t3['providerInstances'].ContainsKey($instId) -and ($t3['providerInstances'][$instId] -is [hashtable]) -and ($t3['providerInstances'][$instId]['environment'] -is [System.Collections.IEnumerable]) -and -not ($t3['providerInstances'][$instId]['environment'] -is [string])) {
+						$origEnv = @($t3['providerInstances'][$instId]['environment'])
+						$newEnv = @($origEnv | Where-Object { -not (($_ -is [hashtable]) -and ($remMap[$instId] -contains $_['name'])) })
+						if ($newEnv.Count -ne $origEnv.Count) {
+							$t3['providerInstances'][$instId]['environment'] = $newEnv
+							$changed = $true
+						}
+					}
+				}
+			}
+			if ($changed) { Write-Utf8NoBom $t3CfgPath (($t3 | ConvertTo-Json -Depth 20) + "`n") }
+		} catch { Say "[Uwaga] Nie udało się wyczyścić $t3CfgPath" }
+	}
 	try {
 		[Environment]::SetEnvironmentVariable('ANTHROPIC_BASE_URL', $null, 'User')
 		[Environment]::SetEnvironmentVariable('ANTHROPIC_API_KEY', $null, 'User')
@@ -823,6 +854,81 @@ if ($herdrCmd -or (Test-Path $herdrDir)) {
 		$extraApps += "Herdr ($hList)"
 	} else {
 		$extraApps += 'Herdr'
+	}
+}
+
+# T3 Code
+$t3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME.TrimEnd('\', '/') } else { Join-Path $homeDir '.t3' }
+if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
+	try {
+		$t3Userdata = Join-Path $t3Home 'userdata'
+		$t3Path = Join-Path $t3Userdata 'settings.json'
+		$t3Cfg = if (Test-Path -LiteralPath $t3Path -PathType Leaf) { Read-JsonHashtable $t3Path } else { @{} }
+		if (-not $t3Cfg.ContainsKey('providerInstances') -or -not ($t3Cfg['providerInstances'] -is [hashtable])) { $t3Cfg['providerInstances'] = @{} }
+		$t3UpsertEnv = {
+			param($existing, [array]$updates, [string[]]$removals = @())
+			$ordered = [ordered]@{}
+			if ($existing -is [System.Collections.IEnumerable] -and -not ($existing -is [string])) {
+				foreach ($item in $existing) {
+					if ($item -is [hashtable] -and $item['name'] -and ($removals -notcontains $item['name'])) {
+						$ordered[[string]$item['name']] = $item
+					}
+				}
+			}
+			foreach ($u in $updates) {
+				$ordered[[string]$u.name] = @{ name = [string]$u.name; value = [string]$u.value; sensitive = [bool]$u.sensitive }
+			}
+			$out = New-Object System.Collections.ArrayList
+			foreach ($k in $ordered.Keys) { [void]$out.Add($ordered[$k]) }
+			return ,$out.ToArray()
+		}
+		$prevClaude = if ($t3Cfg['providerInstances'].ContainsKey('claudeAgent') -and ($t3Cfg['providerInstances']['claudeAgent'] -is [hashtable])) { $t3Cfg['providerInstances']['claudeAgent'] } else { @{} }
+		$rawHdr = ''
+		if ($prevClaude['environment'] -is [System.Collections.IEnumerable] -and -not ($prevClaude['environment'] -is [string])) {
+			foreach ($e in $prevClaude['environment']) {
+				if ($e -is [hashtable] -and $e['name'] -eq 'ANTHROPIC_CUSTOM_HEADERS' -and $e['value'] -is [string] -and -not $e['valueRedacted']) { $rawHdr = $e['value']; break }
+			}
+		}
+		$cUpdates = @(@{ name = 'ANTHROPIC_BASE_URL'; value = $Url; sensitive = $false })
+		$cRemovals = @()
+		if ($oauthCredsPresent) {
+			$cRemovals = @('ANTHROPIC_API_KEY')
+			$cUpdates += @{ name = 'ANTHROPIC_CUSTOM_HEADERS'; value = (Upsert-CustomHeader $rawHdr 'x-api-key' $Key); sensitive = $true }
+		} else {
+			$cUpdates += @{ name = 'ANTHROPIC_API_KEY'; value = $Key; sensitive = $true }
+			$remHdr = Remove-CustomHeader $rawHdr 'x-api-key'
+			if ($remHdr) { $cUpdates += @{ name = 'ANTHROPIC_CUSTOM_HEADERS'; value = $remHdr; sensitive = $false } }
+			else { $cRemovals = @('ANTHROPIC_CUSTOM_HEADERS') }
+		}
+		$prevClaude['driver'] = 'claudeAgent'
+		$prevClaude['enabled'] = $true
+		$prevClaude['environment'] = & $t3UpsertEnv $prevClaude['environment'] $cUpdates $cRemovals
+		$t3Cfg['providerInstances']['claudeAgent'] = $prevClaude
+
+		$prevCodex = if ($t3Cfg['providerInstances'].ContainsKey('codex') -and ($t3Cfg['providerInstances']['codex'] -is [hashtable])) { $t3Cfg['providerInstances']['codex'] } else { @{} }
+		$prevCodex['driver'] = 'codex'
+		$prevCodex['enabled'] = $true
+		$prevCodex['environment'] = & $t3UpsertEnv $prevCodex['environment'] @(
+			@{ name = 'CODEX_BASE_URL'; value = "$Url/backend-api/codex"; sensitive = $false },
+			@{ name = 'OPENAI_BASE_URL'; value = "$Url/v1"; sensitive = $false },
+			@{ name = 'OPENAI_API_KEY'; value = $Key; sensitive = $true },
+			@{ name = 'CODEX_LB_API_KEY'; value = $Key; sensitive = $true }
+		) @()
+		$t3Cfg['providerInstances']['codex'] = $prevCodex
+
+		if (-not $t3Cfg.ContainsKey('textGenerators') -or -not ($t3Cfg['textGenerators'] -is [hashtable])) { $t3Cfg['textGenerators'] = @{} }
+		$t3Cfg['textGenerators']['agentlb'] = @{ kind = 'openaiCompatible'; label = 'AgentLB'; baseUrl = "$Url/v1"; apiKey = $Key; enabled = $true }
+
+		if (-not $t3Cfg.ContainsKey('usageLimitSources') -or -not ($t3Cfg['usageLimitSources'] -is [hashtable])) { $t3Cfg['usageLimitSources'] = @{} }
+		$t3Cfg['usageLimitSources']['agentlb'] = @{ kind = 'http'; label = 'AgentLB Pool'; url = "$Url/api/t3code/usage"; managementKey = $Key; enabled = $true }
+
+		if (-not (Test-Path $t3Userdata)) { New-Item -ItemType Directory -Path $t3Userdata -Force | Out-Null }
+		$null = Backup-ConfigFile $t3Path
+		Write-Utf8NoBom $t3Path (($t3Cfg | ConvertTo-Json -Depth 20) + "`n")
+		Say "[OK] Skonfigurowano T3 Code ($t3Path)."
+		$extraApps += 'T3 Code'
+	} catch {
+		Say "[Uwaga] Nie udało się skonfigurować T3 Code: $($_.Exception.Message)"
 	}
 }
 
