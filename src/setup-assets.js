@@ -149,6 +149,9 @@ export function resolveSetupAssetCandidates(scriptBase, ext) {
   if (scriptBase.includes('orca')) {
     return { ext, possibleNames: [`orca-setup.${ext}`] };
   }
+  if (scriptBase === 't3code-setup' || scriptBase === 't3-setup') {
+    return { ext, possibleNames: [`t3code-setup.${ext}`] };
+  }
   if (scriptBase.includes('codex')) {
     return { ext, possibleNames: [`codex-setup.${ext}`, `codexlb-setup.${ext}`] };
   }

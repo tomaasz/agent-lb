@@ -17,6 +17,7 @@ import { handleBulkAccountControl } from "./control-bulk.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
 import { handleVaultControl } from "./control-vault.js";
+import { buildT3CodeUsageResponse } from "./t3code-usage.js";
 import { RequestInspector } from "./request-inspector.js";
 import { AnalyticsStore } from "./analytics-store.js";
 import { AlertEngine } from "./alert-engine.js";
@@ -26,6 +27,7 @@ import { readControlBody, readControlJson } from "./control-body.js";
 import {
   AgyAccountStore,
   AgyLoginManager,
+  buildAgyQuotaStatus,
   getAgyAccountsPath,
   handleAgyRoute,
   resolveAgyAvailability,
@@ -728,9 +730,9 @@ export function createProxyServer(
         return;
       }
 
-      // Serve client setup scripts without auth (Claude Code, OpenAI Codex, OpenCode, Hermes, Claw, Orca)
+      // Serve client setup scripts without auth (Claude Code, OpenAI Codex, OpenCode, Hermes, Claw, Orca, T3 Code)
       const setupScriptMatch = normPath.match(
-        /^\/(?:agent-lb\/|agentlb\/|claude-lb\/)?(setup|claude-setup|setup-claude|codexlb-setup|codex-setup|setup-codex|agent-setup|opencode-setup|hermes-setup|claw-setup|openclaw-setup|orca-setup|aider-setup|agylb-setup|agy-setup|agybridge-setup|jcode-setup|agent-prompt)(?:\.(sh|ps1|js|md))?$/,
+        /^\/(?:agent-lb\/|agentlb\/|claude-lb\/)?(setup|claude-setup|setup-claude|codexlb-setup|codex-setup|setup-codex|agent-setup|opencode-setup|hermes-setup|claw-setup|openclaw-setup|orca-setup|t3code-setup|t3-setup|aider-setup|agylb-setup|agy-setup|agybridge-setup|jcode-setup|agent-prompt)(?:\.(sh|ps1|js|md))?$/,
       );
       if ((req.method === "GET" || req.method === "HEAD") && setupScriptMatch) {
         await serveSetupScript(req, res, {
@@ -1209,6 +1211,71 @@ export function createProxyServer(
           );
           return;
         }
+      }
+
+      // T3 Code HTTP quota source endpoint (https://github.com/pingdotgg/t3code)
+      // Returns `{ version: 1, accounts: [...] }` with privacy-safe pooled quotas
+      // and the caller's own key USD budget, scoped to `allowedProviders`.
+      if (
+        (req.method === "GET" || req.method === "HEAD") &&
+        (normApiPath === "/api/t3code/usage" || normApiPath === "/t3code/usage")
+      ) {
+        if (
+          bearerKey &&
+          !auth.ok &&
+          !isSessionAdmin &&
+          !isSessionOperator &&
+          !isSessionViewer
+        ) {
+          res.writeHead(401, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          });
+          res.end(
+            req.method === "HEAD"
+              ? undefined
+              : JSON.stringify({
+                  type: "error",
+                  error: {
+                    type: "authentication_error",
+                    message: "Invalid proxy API key",
+                  },
+                }),
+          );
+          return;
+        }
+        const query = new URL(req.url, "http://localhost").searchParams;
+        const accountStatus = accountManager.getStatus({ compact: true });
+        let agyAccounts = null;
+        if (!agyDisabled() && (agyStore || hooks.agyStore || config.agy?.enabled === true)) {
+          try {
+            const agy = ensureAgy();
+            const rawAgy = agy.store.list({ includeCliQuota: true });
+            agyAccounts = buildAgyQuotaStatus(rawAgy, agy.store.data?.events || [], {
+              now: typeof agy.store.now === "function" ? agy.store.now() : Date.now(),
+              pinned: agy.store.data?.pinned || null,
+            }).accounts;
+          } catch {
+            agyAccounts = null;
+          }
+        }
+        const clientBudget = req.tcClientEntry
+          ? clientUsage.evaluateBudgets([req.tcClientEntry])[0] || null
+          : null;
+        const payload = buildT3CodeUsageResponse({
+          accountStatus,
+          agyAccounts,
+          clientEntry: req.tcClientEntry,
+          clientBudget,
+          query,
+        });
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        res.end(req.method === "HEAD" ? undefined : JSON.stringify(payload));
+        return;
       }
 
       // Codex models endpoint — live verification for Codex CLI & setup scripts

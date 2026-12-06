@@ -25,6 +25,7 @@
     "src/vault-provider.js",
     "src/vault-1password.js",
     "src/vault-discovery.js",
-    "src/control-vault.js"
+    "src/control-vault.js",
+    "src/t3code-usage.js"
   ]
 }

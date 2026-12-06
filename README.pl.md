@@ -230,6 +230,28 @@ Skrypt sprawdza Pythona 3.11+ i `agy`, instaluje agybridge we własnym virtualen
 
 **Pula kont Google.** Konta Google dla AGY logujesz w panelu (Konta → AGY → *Zaloguj konto Google*): proxy uruchamia `agy` w tymczasowym katalogu, pokazuje link zgody Google z wyborem konta i przyjmuje kod ze strony `antigravity.google` (AGY czeka na niego 60 s). Konta są zapisywane w `agent-lb.agy-accounts.json` obok konfiguracji (uprawnienia 600, tokeny nigdy nie trafiają do panelu). Stacje z agybridge i kluczem stacji (`agy-setup.sh --key`) pobierają konto z `GET /agy/credential` i zgłaszają wyczerpany limit do `POST /agy/quota`; proxy wydaje wtedy następne konto z wolnym limitem. W panelu można przypiąć, wyłączyć, przestawić kolejność albo wyczyścić limit. Dane logowania dostają tylko nieograniczone klucze stacji.
 
+### T3 Code (`pingdotgg/t3code`)
+
+AgentLB oferuje natywną integrację z [T3 Code](https://github.com/pingdotgg/t3code):
+
+```bash
+# Linux / macOS / WSL (pyta o klucz lub czyta AGENT_LB_API_KEY):
+curl -fsSL https://agentlb.yourdomain.com/t3code-setup.sh | bash
+
+# Opcjonalnie: utwórz osobne instancje AgentLB zamiast modyfikować domyślne:
+curl -fsSL https://agentlb.yourdomain.com/t3code-setup.sh | bash -s -- --instance-prefix agentlb
+```
+
+```powershell
+# Windows (PowerShell):
+& ([scriptblock]::Create((irm https://agentlb.yourdomain.com/t3code-setup.ps1)))
+```
+
+Co konfiguruje skrypt (transakcyjnie z kopią zapasową i rollbackiem, uprawnienia `0600`):
+- **Instancje providerów (`~/.t3/userdata/settings.json`)**: podpina `claudeAgent` (z zachowaniem trybu OAuth vs API-key) oraz `codex` (wraz z `~/.claude/settings.json`, `~/.codex/config.json` / `config.toml` oraz OpenCode, jeśli jest zainstalowane).
+- **Generator tekstu (`textGenerators.agentlb`)**: rejestruje szybki generator OpenAI-compatible (`<URL>/v1`) dla tytułów wątków, wiadomości commitów i opisów PR.
+- **Limity na żywo (`GET /api/t3code/usage`)**: rejestruje źródło HTTP Quota Source (`usageLimitSources.agentlb`) zgodne z kontraktem v1 T3 Code (`{ version: 1, accounts: [...] }`). Zwraca zagregowane limity 5-godzinne i 7-dniowe pul dozwolonych dla klucza stacji (`allowedProviders`) bez ujawniania e-maili i tokenów, a także budżety dzienne/miesięczne USD tego klucza. Opcjonalne parametry `?claudeInstanceId=...&codexInstanceId=...&agyInstanceId=...` wiążą paski limitów z niestandardowymi instancjami w T3 Code. Po uruchomieniu skryptu zrestartuj T3 Code (`t3 service restart` lub ponownie otwórz aplikację desktopową), aby T3 przeniosło klucze do swojego magazynu sekretów.
+
 ---
 
 ## 🖥️ Panel Webowy (Web Dashboard)

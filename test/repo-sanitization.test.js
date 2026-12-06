@@ -125,6 +125,7 @@ describe('repository sanitization & fail-closed installer contracts (SAN-01..03)
       ['bash', ['setup/jcode-setup.sh', '--key', 'tc-dummy']],
       ['bash', ['setup/hermes-setup.sh', '--key', 'tc-dummy']],
       ['bash', ['setup/orca-setup.sh', '--key', 'tc-dummy']],
+      ['bash', ['setup/t3code-setup.sh', '--key', 'tc-dummy']],
       ['bash', ['setup/opencode-setup.sh', '--key', 'tc-dummy']],
       ['bash', ['setup/agylb-setup.sh']],
       ['bash', ['setup/agy-setup.sh', '--key', 'tc-dummy']],

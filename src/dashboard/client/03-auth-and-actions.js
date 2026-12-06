@@ -1632,6 +1632,8 @@
     var cmdOpenCode = keyedPipe('/opencode-setup.sh', 'bash');
     var cmdClaw = keyedPipe('/claw-setup.sh', 'bash');
     var cmdOrca = keyedPipe('/orca-setup.sh', 'bash');
+    var cmdT3Code = workstationSetupCommand(hostUrl, '/t3code-setup.sh', 'bash');
+    var cmdT3CodePs = workstationSetupCommand(hostUrl, '/t3code-setup.ps1', 'ps');
     var cmdAider = 'mkdir -p ~/.aider && printf "openai-api-base: ' + hostUrl + '/v1\nopenai-api-key: ' + cmdKey + '\nmodel: openai/gpt-5.6-sol\n" > ~/.aider.conf.yml';
 
     var elHermes = document.getElementById('cmdSetupHermes');
@@ -1642,6 +1644,10 @@
     if (elClaw) elClaw.textContent = cmdClaw;
     var elOrca = document.getElementById('cmdSetupOrca');
     if (elOrca) elOrca.textContent = cmdOrca;
+    var elT3Code = document.getElementById('cmdSetupT3Code');
+    if (elT3Code) elT3Code.textContent = cmdT3Code;
+    var elT3CodePs = document.getElementById('cmdSetupT3CodePs');
+    if (elT3CodePs) elT3CodePs.textContent = cmdT3CodePs;
     var elAider = document.getElementById('cmdSetupAider');
     if (elAider) elAider.textContent = cmdAider;
   }
@@ -1893,7 +1899,7 @@
     }
 
     var codeEl = document.getElementById('quickCmdText');
-    var quickScripts = { all: '/setup', claude: '/claude-setup', codex: '/codex-setup', hermes: '/hermes-setup', opencode: '/opencode-setup', claw: '/claw-setup', orca: '/orca-setup', agy: '/agylb-setup' };
+    var quickScripts = { all: '/setup', claude: '/claude-setup', codex: '/codex-setup', hermes: '/hermes-setup', opencode: '/opencode-setup', claw: '/claw-setup', orca: '/orca-setup', t3code: '/t3code-setup', agy: '/agylb-setup' };
     var selectedScript = quickScripts[currentQuickTool || 'all'];
     var agyDenied = currentQuickTool === 'agy' && !stationCanUseAgylb(setupStationPolicies.find(function (entry) { return entry.name === selectedStationName; }));
     var unsupportedPs = currentQuickTab === 'ps' && ['hermes', 'opencode', 'claw', 'orca'].includes(currentQuickTool);
@@ -1936,6 +1942,7 @@
       { id: 'btnQuickToolOpenCode', name: 'opencode' },
       { id: 'btnQuickToolClaw', name: 'claw' },
       { id: 'btnQuickToolOrca', name: 'orca' },
+      { id: 'btnQuickToolT3Code', name: 't3code' },
       { id: 'btnQuickToolAgy', name: 'agy' },
       { id: 'btnQuickToolAgent', name: 'agent' }
     ];

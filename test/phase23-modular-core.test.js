@@ -177,6 +177,7 @@ describe('Phase 23 MOD-02: Shared cross-platform setup installer core', () => {
       'setup/hermes-setup.sh',
       'setup/jcode-setup.sh',
       'setup/orca-setup.sh',
+      'setup/t3code-setup.sh',
     ]) {
       const res = spawnSync('bash', ['-n', rel], { cwd: process.cwd(), encoding: 'utf8' });
       assert.equal(res.status, 0, `bash -n failed for ${rel}: ${res.stderr}`);

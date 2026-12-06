@@ -244,6 +244,28 @@ The script checks Python 3.11+ and the `agy` CLI, installs agybridge into its ow
 
 **Google accounts pool.** Log AGY's Google accounts in from the dashboard (Accounts → AGY → *Log in a Google account*): the proxy runs `agy` in a throwaway home, shows Google's consent link with the account chooser, and takes the code from `antigravity.google` (AGY waits 60 s for it). Accounts are stored in `agent-lb.agy-accounts.json` next to the config (mode 600, tokens never shown in the dashboard). Stations running agybridge with a station key (`agy-setup.sh --key`) fetch their account from `GET /agy/credential` and report a spent quota to `POST /agy/quota`; the proxy then hands out the next account with free quota. Pin, disable, reorder or clear a quota from the dashboard. Credentials are only handed to unrestricted station keys with explicit `allowCredentialRelay: true` (enable it on the station card). New application keys are API-only. Central account storage supports optional AES-256-GCM encryption via `agy.encryptionKeyPath`; see [AGY hardening and recovery](docs/agy-hardening.md) for migration, model quotas and queue limits.
 
+### T3 Code (`pingdotgg/t3code`)
+
+AgentLB includes native integration with [T3 Code](https://github.com/pingdotgg/t3code):
+
+```bash
+# Linux / macOS / WSL (prompts for key or reads AGENT_LB_API_KEY):
+curl -fsSL https://agentlb.yourdomain.com/t3code-setup.sh | bash
+
+# Optional: create dedicated AgentLB provider instances instead of updating defaults:
+curl -fsSL https://agentlb.yourdomain.com/t3code-setup.sh | bash -s -- --instance-prefix agentlb
+```
+
+```powershell
+# Windows (PowerShell):
+& ([scriptblock]::Create((irm https://agentlb.yourdomain.com/t3code-setup.ps1)))
+```
+
+What the T3 Code connector configures (transactional with backup & rollback, mode `0600`):
+- **Provider instances (`~/.t3/userdata/settings.json`)**: wires `claudeAgent` (respecting OAuth vs API-key mode) and `codex` (plus `~/.claude/settings.json`, `~/.codex/config.json` / `config.toml`, and OpenCode if present).
+- **Text Generator (`textGenerators.agentlb`)**: registers an OpenAI-compatible generator at `<URL>/v1` for fast thread titles, commit messages, and PR descriptions.
+- **Live Usage Limits (`GET /api/t3code/usage`)**: registers an HTTP Quota Source (`usageLimitSources.agentlb`) conforming to T3 Code's v1 HTTP quota contract (`{ version: 1, accounts: [...] }`). It reports privacy-safe aggregated 5-hour and 7-day pool utilization for providers permitted by the station key (`allowedProviders`), plus the station key's own daily/monthly USD budget caps if configured. Optional query parameters `?claudeInstanceId=...&codexInstanceId=...&agyInstanceId=...` bind bars to custom T3 provider instance IDs. Restart T3 Code (`t3 service restart` or reopen the desktop app) after running the script so T3 moves inline keys into its secret store.
+
 ---
 
 ## 🖥️ Web Dashboard

@@ -453,6 +453,7 @@
               <button class="btn btn-xs" id="btnQuickToolOpenCode" type="button" title="OpenCode">OpenCode</button>
               <button class="btn btn-xs" id="btnQuickToolClaw" type="button" title="Claw / OpenClaw">Claw</button>
               <button class="btn btn-xs" id="btnQuickToolOrca" type="button" title="Orca ADE">Orca</button>
+              <button class="btn btn-xs" id="btnQuickToolT3Code" type="button" title="T3 Code (Claude, Codex, Text Generator, Usage Limits)">T3 Code</button>
               <button class="btn btn-xs" id="btnQuickToolAgy" type="button" title="Interaktywne AGY ze wspólną pulą Google (agylb + agylb-yolo) — Linux / macOS / WSL / Windows">agylb</button>
               <button class="btn btn-xs" id="btnQuickToolAgent" type="button" title="Zmienne środowiskowe OpenAI / Anthropic">ENV</button>
             </div>
@@ -758,7 +759,15 @@
               </div>
 
               <div class="stack-xs">
-                <div class="fw-semibold" data-i18n="lblBashAgentOnly">3. Zmienne powłoki (export ENV dla OpenCode / Hermes):</div>
+                <div class="fw-semibold" data-i18n="lblBashT3Code">3. T3 Code (Claude, Codex, Text Generator + limity /api/t3code/usage):</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupT3Code"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupT3CodeCmd" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupT3Code">Kopiuj polecenie T3 Code</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblBashAgentOnly">4. Zmienne powłoki (export ENV dla OpenCode / Hermes):</div>
                 <div class="code-box">
                   <pre class="mono code-pre" id="cmdSetupAgentBash"></pre>
                   <div><button class="btn btn-xs btn-accent" id="btnCopySetupAgentBash" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupAgentBash">Kopiuj zmienne powłoki</span></button></div>
@@ -766,7 +775,7 @@
               </div>
 
               <div class="stack-xs">
-                <div class="fw-semibold" data-i18n="lblBashManualOnly">4. Ręczna konfiguracja JSON / env:</div>
+                <div class="fw-semibold" data-i18n="lblBashManualOnly">5. Ręczna konfiguracja JSON / env:</div>
                 <div class="row-wrap mb-1">
                   <button class="btn btn-xs" id="btnCopyShellEnv" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyShellEnv">Kopiuj export ENV</span></button>
                   <button class="btn btn-xs" id="btnCopyVSCode" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyVSCode">Kopiuj VS Code JSON</span></button>
@@ -819,7 +828,15 @@
               </div>
 
               <div class="stack-xs">
-                <div class="fw-semibold" data-i18n="lblPSAgentOnly">3. Zmienne sesyjne PowerShell:</div>
+                <div class="fw-semibold" data-i18n="lblPST3Code">3. T3 Code na Windows (PowerShell):</div>
+                <div class="code-box">
+                  <code class="mono code-block" id="cmdSetupT3CodePs"></code>
+                  <div><button class="btn btn-xs btn-accent" id="btnCopySetupT3CodePsCmd" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupT3CodePs">Kopiuj polecenie T3 Code (PS)</span></button></div>
+                </div>
+              </div>
+
+              <div class="stack-xs">
+                <div class="fw-semibold" data-i18n="lblPSAgentOnly">4. Zmienne sesyjne PowerShell:</div>
                 <div class="code-box">
                   <pre class="mono code-pre" id="cmdSetupAgentPowershell"></pre>
                   <div><button class="btn btn-xs btn-accent" id="btnCopySetupAgentPowershell" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopySetupAgentPowershell">Kopiuj polecenie PowerShell</span></button></div>

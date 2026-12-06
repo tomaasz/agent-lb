@@ -678,6 +678,8 @@
   bindCopy('btnCopySetupOpenCodeCmd', 'cmdSetupOpenCode', 'copyLabelOpenCode');
   bindCopy('btnCopySetupClawCmd', 'cmdSetupClaw', 'copyLabelClaw');
   bindCopy('btnCopySetupOrcaCmd', 'cmdSetupOrca', 'copyLabelOrca');
+  bindCopy('btnCopySetupT3CodeCmd', 'cmdSetupT3Code', 'copyLabelT3Code');
+  bindCopy('btnCopySetupT3CodePsCmd', 'cmdSetupT3CodePs', 'copyLabelT3CodePs');
   bindCopy('btnCopySetupAiderCmd', 'cmdSetupAider', 'copyLabelAider');
   bindCopy('btnCopySetupNode', 'cmdSetupNode', 'copyLabelClaudeNode');
   bindCopy('btnCopySetupCodexNode', 'cmdSetupCodexNode', 'copyLabelCodexNode');
@@ -740,7 +742,7 @@
       b.addEventListener('click', function () { setQuickTab(t.toLowerCase()); });
     }
   });
-  ['All', 'Claude', 'Codex', 'Hermes', 'OpenCode', 'Claw', 'Orca', 'Agy', 'Agent'].forEach(function (tool) {
+  ['All', 'Claude', 'Codex', 'Hermes', 'OpenCode', 'Claw', 'Orca', 'T3Code', 'Agy', 'Agent'].forEach(function (tool) {
     var b = document.getElementById('btnQuickTool' + tool);
     if (b) {
       b.addEventListener('click', function () { setQuickTool(tool.toLowerCase()); });
