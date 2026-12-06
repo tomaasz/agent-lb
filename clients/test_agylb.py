@@ -1640,6 +1640,25 @@ class Phase10AgylbTests(unittest.TestCase):
                 self.assertEqual(run3.returncode, 0, run3.stderr)
                 msg3 = json.loads(run3.stdout)
                 self.assertEqual(msg3["token"], "secret-account-b")
+
+                # 5. acp --login seeds token from AgentLB pool and exits 0 immediately without stdout
+                login_profile = root / "t3_login_profile"
+                login_res = subprocess.run(
+                    [
+                        sys.executable, str(SCRIPT), "acp",
+                        "--gemini-dir", str(login_profile),
+                        "--app-data-dir", "antigravity-acp",
+                        "--login",
+                    ],
+                    env=base_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(login_res.returncode, 0, login_res.stderr)
+                self.assertEqual(login_res.stdout, "")
+                seeded = json.loads((login_profile / "antigravity-acp" / "antigravity-oauth-token").read_text(encoding="utf-8"))
+                self.assertEqual(seeded["token"]["refresh_token"], "secret-account-b")
         finally:
             pool.close()
 

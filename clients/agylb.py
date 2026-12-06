@@ -1005,17 +1005,18 @@ def _parse_acp_paths(args: list[str], real_home: Path) -> tuple[Path, Path]:
     return gemini_dir, app_data_dir
 
 
-def _seed_acp_token(app_data_dir: Path, credential: dict) -> Path:
+def _seed_acp_token(app_data_dir: Path, credential: dict, *, force: bool = False) -> Path:
     token_path = app_data_dir / "antigravity-oauth-token"
     state_path = app_data_dir / ".agylb-acp-state.json"
     account_id = credential["account"]["id"]
-    prev_account_id = None
-    with contextlib.suppress(LauncherError, OSError, ValueError):
-        prev_account_id = load_json(state_path).get("accountId")
-    if prev_account_id == account_id:
-        with contextlib.suppress(OSError):
-            if not token_path.is_symlink() and token_path.is_file() and token_path.stat().st_size > 0:
-                return token_path
+    if not force:
+        prev_account_id = None
+        with contextlib.suppress(LauncherError, OSError, ValueError):
+            prev_account_id = load_json(state_path).get("accountId")
+        if prev_account_id == account_id:
+            with contextlib.suppress(OSError):
+                if not token_path.is_symlink() and token_path.is_file() and token_path.stat().st_size > 0:
+                    return token_path
     private_dir(app_data_dir)
     save_json(token_path, credential["token"])
     save_json(state_path, {"accountId": account_id})
@@ -1036,7 +1037,13 @@ def run_acp(command: str, args: list[str], real_home: Path) -> int:
     gemini_dir, app_data_dir = _parse_acp_paths(args, real_home)
     credential = pool_request(url, key, "/agy/credential")
     account_id = credential["account"]["id"]
-    _seed_acp_token(app_data_dir, credential)
+    is_login = "--login" in args
+    _seed_acp_token(app_data_dir, credential, force=is_login)
+    if is_login:
+        # T3 Code runs `agy acp ... --login` when clicking "Sign in / Retry sign-in".
+        # Seeding the AgentLB pool token and exiting 0 completes sign-in immediately
+        # without opening an interactive Google browser flow.
+        return 0
 
     env = _t3_passthrough_env()
     env["GEMINI_HOME"] = str(gemini_dir)
