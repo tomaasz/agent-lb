@@ -900,7 +900,7 @@ test("dashboard-v24-iconography-layout: headless Chromium CDP verifies all 7 UI-
       assert.ok(headerAudit.primaryAria.length > 0 && headerAudit.opsAria.length > 0 && headerAudit.utilityAria.length > 0, `${width}px: header clusters must have aria-label`);
       assert.equal(headerAudit.seps.length, 2, `${width}px: expected 2 .header-sep dividers`);
       assert.ok(headerAudit.overflowX <= 0, `${width}px: expected overflowX <= 0, got ${headerAudit.overflowX}`);
-      assert.equal(headerAudit.buttons.length, 8, `${width}px: expected 8 buttons in .header-actions`);
+      assert.equal(headerAudit.buttons.length, 9, `${width}px: expected 9 buttons in .header-actions`);
 
       if (width > 1024) {
         for (const sep of headerAudit.seps) {

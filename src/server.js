@@ -7,6 +7,7 @@ import { AgyAccountModelCatalog, createAgyModelsRunner, isAgyModelName, listAgyM
 import { AgyWorkerPool, resolveAgyHomesDir } from "./agy-workers.js";
 import { createAgySubscriptionRefresh } from "./agy-subscription.js";
 import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats } from "./agy-gateway.js";
+import { createAndroidDownloadResolver, resolveAndroidGithubRepo } from "./android-release.js";
 import { modelChangeNote, substitutedModel, substitutionAllowed } from "./model-substitution.js";
 import { handleClientKeys } from "./client-key-admin.js";
 import { appendAuditEntry, handleViewerUsersAdmin, isOperatorAllowedPath, pushAuditEntry } from "./viewer-users-admin.js";
@@ -379,6 +380,10 @@ export function createProxyServer(
   const providerModelCatalog = hooks.providerModels || new ProviderModelCatalog({
     accounts: () => accountManager.accounts, config, sx,
   });
+  const resolveAndroidDownload = hooks.resolveAndroidDownload || createAndroidDownloadResolver({
+    getRepo: () => resolveAndroidGithubRepo(config),
+    fetchImpl: hooks.androidReleaseFetch || globalThis.fetch,
+  });
   let agyModelCatalog = hooks.agyModels || null;
   let agyStore = null;
   let agyPool = hooks.agyPool || null;
@@ -691,6 +696,21 @@ export function createProxyServer(
           return;
         }
         res.end(renderDashboardHtml());
+        return;
+      }
+
+      // Public redirect to the latest signed Android APK release (or GitHub Releases fallback).
+      const androidDownloadMatch = normPath.match(/^\/(?:agent-lb\/|agentlb\/|claude-lb\/)?download\/android$/);
+      if ((req.method === "GET" || req.method === "HEAD") && androidDownloadMatch) {
+        const targetUrl = await resolveAndroidDownload();
+        res.writeHead(302, {
+          Location: targetUrl,
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Type": "text/plain; charset=utf-8",
+        });
+        res.end(req.method === "HEAD" ? undefined : `Redirecting to ${targetUrl}`);
         return;
       }
 

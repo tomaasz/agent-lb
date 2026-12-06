@@ -1049,6 +1049,7 @@
     border: 1px solid var(--line);
     background: var(--panel);
     color: var(--text);
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -1075,6 +1076,7 @@
     border: 1px solid var(--line);
     background: var(--panel);
     color: var(--text);
+    text-decoration: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
