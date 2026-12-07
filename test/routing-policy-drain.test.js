@@ -118,6 +118,13 @@ describe('model-substitution.js AGY isolation and layered policy resolution', ()
     assert.equal(substitutionAllowed(explicit, 'claude-haiku-5.5', 'anthropic', 'claude-haiku-5-5'), true);
     assert.equal(substitutionAllowed(explicit, 'claude-haiku-4-5', 'anthropic', 'claude-haiku-4-5-20251001'), true);
 
+    // Explicit per-account modelMap is honored under explicit fallbackPolicy, while still isolating AGY/Gemini.
+    const acctMap = { '*': 'claude-sonnet-5' };
+    assert.equal(substitutionAllowed({ mode: 'explicit', rules: [] }, 'claude-sonnet-5-5', 'anthropic', 'claude-sonnet-5', { accountModelMap: acctMap }), true);
+    assert.equal(substitutionAllowed({ mode: 'explicit', rules: [] }, 'claude-sonnet-5-5', 'anthropic', 'claude-opus-4-6', { accountModelMap: acctMap }), false);
+    assert.equal(substitutionAllowed({ mode: 'explicit', rules: [] }, 'gemini-2.5-pro', 'anthropic', 'claude-sonnet-5', { accountModelMap: acctMap }), false);
+    assert.equal(substitutionAllowed({ mode: 'explicit', rules: [] }, 'claude-sonnet-5-5', 'anthropic', 'gemini-2.5-pro', { accountModelMap: { '*': 'gemini-2.5-pro' } }), false);
+
     assert.equal(substitutedModel(explicit, 'claude-sonnet-4-5', 'codex'), 'gpt-5');
     assert.equal(typeof substitutedModel(explicit, 'claude-opus-4-6', 'anthropic'), 'string');
   });

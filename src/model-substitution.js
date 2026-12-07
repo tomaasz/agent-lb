@@ -1,5 +1,6 @@
 import { resolveTargetModel } from './provider-translator.js';
 import { isAgyModelName } from './model.js';
+import { resolveMappedModel } from './provider.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -52,14 +53,22 @@ export function substitutedModel(policy, sourceModel, targetProvider) {
   if (rule) return rule.toModel;
   return resolveTargetModel(sourceModel, targetProvider);
 }
-export function substitutionAllowed(policy, sourceModel, targetProvider, finalModel) {
-  if (isAgyModelName(sourceModel) && sourceModel !== finalModel) return false;
+export function substitutionAllowed(policy, sourceModel, targetProvider, finalModel, options = null) {
+  if ((isAgyModelName(sourceModel) || isAgyModelName(finalModel)) && sourceModel !== finalModel) return false;
   if (!policy || policy.mode === 'legacy') return true;
   if (sourceModel === finalModel) return true;
   if ((sourceModel === 'claude-opus-5.5' || sourceModel === 'claude-opus-5-5') && (finalModel === 'claude-opus-5.5' || finalModel === 'claude-opus-5-5')) return true;
   if ((sourceModel === 'claude-sonnet-5.5' || sourceModel === 'claude-sonnet-5-5') && (finalModel === 'claude-sonnet-5.5' || finalModel === 'claude-sonnet-5-5')) return true;
   if ((sourceModel === 'claude-haiku-5.5' || sourceModel === 'claude-haiku-5-5') && (finalModel === 'claude-haiku-5.5' || finalModel === 'claude-haiku-5-5')) return true;
   if ((sourceModel === 'claude-haiku-4-5' || sourceModel === 'claude-haiku-4-5-20251001') && (finalModel === 'claude-haiku-4-5' || finalModel === 'claude-haiku-4-5-20251001')) return true;
+  if (
+    options?.accountModelMap &&
+    typeof options.accountModelMap === 'object' &&
+    typeof sourceModel === 'string' &&
+    resolveMappedModel(sourceModel, options.accountModelMap) === finalModel
+  ) {
+    return true;
+  }
   return !!policy.rules?.some(r => r.fromModel === sourceModel && r.toProvider === targetProvider && r.toModel === finalModel);
 }
 

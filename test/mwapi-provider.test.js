@@ -130,6 +130,7 @@ describe('MWAPI & custom API-key provider support', () => {
       proxy: { port: 0, apiKey: adminKey, trustLoopback: true },
       agy: { enabled: false },
       autoHealthCheck: { enabled: false },
+      fallbackPolicy: { mode: 'explicit', rules: [] },
       upstream: 'https://api.anthropic.com',
       accounts: [],
     };

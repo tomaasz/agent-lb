@@ -7837,6 +7837,12 @@ export async function forwardRequest(
         ctx.requestedModel,
         servingProvider,
         rewrittenModel,
+        {
+          accountModelMap:
+            !isCrossProvider && !ctx.capacityFallbackModel
+              ? account.modelMap
+              : null,
+        },
       )
     ) {
       ctx.status = 403;
