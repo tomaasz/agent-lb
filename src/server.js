@@ -735,9 +735,9 @@ export function createProxyServer(
         return;
       }
 
-      // Serve client setup scripts without auth (Claude Code, OpenAI Codex, OpenCode, Hermes, Claw, Orca, T3 Code)
+      // Serve client setup scripts without auth (Claude Code, OpenAI Codex, OpenCode, Hermes, Claw, Orca, T3 Code, Termux)
       const setupScriptMatch = normPath.match(
-        /^\/(?:agent-lb\/|agentlb\/|claude-lb\/)?(setup|claude-setup|setup-claude|codexlb-setup|codex-setup|setup-codex|agent-setup|opencode-setup|hermes-setup|claw-setup|openclaw-setup|orca-setup|t3code-setup|t3-setup|aider-setup|agylb-setup|agy-setup|agybridge-setup|jcode-setup|agent-prompt)(?:\.(sh|ps1|js|md))?$/,
+        /^\/(?:agent-lb\/|agentlb\/|claude-lb\/)?(setup|claude-setup|setup-claude|codexlb-setup|codex-setup|setup-codex|agent-setup|opencode-setup|hermes-setup|claw-setup|openclaw-setup|orca-setup|t3code-setup|t3-setup|termux-setup|android-setup|aider-setup|agylb-setup|agy-setup|agybridge-setup|jcode-setup|agent-prompt)(?:\.(sh|ps1|js|md))?$/,
       );
       if ((req.method === "GET" || req.method === "HEAD") && setupScriptMatch) {
         await serveSetupScript(req, res, {

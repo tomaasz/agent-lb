@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,6 +66,7 @@ fun SettingsScreen(
     onExportBilling: (format: String, window: String) -> Unit,
     onOpenUsers: () -> Unit,
     onOpenVault: () -> Unit,
+    onOpenPhoneAgent: () -> Unit,
 ) {
     val context = LocalContext.current
     var exportWindow by remember { mutableStateOf("24h") }
@@ -263,6 +265,13 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Rounded.VpnKey, contentDescription = null)
                     Text("  1Password — sejf i import kont")
+                }
+                OutlinedButton(
+                    onClick = onOpenPhoneAgent,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Terminal, contentDescription = null)
+                    Text("  Agent na tym telefonie (Termux)")
                 }
             }
         }

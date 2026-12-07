@@ -70,6 +70,7 @@ private enum class SettingsDestination {
     HOME,
     USERS,
     VAULT,
+    PHONE_AGENT,
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -161,6 +162,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                                     SettingsDestination.HOME -> "Agent LB · Serwer"
                                     SettingsDestination.USERS -> "Agent LB · Użytkownicy"
                                     SettingsDestination.VAULT -> "Agent LB · 1Password"
+                                    SettingsDestination.PHONE_AGENT -> "Agent LB · Agent na telefonie"
                                 }
                             },
                         )
@@ -324,6 +326,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                             onExportBilling = vm::exportBillingReport,
                             onOpenUsers = { settingsDestination = SettingsDestination.USERS },
                             onOpenVault = { settingsDestination = SettingsDestination.VAULT },
+                            onOpenPhoneAgent = { settingsDestination = SettingsDestination.PHONE_AGENT },
                         )
                         SettingsDestination.USERS -> UsersScreen(
                             config = state.config,
@@ -342,6 +345,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                                     vm.startAgyLogin()
                                 }
                             },
+                        )
+                        SettingsDestination.PHONE_AGENT -> PhoneAgentScreen(
+                            config = state.config,
+                            api = vm.api,
+                            onBack = { settingsDestination = SettingsDestination.HOME },
                         )
                     }
                 }
