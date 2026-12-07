@@ -16,11 +16,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -696,7 +696,7 @@ private fun AppStatusRow(
             imageVector = when {
                 warning != null -> Icons.Rounded.Warning
                 installed -> Icons.Rounded.CheckCircle
-                else -> Icons.Rounded.OpenInNew
+                else -> Icons.AutoMirrored.Rounded.OpenInNew
             },
             contentDescription = null,
             tint = when {

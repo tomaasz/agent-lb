@@ -165,16 +165,32 @@ internal object PhoneAgentDeployer {
     }
 
     fun validateServerUrl(rawUrl: String): String {
-        val normalized = AgentLbApiClient.normalizeBaseUrl(rawUrl)
-        require(normalized.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
+        val trimmed = rawUrl.trim()
+        require(trimmed.isNotEmpty()) { "Podaj adres URL serwera Agent LB." }
+        require(trimmed.none { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }) {
             "URL serwera zawiera niedozwolone znaki."
         }
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx > 0) {
+            val afterColon = trimmed.substring(colonIdx + 1)
+            val isHostPort = afterColon.isNotEmpty() && afterColon[0].isDigit()
+            if (!isHostPort) {
+                require(
+                    trimmed.startsWith("https://", ignoreCase = true) ||
+                        trimmed.startsWith("http://", ignoreCase = true),
+                ) {
+                    "URL serwera musi zaczynać się od https:// lub http://."
+                }
+            }
+        }
+        val normalized = AgentLbApiClient.normalizeBaseUrl(trimmed)
         val uri = runCatching { URI(normalized) }.getOrNull()
             ?: throw IllegalArgumentException("Nieprawidłowy adres URL serwera Agent LB.")
         require(uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true)) {
             "URL serwera musi zaczynać się od https:// lub http://."
         }
         require(!uri.host.isNullOrBlank()) { "Brak nazwy hosta w adresie URL." }
+        require(uri.userInfo == null) { "URL serwera nie może zawierać danych logowania." }
         return normalized
     }
 
