@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, lstatSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { loadConfig, getConfigPath } from '../config.js';
 import { safeLine } from '../safe-text.js';
 import {
@@ -55,6 +58,7 @@ const VALUE_FLAG_SET = new Set([
   '--reason',
   '--names',
   '--origin',
+  '--out',
 ]);
 
 function extractPositionals(argv) {
@@ -635,9 +639,42 @@ function formatAgyQuotaStatus(data) {
   return lines.join('\n');
 }
 
-/** Remote `agent-lb agy` controller (`status`, `accounts`, `quota`, `enable`, `disable`, `pin`, `clear-quota`, `clear-health`). */
+function writeSecretFileAtomic(outPath, content) {
+  let existing = null;
+  try {
+    existing = lstatSync(outPath);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  if (existing?.isSymbolicLink()) {
+    throw new CliClientError('Refusing to write secret to a symlink path', {
+      code: 'UNSAFE_OUTPUT_PATH',
+    });
+  }
+  if (existing?.isDirectory()) {
+    throw new CliClientError('Output path is a directory', {
+      code: 'INVALID_FLAG_VALUE',
+    });
+  }
+  const tmpPath = join(
+    dirname(outPath),
+    `.${basename(outPath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+  );
+  try {
+    writeFileSync(tmpPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      chmodSync(tmpPath, 0o600);
+    }
+    renameSync(tmpPath, outPath);
+  } catch (err) {
+    try { unlinkSync(tmpPath); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
+}
+
+/** Remote `agent-lb agy` controller (`status`, `accounts`, `quota`, `export`, `enable`, `disable`, `pin`, `clear-quota`, `clear-health`). */
 export async function runAgyCommand(argv = [], deps = {}) {
-  return executeControlCommand(argv, deps, 'agy', async ({ client, positionals }) => {
+  return executeControlCommand(argv, deps, 'agy', async ({ client, json, positionals }) => {
     const sub = String(positionals[0] || 'status').toLowerCase();
 
     if (sub === 'status' || sub === 'accounts') {
@@ -648,6 +685,56 @@ export async function runAgyCommand(argv = [], deps = {}) {
     if (sub === 'quota') {
       const payload = await client.request('GET', '/agy/quota-status');
       return { payload, text: formatAgyQuotaStatus(payload) };
+    }
+
+    if (sub === 'export') {
+      const target = positionals[1];
+      if (!target) {
+        throw new CliClientError('Usage: agent-lb agy export <account-id|email|name> [--raw] [--out <file>]', {
+          code: 'MISSING_ARGUMENT',
+        });
+      }
+      const raw = argv.includes('--raw');
+      const outFile = parseFlagValue(argv, '--out');
+      if (raw && json) {
+        throw new CliClientError('Cannot combine --raw and --json', {
+          code: 'INVALID_FLAG_COMBINATION',
+        });
+      }
+      const payload = await client.request('GET', '/api/agy/accounts/export', {
+        query: { id: target },
+      });
+      if (typeof payload?.refresh_token !== 'string' || !payload.refresh_token) {
+        throw new CliClientError('Exported AGY account did not include a refresh_token', {
+          code: 'INVALID_RESPONSE',
+        });
+      }
+      if (outFile !== null) {
+        if (!outFile.trim()) {
+          throw new CliClientError('--out requires a file path', {
+            code: 'INVALID_FLAG_VALUE',
+          });
+        }
+        const outPath = resolve(outFile);
+        const content = raw
+          ? `${payload.refresh_token}\n`
+          : `${JSON.stringify(payload, null, 2)}\n`;
+        writeSecretFileAtomic(outPath, content);
+        return {
+          payload: {
+            ok: true,
+            id: payload.id || null,
+            email: payload.email || null,
+            out: outPath,
+            format: raw ? 'raw' : 'json',
+          },
+          text: `Exported AGY ${raw ? 'refresh_token' : 'credentials'} for ${safeLine(payload.email || payload.id || target, 80)} to ${safeLine(outPath, 160)} (mode 0600)`,
+        };
+      }
+      return {
+        payload,
+        text: raw ? payload.refresh_token : JSON.stringify(payload, null, 2),
+      };
     }
 
     if (sub === 'enable' || sub === 'disable') {

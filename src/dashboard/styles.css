@@ -275,6 +275,8 @@
   .is-operator-mode #btnAnalyticsExportJson,
   .is-operator-mode .btn-rename,
   .is-operator-mode .btn-icon-del,
+  .is-operator-mode .agy-copy-token-btn,
+  .is-operator-mode .agy-export-btn,
   .is-operator-mode .agy-relogin-btn { display: none !important; }
   .is-viewer-mode .header-group-primary,
   .is-viewer-mode .header-group-ops,

@@ -758,6 +758,41 @@ export class AgyAccountStore {
     return a ? { id, token: structuredClone(a.token), version: this._version(a) } : null;
   }
 
+  /** Resolve an AGY account by id, email, or display name and return exportable credentials. */
+  exportAccount(target) {
+    if (typeof target !== 'string') return null;
+    const needle = target.trim();
+    if (!needle) return null;
+    this.data = this._load();
+    let a = this._find(needle);
+    if (!a) {
+      const lower = needle.toLowerCase();
+      const byEmail = this.data.accounts.filter((x) => typeof x.email === 'string' && x.email.toLowerCase() === lower);
+      if (byEmail.length === 1) a = byEmail[0];
+      else if (byEmail.length > 1) return { ambiguous: true };
+    }
+    if (!a) {
+      const lower = needle.toLowerCase();
+      const byName = this.data.accounts.filter((x) => typeof x.name === 'string' && x.name.toLowerCase() === lower);
+      if (byName.length === 1) a = byName[0];
+      else if (byName.length > 1) return { ambiguous: true };
+    }
+    if (!a) return null;
+    const token = structuredClone(a.token);
+    const refreshToken = typeof token?.token?.refresh_token === 'string' && token.token.refresh_token
+      ? token.token.refresh_token
+      : null;
+    return {
+      id: a.id,
+      email: a.email,
+      name: typeof a.name === 'string' ? a.name : null,
+      provider: 'agy',
+      refresh_token: refreshToken,
+      token,
+      exportedAt: new Date(this.now()).toISOString(),
+    };
+  }
+
   _version(a) {
     return createHash('sha256').update(JSON.stringify([a.token, a.tokenRevision])).digest('hex');
   }
@@ -1631,6 +1666,18 @@ function sendJson(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+function safeAgyExportFilename(account) {
+  const base = String(account?.name || account?.email || account?.id || 'agy-account')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/\.{2,}/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .slice(0, 80)
+    .replace(/[.-]+$/g, '');
+  const safeBase = base || account?.id || 'agy-account';
+  return `${safeBase}-agy-export.json`;
+}
+
 async function readJson(req, res) {
   try {
     return JSON.parse((await readControlBody(req)) || '{}');
@@ -2273,6 +2320,51 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       ? { enabled: availability.enabled, available: availability.available, visible: availability.visible }
       : {};
     sendJson(res, 200, { ok: true, ...availabilityFields, pinned: store.data.pinned, accounts, models, events, queue: pool?.snapshot?.() || [] });
+    return true;
+  }
+  if (action === 'accounts/export') {
+    if (!isAdmin) {
+      sendJson(res, 403, { ok: false, error: 'administrator role required' });
+      return true;
+    }
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, error: 'method not allowed' });
+      return true;
+    }
+    if (agyDisabled || !store) {
+      sendJson(res, 404, { ok: false, error: 'AGY is disabled in config (agy.enabled: false)' });
+      return true;
+    }
+    const rawUrl = String(req.url || '');
+    const qIdx = rawUrl.indexOf('?');
+    const params = new URLSearchParams(qIdx >= 0 ? rawUrl.slice(qIdx + 1) : '');
+    const target = (params.get('id') || params.get('account') || '').trim();
+    if (!target) {
+      sendJson(res, 400, { ok: false, error: 'missing "id" query parameter' });
+      return true;
+    }
+    const exported = store.exportAccount(target);
+    if (!exported) {
+      sendJson(res, 404, { ok: false, error: 'no such AGY account' });
+      return true;
+    }
+    if (exported.ambiguous) {
+      sendJson(res, 409, { ok: false, error: 'ambiguous AGY account identifier; specify account id' });
+      return true;
+    }
+    if (!exported.refresh_token) {
+      sendJson(res, 422, { ok: false, error: 'AGY account has no refresh_token' });
+      return true;
+    }
+    const filename = safeAgyExportFilename(exported);
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `attachment; filename="${filename}"`,
+    });
+    res.end(JSON.stringify({ ok: true, ...exported }, null, 2));
     return true;
   }
   if (req.method !== 'POST') { sendJson(res, 405, { ok: false, error: 'method not allowed' }); return true; }

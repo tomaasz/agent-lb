@@ -82,7 +82,7 @@ const COMMAND_FLAGS = {
     '--expires',
     '--allow-credential-relay',
   ],
-  agy: ['--url', '--json'],
+  agy: ['--url', '--json', '--raw', '--out'],
   drain: ['--url', '--json', '--reason'],
   accounts: ['--url', '--json', '--accounts', '--value', '--family', '--reason'],
   workstation: ['--url', '--json', '--names', '--origin'],
@@ -93,7 +93,7 @@ const SUBCOMMANDS = {
   route: ['list', 'add', 'rm', 'rules', 'trace'],
   routes: ['list', 'add', 'rm', 'rules', 'trace'],
   keys: ['list', 'create', 'policy', 'permissions', 'rotate', 'delete'],
-  agy: ['status', 'accounts', 'quota', 'enable', 'disable', 'pin', 'clear-quota', 'clear-health'],
+  agy: ['status', 'accounts', 'quota', 'export', 'enable', 'disable', 'pin', 'clear-quota', 'clear-health'],
   drain: ['status', 'set', 'unset', 'margin'],
   accounts: ['list', 'bulk'],
   workstation: ['status', 'sync-manifest'],
@@ -284,7 +284,9 @@ _agent_lb() {
           _arguments \\
             '1:subcommand:(${agySubs})' \\
             '--url[Remote server URL]:url:' \\
-            '--json[Output pure JSON]'
+            '--json[Output pure JSON]' \\
+            '--raw[Print only raw refresh_token (for export)]' \\
+            '--out[Write exported credentials to file with mode 0600]:file:_files'
           ;;
         drain)
           _arguments \\

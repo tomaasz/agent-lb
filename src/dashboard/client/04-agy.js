@@ -1,4 +1,4 @@
-/* global accountDetails:readonly, apiCall:readonly, attachCardDragListeners:readonly, attachListDropTarget:readonly, bindAccountDetailsCard:readonly, clearVolatileSecrets:readonly, closeModal:readonly, currentLang:readonly, dashboardAuthed:readonly, dashboardRole:readonly, draggedCard:readonly, el:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtClock:readonly, fmtIn:readonly, fmtNum:readonly, lastStatus:readonly, note:readonly, openModal:readonly, pollGeneration:readonly, registerModalDismissHandler:readonly, renderActiveProviders:readonly, renderRoutes:readonly, showKeybox:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, updateTestModelsAndAccounts:readonly */
+/* global accountDetails:readonly, apiCall:readonly, attachCardDragListeners:readonly, attachListDropTarget:readonly, bindAccountDetailsCard:readonly, clearVolatileSecrets:readonly, closeModal:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardAuthed:readonly, dashboardRole:readonly, draggedCard:readonly, el:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtClock:readonly, fmtIn:readonly, fmtNum:readonly, lastStatus:readonly, note:readonly, openModal:readonly, pollGeneration:readonly, registerModalDismissHandler:readonly, renderActiveProviders:readonly, renderRoutes:readonly, showKeybox:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, updateTestModelsAndAccounts:readonly */
 /* exported agyT, agyData, agyNextId, agyRenaming, agyFocusedQuotas, startAgyPolling, stopAgyPolling, loadAgyAccounts, agyReorder, renderAgyAccounts, agyRouteRow */
   // --- AGY (Google Antigravity) accounts ------------------------------------
   // Tokens never reach the page: the list carries e-mails and quota state only.
@@ -392,6 +392,79 @@
       if (typeof loadAgyAccounts === 'function') return loadAgyAccounts();
     });
   }
+  function agySafeExportFilename(a) {
+    var base = String((a && (a.name || a.email || a.id)) || 'agy-account')
+      .trim()
+      .replace(/[^a-zA-Z0-9._-]+/g, '-')
+      .replace(/\.{2,}/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '')
+      .slice(0, 80)
+      .replace(/[.-]+$/g, '');
+    return (base || (a && a.id) || 'agy-account') + '-agy-export.json';
+  }
+  function agyFetchExport(a) {
+    var gen = typeof pollGeneration !== 'undefined' ? pollGeneration : 0;
+    var url = '/agent-lb/api/agy/accounts/export?id=' + encodeURIComponent(a.id);
+    return fetch(url, { credentials: 'same-origin' }).then(function (res) {
+      if (typeof pollGeneration !== 'undefined' && gen !== pollGeneration) return null;
+      if (res.status === 401) {
+        if (typeof clearVolatileSecrets === 'function') clearVolatileSecrets();
+        if (typeof showKeybox === 'function') showKeybox();
+        return null;
+      }
+      return res.json().catch(function () { return null; }).then(function (data) {
+        if (typeof pollGeneration !== 'undefined' && gen !== pollGeneration) return null;
+        if (!res.ok) {
+          throw new Error((data && data.error) ? data.error : ('HTTP ' + res.status));
+        }
+        if (!data || typeof data.refresh_token !== 'string' || !data.refresh_token) {
+          throw new Error(agyT('Brak refresh_token dla konta AGY', 'AGY account has no refresh_token'));
+        }
+        return data;
+      });
+    });
+  }
+  function agyCopyRefreshToken(a, btn) {
+    if (!a || !a.id) return;
+    if (typeof dashboardRole !== 'undefined' && dashboardRole !== 'admin') return;
+    if (btn) btn.disabled = true;
+    return agyFetchExport(a)
+      .then(function (data) {
+        if (!data) return;
+        var label = 'refresh_token (' + (a.name || a.email || a.id) + ')';
+        copyToClipboard(data.refresh_token, label);
+      })
+      .catch(function (e) {
+        note('error', agyT('Błąd eksportu refresh_token: ', 'Refresh token export error: ') + (e && e.message ? e.message : 'error'));
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+  function agyExportAccount(a, btn) {
+    if (!a || !a.id) return;
+    if (typeof dashboardRole !== 'undefined' && dashboardRole !== 'admin') return;
+    if (btn) btn.disabled = true;
+    return agyFetchExport(a)
+      .then(function (data) {
+        if (!data) return;
+        var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+        var link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = agySafeExportFilename(a);
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(link.href);
+        note('ok', agyT('Wyeksportowano konto AGY "' + (a.name || a.email || a.id) + '"', 'Exported AGY account "' + (a.name || a.email || a.id) + '"'));
+      })
+      .catch(function (e) {
+        note('error', agyT('Błąd eksportu: ', 'Export error: ') + (e && e.message ? e.message : 'error'));
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
   function agyIconButton(label, title, onClick, extraClass, iconName) {
     var useSvg = Boolean(iconName && typeof svgIcon === 'function');
     var b = el('button', 'btn-icon' + (extraClass ? ' ' + extraClass : ''), useSvg ? '' : label);
@@ -717,6 +790,11 @@
       agyAction('accounts/enable', { id: a.id, enabled: !a.enabled });
     }, '', a.enabled ? 'pause' : 'play'));
     if (spent || activeModelBlocks.length) acts.appendChild(agyIconButton('🧹', t('agyClearQuotaTitle'), function () { agyAction('accounts/clear-quota', { id: a.id }); }, '', 'broom'));
+    var isAdminAgy = typeof dashboardRole !== 'undefined' && dashboardRole === 'admin';
+    if (isAdminAgy) {
+      acts.appendChild(agyIconButton('🔑', t('agyCopyRefreshTokenTitle'), function (btn) { agyCopyRefreshToken(a, btn); }, 'agy-copy-token-btn', 'key'));
+      acts.appendChild(agyIconButton('💾', t('agyExportTitle'), function (btn) { agyExportAccount(a, btn); }, 'agy-export-btn', 'save'));
+    }
     acts.appendChild(agyIconButton('🗑️', t('agyRemoveTitle'), function () {
       if (confirm(agyT('Usunąć konto ', 'Remove account ') + a.email + '?')) agyAction('accounts/remove', { id: a.id }, agyT('Usunięto ', 'Removed ') + a.email);
     }, 'btn-icon-del', 'trash'));

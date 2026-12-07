@@ -2449,8 +2449,8 @@ Commands:
                       Emit static shell completion script for agent-lb / agentlb / claude-lb
   keys <list|create|policy|permissions|rotate|delete> [--url URL] [--json]
                       Manage delegated client API keys, policies, and relay opt-in
-  agy <status|accounts|quota|enable|disable|pin|clear-quota|clear-health> [--url URL] [--json]
-                      Inspect read-only AGY 5-section quota/accounts and control pins
+  agy <status|accounts|quota|export|enable|disable|pin|clear-quota|clear-health> [--url URL] [--json]
+                      Inspect AGY quota/accounts, export refresh_token (export <id|email|name> [--raw] [--out FILE]), and control pins
   drain <status|set|unset|margin> [--url URL] [--json]
                       Inspect or control account draining and pre-quota auto-drain margin
   workstation <status|sync-manifest> [--url URL] [--json]
