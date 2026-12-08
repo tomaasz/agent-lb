@@ -291,6 +291,7 @@
   .is-viewer-mode #btnAgyLogin,
   .is-viewer-mode .agy-pool-check,
   .is-viewer-mode .agy-hint,
+  .is-viewer-mode .agy-cli-box,
   .is-viewer-mode .agy-details,
   .is-viewer-mode .card-actions,
   .is-viewer-mode .drag-handle,
@@ -784,6 +785,20 @@
 
   .col-title.agy { color: var(--provider-agy); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }
+  .agy-cli-box { margin: 0 0 var(--space-2); border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); background: var(--surface-subtle); font-size: var(--fs-xs); }
+  .agy-cli-summary { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); cursor: pointer; color: var(--dim); font-weight: var(--fw-semibold); list-style: none; }
+  .agy-cli-summary::-webkit-details-marker { display: none; }
+  .agy-cli-summary::after { content: '▸'; margin-left: auto; color: var(--dim); transition: transform 0.15s ease; }
+  .agy-cli-box[open] .agy-cli-summary::after { transform: rotate(90deg); }
+  .agy-cli-summary:hover { color: var(--heading); }
+  .agy-cli-body { padding: 0 var(--space-2) var(--space-2); border-top: 1px solid var(--line-subtle); }
+  .agy-cli-note { margin: var(--space-1) 0 var(--space-2); color: var(--dim); line-height: var(--lh-label); }
+  .agy-cli-list { display: flex; flex-direction: column; gap: var(--space-1); }
+  .agy-cli-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); background: var(--card); border: 1px solid var(--line-subtle); }
+  .agy-cli-meta { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+  .agy-cli-cmd { font-size: var(--fs-xs); color: var(--heading); overflow-wrap: anywhere; user-select: text; }
+  .agy-cli-desc { font-size: var(--fs-xs); color: var(--dim); line-height: var(--lh-label); }
+  .agy-cli-copy { flex-shrink: 0; }
   .agy-card .card-meta { flex-wrap: wrap; }
   .agy-card .card-name-text { cursor: default; }
   .agy-card .card-name-text:hover { color: var(--heading); text-decoration: none; }

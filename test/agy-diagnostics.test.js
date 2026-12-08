@@ -210,3 +210,19 @@ test('planOf preserves paidTier display name and Ultra credits', async () => {
   assert.equal(unnamedPaid.telemetry.plan.data.name, null);
   assert.equal(unnamedPaid.telemetry.plan.data.label, 'ultra');
 });
+
+test('planOf recognizes g1-plus-tier and Google AI Plus label', async () => {
+  const { probe } = harness([
+    {
+      data: {
+        paidTier: { id: 'g1-plus-tier' },
+        currentTier: { id: 'free-tier', name: 'Free' },
+      },
+    },
+    { data: models },
+    { data: { groups: [] } },
+  ]);
+  const result = await probe();
+  assert.equal(result.telemetry.plan.data.tierId, 'g1-plus-tier');
+  assert.equal(result.telemetry.plan.data.label, 'plus');
+});

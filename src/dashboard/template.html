@@ -399,6 +399,56 @@
           </div>
           <div class="col-active-strip is-agy" id="colActiveAgy" style="display:none"></div>
           <div class="agy-hint" data-i18n="agyHint">Modele Gemini idą przez agent-lb: konto z góry listy (albo przypięte), a gdy limit się skończy — następne. Stacje z agybridge biorą konto stąd samo.</div>
+          <details class="agy-cli-box" id="agyCliDetails">
+            <summary class="agy-cli-summary"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-terminal"></use></svg><span data-i18n="agyCliTitle">Komendy CLI AGY</span></summary>
+            <div class="agy-cli-body">
+              <p class="agy-cli-note" data-i18n="agyCliAuthHint">Autoryzacja przez zmienną AGENT_LB_API_KEY lub interaktywny prompt TTY. Dla zdalnego hosta dopisz --url.</p>
+              <div class="agy-cli-list" id="agyCliList">
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy status</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliStatusDesc">Status kont, tierów i przypięcia</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy status" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy quota</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliQuotaDesc">Dostępność limitów per grupa modeli</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy quota" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy status --json</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliJsonDesc">Pełny podgląd puli w formacie JSON</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy status --json" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy pin none</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliUnpinDesc">Zdejmij przypięcie (włącz rotację)</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy pin none" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy clear-health &lt;id&gt;</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliClearHealthDesc">Reset cooldownu po weryfikacji</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy clear-health <id>" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+                <div class="agy-cli-row">
+                  <div class="agy-cli-meta">
+                    <code class="mono agy-cli-cmd">agent-lb agy disable &lt;id&gt;</code>
+                    <span class="agy-cli-desc" data-i18n="agyCliToggleDesc">Wyłącz lub włącz konto (enable / disable)</span>
+                  </div>
+                  <button class="btn btn-xs btn-icon agy-cli-copy" type="button" data-agy-cli-cmd="agent-lb agy disable <id>" title="Kopiuj komendę" data-i18n-title="agyCliCopyTitle" aria-label="Kopiuj komendę" data-i18n-aria-label="agyCliCopyTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg></button>
+                </div>
+              </div>
+            </div>
+          </details>
           <div class="account-list" id="listAgy" data-provider="agy"></div>
         </div>
       </div>

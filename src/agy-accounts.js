@@ -306,11 +306,13 @@ export function normalizeAgySubscription(tier) {
 const KNOWN_AGY_TIER_NAMES = {
   'g1-ultra-tier': 'Google AI Ultra',
   'g1-pro-tier': 'Google AI Pro',
+  'g1-plus-tier': 'Google AI Plus',
   'free-tier': 'Google AI Free',
 };
 const KNOWN_AGY_LABEL_NAMES = {
   ultra: 'Google AI Ultra',
   pro: 'Google AI Pro',
+  plus: 'Google AI Plus',
   free: 'Google AI Free',
 };
 

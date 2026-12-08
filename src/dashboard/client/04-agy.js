@@ -1591,6 +1591,24 @@
   if (inAgyCode) inAgyCode.addEventListener('keydown', function (e) { if (e.key === 'Enter') agySubmitCode(); });
   var bAgyClose = document.getElementById('btnCloseAgyLogin');
   if (bAgyClose) bAgyClose.addEventListener('click', agyCloseLogin);
+  var agyCliList = document.getElementById('agyCliList');
+  if (agyCliList) {
+    agyCliList.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('[data-agy-cli-cmd]') : null;
+      if (!btn) return;
+      var cmd = btn.getAttribute('data-agy-cli-cmd') || '';
+      if (!cmd) return;
+      copyToClipboard(cmd, agyT('komenda CLI AGY', 'AGY CLI command'));
+      if (btn._copyResetTimer) clearTimeout(btn._copyResetTimer);
+      btn.textContent = '';
+      btn.appendChild(svgIcon('check', 'ico-sm'));
+      btn._copyResetTimer = setTimeout(function () {
+        btn._copyResetTimer = null;
+        btn.textContent = '';
+        btn.appendChild(svgIcon('copy', 'ico-sm'));
+      }, 1500);
+    });
+  }
   if (typeof registerModalDismissHandler === 'function') {
     registerModalDismissHandler('modalAgyLogin', agyCloseLogin);
   }

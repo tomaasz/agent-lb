@@ -905,3 +905,21 @@ test('account card details show non-available diagnostic check stages with HTTP 
  assert.equal(stageLines.length, 1);
  assert.equal(stageLines[0].textContent, 'Podsumowanie limitów: Wymagana subskrypcja (HTTP 403)');
 });
+
+test('dashboard AGY column exposes collapsible AGY CLI command reference with copy triggers and PL/EN i18n', () => {
+ const html = renderDashboardHtml();
+ assert.match(html, /id="agyCliDetails"/);
+ assert.match(html, /id="agyCliList"/);
+ for (const cmd of [
+  'agent-lb agy status',
+  'agent-lb agy quota',
+  'agent-lb agy status --json',
+  'agent-lb agy pin none',
+  'agent-lb agy clear-health <id>',
+  'agent-lb agy disable <id>',
+ ]) {
+  assert.ok(html.includes(`data-agy-cli-cmd="${cmd}"`), `missing copy button for ${cmd}`);
+ }
+ assert.match(html, /agyCliTitle:\s*'Komendy CLI AGY'/);
+ assert.match(html, /agyCliTitle:\s*'AGY CLI Commands'/);
+});

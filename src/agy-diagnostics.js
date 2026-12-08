@@ -54,9 +54,9 @@ export function planOf(data) {
       credits.push({ type: entry.creditType, amount: entry.creditAmount, minimum: amount(entry.minimumCreditAmountForUsage) ? entry.minimumCreditAmountForUsage : null });
     }
   }
-  const knownLabel = ({ 'free-tier': 'free', 'g1-pro-tier': 'pro', 'g1-ultra-tier': 'ultra' })[tierId];
+  const knownLabel = ({ 'free-tier': 'free', 'g1-plus-tier': 'plus', 'g1-pro-tier': 'pro', 'g1-ultra-tier': 'ultra' })[tierId];
   const inferredLabel = !knownLabel && name
-    ? (/\bultra\b/i.test(name) ? 'ultra' : /\bpro\b/i.test(name) ? 'pro' : /\bfree\b/i.test(name) ? 'free' : null)
+    ? (/\bultra\b/i.test(name) ? 'ultra' : /\bpro\b/i.test(name) ? 'pro' : /\bplus\b/i.test(name) ? 'plus' : /\bfree\b/i.test(name) ? 'free' : null)
     : null;
   return { paidTierId, currentTierId, tierId, name, label: knownLabel || inferredLabel || 'unknown', projectId, usesGcpTos, credits };
 }
