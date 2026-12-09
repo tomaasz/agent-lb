@@ -6,7 +6,7 @@ import { observeTokenStream } from "./first-token.js";
 import { AgyAccountModelCatalog, createAgyModelsRunner, isAgyModelName, listAgyModelsBounded, AGY_CONTEXT_WINDOW, AGY_MAX_TOKENS } from "./agy-models.js";
 import { AgyWorkerPool, resolveAgyHomesDir } from "./agy-workers.js";
 import { createAgySubscriptionRefresh } from "./agy-subscription.js";
-import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats } from "./agy-gateway.js";
+import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats, AgyStickyAffinityCache } from "./agy-gateway.js";
 import { createAndroidDownloadResolver, resolveAndroidGithubRepo } from "./android-release.js";
 import { modelChangeNote, substitutedModel, substitutionAllowed } from "./model-substitution.js";
 import { handleClientKeys } from "./client-key-admin.js";
@@ -394,10 +394,13 @@ export function createProxyServer(
   let agyModelCatalog = hooks.agyModels || null;
   let agyStore = null;
   let agyPool = hooks.agyPool || null;
+  let agyAffinity = hooks.agyAffinity || null;
   let agySubscriptionRefresh = null;
   const agyDisabled = () => config.agy?.enabled === false;
   const ensureAgy = () => {
     agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups });
+    const cfgSessionIdle = config.agy?.sessionIdleSeconds;
+    const validSessionIdle = cfgSessionIdle !== undefined && cfgSessionIdle !== null && cfgSessionIdle !== "" && typeof cfgSessionIdle !== "boolean" && Number.isFinite(Number(cfgSessionIdle));
     agyPool ||= new AgyWorkerPool({
       store: agyStore,
       baseDir: resolveAgyHomesDir(config),
@@ -405,6 +408,15 @@ export function createProxyServer(
       agyCommand: resolveAgyCommand(config),
       maxQueued: config.agy?.maxQueued ?? 64,
       maxQueuedPerClient: config.agy?.maxQueuedPerClient ?? 8,
+      ...(Number.isSafeInteger(config.agy?.portFrom) ? { portFrom: config.agy.portFrom } : {}),
+      ...(typeof config.agy?.persistent === "boolean" ? { persistent: config.agy.persistent } : {}),
+      ...(typeof config.agy?.persistentMode === "string" ? { persistentMode: config.agy.persistentMode } : {}),
+      ...(validSessionIdle ? { sessionIdleSeconds: Number(cfgSessionIdle) } : {}),
+      ...(Number.isSafeInteger(config.agy?.maxSessions) ? { maxSessions: config.agy.maxSessions } : {}),
+    });
+    agyAffinity ||= hooks.agyAffinity || new AgyStickyAffinityCache({
+      maxEntries: config.agy?.affinityMaxEntries ?? 1024,
+      ttlMs: config.agy?.affinityTtlMs ?? 300_000,
     });
     agyModelCatalog ||= new AgyAccountModelCatalog({
       run: createAgyModelsRunner(config),
@@ -424,7 +436,7 @@ export function createProxyServer(
       });
       if (!hooks.agyChecks && config.agy?.checksEnabled !== false) agyChecks.start();
     }
-    return { store: agyStore, pool: agyPool, catalog: agyModelCatalog };
+    return { store: agyStore, pool: agyPool, catalog: agyModelCatalog, affinity: agyAffinity };
   };
   const ensureAgyIfEnabled = () => (agyDisabled() ? null : ensureAgy());
   const getAgyModelCatalog = () => (agyDisabled() ? null : ensureAgy().catalog);
@@ -6510,6 +6522,7 @@ export function createProxyRequestListener({
               store: agy.store,
               pool: agy.pool,
               catalog: agy.catalog,
+              affinity: agy.affinity,
               usageRecorder,
               client: client || "(unattributed)",
               sourceMeta: agySourceMeta,
@@ -6533,7 +6546,7 @@ export function createProxyRequestListener({
                     Math.max(0, Math.round(performance.now() - reqStartedMs)),
                   inputTokens: agyMeta.usage?.inputTokens || 0,
                   outputTokens: agyMeta.usage?.outputTokens || 0,
-                  cacheReadTokens: 0,
+                  cacheReadTokens: agyMeta.usage?.cachedTokens || 0,
                   cacheCreationTokens: 0,
                   failoverCount: agyMeta.failoverCount || 0,
                   failoverReason: agyMeta.failoverReason || null,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { StringDecoder } from 'node:string_decoder';
@@ -124,19 +125,231 @@ export function getQueueStats({ pool = null, store = null, now = Date.now() } = 
 }
 
 
-function usageFrom(text) {
+const AGY_SESSION_HEADERS = ['x-agy-session', 'x-session-id', 'x-claude-code-session-id'];
+const AGY_BODY_SESSION_KEYS = ['hermes_session_id', 'session_id', 'prompt_cache_key'];
+const PREFIX_FALLBACK_MIN_CHARS = 2048;
+const PREFIX_FALLBACK_MAX_CHARS = 8192;
+const DEFAULT_AFFINITY_MAX_ENTRIES = 1024;
+const DEFAULT_AFFINITY_TTL_MS = 300_000;
+
+function finiteNonNegInt(value) {
+  if (typeof value === 'boolean' || value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.floor(n));
+}
+
+export function usageFrom(text) {
   if (!text) return null;
   const raw = String(text);
   if (!raw.includes('"usage"') && !raw.includes('\\u')) return null;
   try {
     const parsed = JSON.parse(raw.replace(/^data:\s*/, '').trim());
     const u = parsed?.usage;
-    if (!u) return null;
+    if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+    const inputTokens = finiteNonNegInt(u.prompt_tokens ?? u.input_tokens) ?? 0;
+    const outputTokens = finiteNonNegInt(u.completion_tokens ?? u.output_tokens) ?? 0;
+    const promptDetailsObj = u.prompt_tokens_details && typeof u.prompt_tokens_details === 'object' && !Array.isArray(u.prompt_tokens_details)
+      ? u.prompt_tokens_details
+      : null;
+    const inputDetailsObj = u.input_tokens_details && typeof u.input_tokens_details === 'object' && !Array.isArray(u.input_tokens_details)
+      ? u.input_tokens_details
+      : null;
+    const hasCachedField = Boolean(
+      promptDetailsObj
+      || inputDetailsObj
+      || Object.hasOwn(u, 'cached_tokens')
+      || Object.hasOwn(u, 'cache_read_input_tokens')
+      || Object.hasOwn(u, 'cache_read_tokens'),
+    );
+    if (!hasCachedField) {
+      return { inputTokens, outputTokens };
+    }
+    const candidates = [
+      promptDetailsObj?.cached_tokens,
+      inputDetailsObj?.cached_tokens,
+      u.cached_tokens,
+      u.cache_read_input_tokens,
+      u.cache_read_tokens,
+    ];
+    let rawCached = 0;
+    for (const candidate of candidates) {
+      const parsedInt = finiteNonNegInt(candidate);
+      if (parsedInt !== null) {
+        rawCached = parsedInt;
+        break;
+      }
+    }
+    const cachedTokens = Math.max(0, Math.min(inputTokens, rawCached));
+    const promptTokensDetails = {
+      ...(promptDetailsObj || {}),
+      cached_tokens: cachedTokens,
+    };
     return {
-      inputTokens: Number(u.prompt_tokens ?? u.input_tokens ?? 0) || 0,
-      outputTokens: Number(u.completion_tokens ?? u.output_tokens ?? 0) || 0,
+      inputTokens,
+      outputTokens,
+      cachedTokens,
+      promptTokensDetails,
     };
   } catch { return null; }
+}
+
+export function isAttributedClient(client) {
+  return typeof client === 'string' && client.trim().length > 0 && client.trim() !== '(unattributed)';
+}
+
+function normalizeRawSessionKey(value) {
+  const first = Array.isArray(value) ? value[0] : value;
+  if (typeof first !== 'string') return null;
+  const trimmed = first.trim();
+  if (!trimmed || trimmed.length > 256) return null;
+  return trimmed;
+}
+
+function extractMessageText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const block of content) {
+      if (typeof block === 'string') parts.push(block);
+      else if (block && typeof block === 'object' && typeof block.text === 'string') parts.push(block.text);
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+function extractStablePrefix(messages) {
+  if (!Array.isArray(messages) || messages.length === 0) return null;
+  const chunks = [];
+  let sawUser = false;
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    const role = typeof msg.role === 'string' ? msg.role.toLowerCase() : '';
+    if (!sawUser && (role === 'system' || role === 'developer')) {
+      const text = extractMessageText(msg.content);
+      if (text) chunks.push(text);
+      continue;
+    }
+    if (!sawUser && role === 'user') {
+      sawUser = true;
+      const text = extractMessageText(msg.content);
+      if (text) chunks.push(text);
+      break;
+    }
+    break;
+  }
+  const combined = chunks.join('\n').trim();
+  return combined.length >= PREFIX_FALLBACK_MIN_CHARS ? combined : null;
+}
+
+export function deriveAgySessionHeader(client, headers = {}, parsed = null) {
+  if (!isAttributedClient(client)) return null;
+  const normalizedHeaders = {};
+  if (headers && typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      normalizedHeaders[String(k).toLowerCase()] = v;
+    }
+  }
+  let rawSessionOrPrefix = null;
+  for (const headerName of AGY_SESSION_HEADERS) {
+    const candidate = normalizeRawSessionKey(normalizedHeaders[headerName]);
+    if (candidate) {
+      rawSessionOrPrefix = candidate;
+      break;
+    }
+  }
+  if (!rawSessionOrPrefix && parsed && typeof parsed === 'object') {
+    for (const bodyKey of AGY_BODY_SESSION_KEYS) {
+      const candidate = normalizeRawSessionKey(parsed[bodyKey]);
+      if (candidate) {
+        rawSessionOrPrefix = candidate;
+        break;
+      }
+    }
+  }
+  if (!rawSessionOrPrefix && parsed && typeof parsed === 'object') {
+    const prefixText = extractStablePrefix(parsed.messages);
+    if (prefixText) {
+      const prefixDigest = createHash('sha256')
+        .update(prefixText.slice(0, PREFIX_FALLBACK_MAX_CHARS))
+        .digest('hex')
+        .slice(0, 32);
+      rawSessionOrPrefix = `prefix:${prefixDigest}`;
+    }
+  }
+  if (!rawSessionOrPrefix) return null;
+  return createHash('sha256')
+    .update(`${client.trim()}\0${rawSessionOrPrefix}`)
+    .digest('hex')
+    .slice(0, 48);
+}
+
+export class AgyStickyAffinityCache {
+  constructor({ maxEntries = DEFAULT_AFFINITY_MAX_ENTRIES, ttlMs = DEFAULT_AFFINITY_TTL_MS, now = () => Date.now() } = {}) {
+    this.maxEntries = Number.isSafeInteger(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_AFFINITY_MAX_ENTRIES;
+    this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_AFFINITY_TTL_MS;
+    this.now = typeof now === 'function' ? now : () => Date.now();
+    this._map = new Map();
+  }
+
+  _pruneExpired(current = this.now()) {
+    for (const [key, entry] of this._map) {
+      if (!entry || entry.expiresAt <= current) {
+        this._map.delete(key);
+      }
+    }
+  }
+
+  get size() {
+    this._pruneExpired();
+    return this._map.size;
+  }
+
+  get(key) {
+    if (!key) return null;
+    const entry = this._map.get(key);
+    if (!entry) return null;
+    const current = this.now();
+    if (entry.expiresAt <= current) {
+      this._map.delete(key);
+      return null;
+    }
+    this._map.delete(key);
+    this._map.set(key, entry);
+    return entry;
+  }
+
+  set(key, entry) {
+    if (!key || !entry || !entry.accountId) return;
+    const current = this.now();
+    this._pruneExpired(current);
+    if (this._map.has(key)) this._map.delete(key);
+    this._map.set(key, {
+      accountId: entry.accountId,
+      clientId: entry.clientId ?? null,
+      model: entry.model ?? null,
+      sessionHash: entry.sessionHash ?? null,
+      expiresAt: current + this.ttlMs,
+    });
+    while (this._map.size > this.maxEntries) {
+      const oldestKey = this._map.keys().next().value;
+      if (oldestKey === undefined) break;
+      this._map.delete(oldestKey);
+    }
+  }
+
+  evictAccount(key, accountId) {
+    if (!key || !accountId) return false;
+    const entry = this._map.get(key);
+    if (!entry || entry.accountId !== accountId) return false;
+    this._map.delete(key);
+    return true;
+  }
+
+  clear() {
+    this._map.clear();
+  }
 }
 
 function proxyHeaders(headers) {
@@ -147,7 +360,7 @@ function proxyHeaders(headers) {
   return out;
 }
 
-function attempt(req, res, lease, body, stream, onUsage, timeoutMs, signal, retryAttempt = 0, onFirstToken = null) {
+function attempt(req, res, lease, body, stream, onUsage, timeoutMs, signal, retryAttempt = 0, onFirstToken = null, agySessionHeader = null) {
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs;
     let settled = false;
@@ -174,7 +387,12 @@ function attempt(req, res, lease, body, stream, onUsage, timeoutMs, signal, retr
       path: '/v1/chat/completions',
       method: 'POST',
       agent,
-      headers: { authorization: `Bearer ${lease.token}`, 'content-type': 'application/json', 'content-length': body.length },
+      headers: {
+        authorization: `Bearer ${lease.token}`,
+        'content-type': 'application/json',
+        'content-length': body.length,
+        ...(typeof agySessionHeader === 'string' && agySessionHeader ? { 'x-agy-session': agySessionHeader } : {}),
+      },
     });
     const abort = () => {
       const err = new Error('client disconnected');
@@ -197,7 +415,7 @@ function attempt(req, res, lease, body, stream, onUsage, timeoutMs, signal, retr
       ) {
         settled = true;
         cleanup();
-        attempt(req, res, lease, body, stream, onUsage, Math.max(1, deadline - Date.now()), signal, 1, onFirstToken).then(resolve, reject);
+        attempt(req, res, lease, body, stream, onUsage, Math.max(1, deadline - Date.now()), signal, 1, onFirstToken, agySessionHeader).then(resolve, reject);
         return;
       }
       fail(err);
@@ -269,6 +487,7 @@ export async function handleAgyCompletion(req, res, {
   sourceMeta = null,
   attemptTimeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS,
   onAgyComplete = null,
+  affinity = null,
 }) {
   const controller = new AbortController();
   const onClientGone = () => controller.abort();
@@ -327,19 +546,40 @@ export async function handleAgyCompletion(req, res, {
       return;
     }
     parsed.model = resolved;
+    const agySessionHeader = deriveAgySessionHeader(client, req?.headers || {}, parsed);
+    for (const bodyKey of AGY_BODY_SESSION_KEYS) {
+      delete parsed[bodyKey];
+    }
+    const affinityKey = (isAttributedClient(client) && agySessionHeader)
+      ? `${client.trim()}\0${resolved}\0${agySessionHeader}`
+      : null;
     const promptSummary = extractPromptSummary(parsed);
     const outgoing = Buffer.from(JSON.stringify(parsed));
     const excluded = new Set();
     let lastFailure;
     for (;;) {
       let account;
+      let usedSticky = false;
       // No attempt cap: `excluded` guarantees each account is tried once, and the deadline bounds total time.
       for (;;) {
-        const candidate = store.pick(excluded, resolved, id => pool.busy?.(id) || 0);
+        let preferredAccountId = null;
+        if (affinity && affinityKey) {
+          const sticky = affinity.get(affinityKey);
+          if (
+            sticky?.accountId
+            && !excluded.has(sticky.accountId)
+            && (pool.busy?.(sticky.accountId) || 0) === 0
+            && (!catalog.supportsAccount || catalog.supportsAccount(sticky.accountId, resolved))
+          ) {
+            preferredAccountId = sticky.accountId;
+          }
+        }
+        const candidate = store.pick(excluded, resolved, id => pool.busy?.(id) || 0, preferredAccountId);
         if (!candidate) break;
         excluded.add(candidate.id);
         if (catalog.supportsAccount && !catalog.supportsAccount(candidate.id, resolved)) continue;
         account = candidate;
+        usedSticky = Boolean(preferredAccountId && candidate.id === preferredAccountId);
         break;
       }
       if (!account) {
@@ -360,6 +600,7 @@ export async function handleAgyCompletion(req, res, {
         outcome, status, durationMs: Date.now() - started,
         ...(usage && Number(usage.inputTokens) > 0 ? { inputTokens: Number(usage.inputTokens) } : {}),
         ...(usage && Number(usage.outputTokens) > 0 ? { outputTokens: Number(usage.outputTokens) } : {}),
+        ...(usage && Number(usage.cachedTokens) > 0 ? { cachedTokens: Number(usage.cachedTokens) } : {}),
         ...(promptSummary ? { summary: promptSummary } : {}),
         ...(sourceMeta?.ip ? { ip: sourceMeta.ip } : {}),
         ...(sourceMeta?.userAgent ? { userAgent: sourceMeta.userAgent } : {}),
@@ -376,18 +617,27 @@ export async function handleAgyCompletion(req, res, {
         // The lease may have waited in a queue while this account was disabled
         // or lost its model entitlement. Never send using the obsolete choice.
         if (catalog.supportsAccount && !catalog.supportsAccount(account.id, resolved)) {
+          affinity?.evictAccount?.(affinityKey, account.id);
           continue;
         }
         const result = await attempt(req, res, lease, outgoing, parsed.stream !== false, usage => {
           finalUsage = usage;
+          const nextCached = (recordedUsage?.cachedTokens || 0) + (usage.cachedTokens || 0);
+          const hasCached = usage.cachedTokens !== undefined || recordedUsage?.cachedTokens !== undefined || usage.promptTokensDetails !== undefined;
+          const promptTokensDetails = usage.promptTokensDetails || recordedUsage?.promptTokensDetails;
           recordedUsage = {
             inputTokens: (recordedUsage?.inputTokens || 0) + (usage.inputTokens || 0),
             outputTokens: (recordedUsage?.outputTokens || 0) + (usage.outputTokens || 0),
+            ...(hasCached ? { cachedTokens: nextCached } : {}),
+            ...(promptTokensDetails ? { promptTokensDetails } : {}),
           };
-          usageRecorder?.onUsage?.(usage.inputTokens, usage.outputTokens);
-        }, Math.max(1, deadline - Date.now()), controller.signal, 0, markFirstToken);
+          usageRecorder?.onUsage?.(usage.inputTokens, usage.outputTokens, usage.cachedTokens || 0, 0);
+        }, Math.max(1, deadline - Date.now()), controller.signal, 0, markFirstToken, agySessionHeader);
         const failure = result.failure || result.lateFailure;
         if (failure) {
+          if (failure.reason !== 'request_error') {
+            affinity?.evictAccount?.(affinityKey, account.id);
+          }
           lastFailure = failure;
           lastFailoverReason = failure.reason || lastFailoverReason;
           if (failure.reason === 'quota') {
@@ -412,10 +662,23 @@ export async function handleAgyCompletion(req, res, {
         }
         finalUsage ||= result.usage;
         if (finalUsage && parsed.stream === false) {
+          const nextCached = (recordedUsage?.cachedTokens || 0) + (finalUsage.cachedTokens || 0);
+          const hasCached = finalUsage.cachedTokens !== undefined || recordedUsage?.cachedTokens !== undefined || finalUsage.promptTokensDetails !== undefined;
+          const promptTokensDetails = finalUsage.promptTokensDetails || recordedUsage?.promptTokensDetails;
           recordedUsage = {
             inputTokens: (recordedUsage?.inputTokens || 0) + (finalUsage.inputTokens || 0),
             outputTokens: (recordedUsage?.outputTokens || 0) + (finalUsage.outputTokens || 0),
+            ...(hasCached ? { cachedTokens: nextCached } : {}),
+            ...(promptTokensDetails ? { promptTokensDetails } : {}),
           };
+        }
+        if (affinity && affinityKey) {
+          affinity.set(affinityKey, {
+            accountId: account.id,
+            clientId: client.trim(),
+            model: resolved,
+            sessionHash: agySessionHeader,
+          });
         }
         store.recordSuccess?.(account.id);
         store.recordRequest(account.id, finalUsage || { inputTokens: 0, outputTokens: 0 }, {
@@ -429,11 +692,12 @@ export async function handleAgyCompletion(req, res, {
           source: 'gateway',
         });
         event('success', 200, null, finalUsage);
-        if (finalUsage && parsed.stream === false) usageRecorder?.onUsage?.(finalUsage.inputTokens, finalUsage.outputTokens);
+        if (finalUsage && parsed.stream === false) usageRecorder?.onUsage?.(finalUsage.inputTokens, finalUsage.outputTokens, finalUsage.cachedTokens || 0, 0);
         finalStatus = res.statusCode || 200;
         return;
       } catch (err) {
         if (controller.signal.aborted) { finalStatus = 499; return; }
+        affinity?.evictAccount?.(affinityKey, account.id);
         const timedOut = err?.code === 'AGY_ATTEMPT_TIMEOUT';
         const queued = ['AGY_QUEUE_FULL', 'AGY_QUEUE_TIMEOUT'].includes(err?.code);
         const reason = queued ? 'queue_busy' : timedOut ? 'timeout' : 'transport';
@@ -443,6 +707,11 @@ export async function handleAgyCompletion(req, res, {
         if (!queued) store.markFailure?.(account.id, reason);
         event(reason, errStatus);
         pushAttempt(account, errStatus, reason, started);
+        if (usedSticky && queued && !lease) {
+          lastFailure = { status: errStatus, reason, retrySeconds: 5 };
+          failoverCount += 1;
+          continue;
+        }
         // No transparent replay after an ambiguous network failure.
         sendError(res, errStatus, {
           type: 'api_error', code: reason,

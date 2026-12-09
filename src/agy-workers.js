@@ -13,6 +13,22 @@ import { getConfigPath } from './config.js';
 import { TOKEN_PATH } from './agy-accounts.js';
 
 const READY_MS = 20_000;
+const VALID_PERSISTENT_MODES = new Set(['pool', 'resume']);
+
+function resolvePersistentMode(optMode) {
+  const raw = typeof optMode === 'string' && optMode.trim()
+    ? optMode
+    : process.env.HERMES_AGY_PERSISTENT_MODE;
+  const normalized = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return VALID_PERSISTENT_MODES.has(normalized) ? normalized : 'pool';
+}
+
+function resolvePositiveInt(optVal, envKey, fallback) {
+  const raw = optVal !== undefined && optVal !== null ? optVal : process.env[envKey];
+  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : fallback;
+}
 
 function admissionError(code) {
   return Object.assign(new Error(code), { code });
@@ -64,6 +80,7 @@ export class AgyWorkerPool {
     store, baseDir = defaultHomesDir(), command = 'agybridge', agyCommand = null,
     spawn = nodeSpawn, maxPerAccount = 2, idleMs = 600_000, portFrom = 18_800,
     readyMs = READY_MS, pollMs = 150, initialPollMs = Math.min(20, pollMs), maxQueued = 64, maxQueuedPerClient = 8, queueTimeoutMs = 30_000, setTimer = setTimeout, clearTimer = clearTimeout,
+    persistent = undefined, persistentMode = undefined, sessionIdleSeconds = undefined, maxSessions = undefined,
   } = {}) {
     this.store = store;
     this.baseDir = baseDir;
@@ -76,6 +93,10 @@ export class AgyWorkerPool {
     this.maxPerAccount = maxPerAccount;
     this.idleMs = idleMs;
     this.portFrom = portFrom;
+    this.persistent = typeof persistent === 'boolean' ? persistent : process.env.HERMES_AGY_PERSISTENT !== '0';
+    this.persistentMode = resolvePersistentMode(persistentMode);
+    this.sessionIdleSeconds = resolvePositiveInt(sessionIdleSeconds, 'HERMES_AGY_SESSION_IDLE_SECONDS', 300);
+    this.maxSessions = resolvePositiveInt(maxSessions, 'HERMES_AGY_MAX_SESSIONS', 4);
     this.readyMs = readyMs;
     this.pollMs = pollMs;
     this.initialPollMs = Number.isFinite(initialPollMs) && initialPollMs > 0 ? initialPollMs : Math.min(20, pollMs);
@@ -254,6 +275,10 @@ export class AgyWorkerPool {
         PATH: [process.env.PATH, ...pathDirs].filter(Boolean).join(':'),
         AGYBRIDGE_CONFIG: join(home, '.config', 'agybridge', 'none.env'),
         AGYBRIDGE_TOKEN: w.token,
+        HERMES_AGY_PERSISTENT: this.persistent ? '1' : '0',
+        HERMES_AGY_PERSISTENT_MODE: this.persistentMode,
+        HERMES_AGY_SESSION_IDLE_SECONDS: String(this.sessionIdleSeconds),
+        HERMES_AGY_MAX_SESSIONS: String(this.maxSessions),
       };
       const child = this.spawn(this.command, ['serve', '--host', '127.0.0.1', '--port', String(w.port)],
         { env, cwd: home, stdio: 'ignore' });

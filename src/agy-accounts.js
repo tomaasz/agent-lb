@@ -222,6 +222,8 @@ function mergeAgyStats(oldStats, pending) {
     outputTokens: (Number(old.outputTokens) || 0) + (Number(pend?.outputTokens) || 0),
     lastAt: pend?.lastAt ?? old.lastAt ?? null,
   };
+  const cachedTokens = (Number(old.cachedTokens) || 0) + (Number(pend?.cachedTokens) || 0);
+  if (cachedTokens > 0) merged.cachedTokens = cachedTokens;
   const hasOldClients = old.byClient && typeof old.byClient === 'object' && Object.keys(old.byClient).length > 0;
   const hasPendClients = pend?.byClient && typeof pend.byClient === 'object' && Object.keys(pend.byClient).length > 0;
   if (hasOldClients || hasPendClients) {
@@ -527,6 +529,10 @@ export class AgyAccountStore {
               cur.requests -= flushed.requests;
               cur.inputTokens -= flushed.inputTokens;
               cur.outputTokens -= flushed.outputTokens;
+              if (flushed.cachedTokens) {
+                cur.cachedTokens = (Number(cur.cachedTokens) || 0) - (Number(flushed.cachedTokens) || 0);
+                if (cur.cachedTokens <= 0) delete cur.cachedTokens;
+              }
               if (flushed.byClient && cur.byClient) {
                 for (const [clientKey, fc] of Object.entries(flushed.byClient)) {
                   const cc = cur.byClient[clientKey];
@@ -565,7 +571,7 @@ export class AgyAccountStore {
               }
               const hasClients = Boolean(cur.byClient && Object.keys(cur.byClient).length > 0);
               const hasModels = Boolean(cur.byModel && Object.keys(cur.byModel).length > 0);
-              if (cur.requests <= 0 && cur.inputTokens <= 0 && cur.outputTokens <= 0 && !hasClients && !hasModels) {
+              if (cur.requests <= 0 && cur.inputTokens <= 0 && cur.outputTokens <= 0 && !(Number(cur.cachedTokens) > 0) && !hasClients && !hasModels) {
                 this.pendingStats.delete(id);
               }
             }
@@ -619,7 +625,7 @@ export class AgyAccountStore {
       for (const k of ['accountId', 'client', 'model', 'outcome']) {
         if (typeof e?.[k] === 'string' && /^[a-zA-Z0-9@._:() -]{1,100}$/.test(e[k])) row[k] = e[k];
       }
-      for (const k of ['at', 'durationMs', 'status', 'retryAt', 'inputTokens', 'outputTokens']) {
+      for (const k of ['at', 'durationMs', 'status', 'retryAt', 'inputTokens', 'outputTokens', 'cachedTokens']) {
         if (typeof e?.[k] === 'number' && Number.isFinite(e[k]) && e[k] >= 0) row[k] = e[k];
       }
       const ip = sanitizeAgyIp(e?.ip);
@@ -1180,10 +1186,14 @@ export class AgyAccountStore {
   }
 
   /** Pick for proxy routing: pinned first, then the free account whose model resets soonest. */
-  pick(exclude = new Set(), model = null, busy = () => 0) {
+  pick(exclude = new Set(), model = null, busy = () => 0, preferredAccountId = null) {
     this.data = this._load();
     const pinned = this.data.pinned && this._find(this.data.pinned);
     if (pinned && this._available(pinned, model) && !exclude.has(pinned.id)) return pinned;
+    const preferred = preferredAccountId && this._find(preferredAccountId);
+    if (preferred && this._available(preferred, model) && !exclude.has(preferred.id) && (busy(preferred.id) || 0) === 0) {
+      return preferred;
+    }
     return this.data.accounts
       .map((account, index) => ({ account, index, resetAt: Math.min(...(account.usage?.models || []).map(m => Number(m.resetAt)).filter(Number.isFinite), Infinity) }))
       .filter(x => this._available(x.account, model) && !exclude.has(x.account.id))
@@ -1191,20 +1201,29 @@ export class AgyAccountStore {
   }
 
   /** Persist aggregate request stats, with disk writes throttled to at most once per 10 seconds. */
-  recordRequest(id, { inputTokens = 0, outputTokens = 0 } = {}, meta = null) {
+  recordRequest(id, { inputTokens = 0, outputTokens = 0, cachedTokens = 0 } = {}, meta = null) {
     const account = this._find(id);
     if (!account) return false;
     const inTok = Number(inputTokens) || 0;
     const outTok = Number(outputTokens) || 0;
+    const cachedTok = typeof cachedTokens !== 'boolean' && Number.isFinite(Number(cachedTokens)) && Number(cachedTokens) > 0
+      ? Math.floor(Number(cachedTokens))
+      : 0;
     const stats = account.stats ||= { requests: 0, inputTokens: 0, outputTokens: 0, lastAt: null };
     stats.requests++;
     stats.inputTokens += inTok;
     stats.outputTokens += outTok;
+    if (cachedTok > 0) {
+      stats.cachedTokens = (Number(stats.cachedTokens) || 0) + cachedTok;
+    }
     stats.lastAt = this.now();
     const pending = this.pendingStats.get(id) || { requests: 0, inputTokens: 0, outputTokens: 0 };
     pending.requests++;
     pending.inputTokens += inTok;
     pending.outputTokens += outTok;
+    if (cachedTok > 0) {
+      pending.cachedTokens = (Number(pending.cachedTokens) || 0) + cachedTok;
+    }
     pending.lastAt = stats.lastAt;
     const clientKey = meta && typeof meta === 'object' ? sanitizeAgyClientKey(meta.client) : null;
     if (clientKey) {
