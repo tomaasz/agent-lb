@@ -93,6 +93,7 @@ export function classifyConnectIp(ip) {
   const clean = ip.trim().replace(/^\[|\]$/g, '').replace(/%.*$/, '').toLowerCase();
   if (!clean || net.isIP(clean) === 0) return 'forbidden';
   if (AWS_IPV6_IMDS_RE.test(clean)) return 'forbidden';
+  if (clean === '100.100.100.200' || clean === '::ffff:100.100.100.200' || clean === '::ffff:6464:64c8') return 'forbidden';
   const reason = forbiddenWebhookIpReason(clean);
   if (reason === null) return 'public';
   if (

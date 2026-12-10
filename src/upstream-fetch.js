@@ -172,23 +172,13 @@ export function upstreamFetch(url, opts = {}, sx = null, useProxy = false) {
   // is hand-rolled at all), so an upstream proxy overrides it rather than being
   // silently dropped — on a host that needs the proxy, ignoring it means every
   // request fails.
-  const useGlobal = USE_GLOBAL_FETCH && !proxyForHost(new URL(url).hostname);
+  const useGlobal = USE_GLOBAL_FETCH && !opts.lookup && !proxyForHost(new URL(url).hostname);
   return useGlobal ? directFetch(url, fetchOpts, timeoutMs) : pooledFetch(url, nodeOpts, timeoutMs);
 }
 
-/**
- * `fetch` for agentlb's own control-plane calls — OAuth token exchange and
- * refresh, profile, usage. Identical to global fetch when no upstream proxy is
- * configured; tunneled through it when one is.
- *
- * These are not request-forwarding traffic, but they are the calls that decide
- * whether an account can be added or kept alive at all. Leaving them direct
- * would mean `login` fails and every token refresh dies on a host that can only
- * reach the network through a proxy, which is precisely the reported setup.
- */
 export function proxyFetch(url, opts = {}) {
   const { headersTimeoutMs, ...rest } = opts;
-  if (!proxyForHost(new URL(url).hostname)) return fetch(url, rest);
+  if (!rest.lookup && !proxyForHost(new URL(url).hostname)) return fetch(url, rest);
   return pooledFetch(url, rest, resolveHeadersTimeout(headersTimeoutMs));
 }
 
@@ -314,7 +304,11 @@ function sendNodeRequest(u, opts, timeoutMs, { transport, agent }, release) {
     let headersReceived = false;
     const req = transport.request(
       u,
-      { method: opts.method || 'GET', headers: opts.headers || {}, agent },
+      {
+        method: opts.method || 'GET',
+        headers: opts.headers || {},
+        ...(opts.lookup ? { lookup: opts.lookup, agent: false } : { agent }),
+      },
       (res) => {
         headersReceived = true;
         clearTimeout(timer);

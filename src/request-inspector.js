@@ -61,6 +61,9 @@ function sanitizeAttempts(rawAttempts) {
       status: sanitizeNullableNonNegInt(attempt?.status),
       reason: detachShortString(attempt?.reason, 64),
       durationMs: sanitizeNullableNonNegInt(attempt?.durationMs),
+      ...(attempt?.target ? { target: detachShortString(attempt.target, 32) } : {}),
+      ...(attempt?.model ? { model: detachShortString(attempt.model, 128) } : {}),
+      ...(Number.isInteger(attempt?.hop) ? { hop: attempt.hop } : {}),
     };
   }
   return out;

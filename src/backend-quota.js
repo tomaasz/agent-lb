@@ -13,6 +13,8 @@
 
 import { proxyFetch } from './upstream-fetch.js';
 import { safeLine } from './safe-text.js';
+import { validateByokUpstreamUrl } from './provider.js';
+import { createConnectLookup } from './vault-1password.js';
 
 // A balance reply is a few hundred bytes. The host it comes from is whatever
 // `account.upstream` names, so bound the read the way server.js bounds a
@@ -53,6 +55,8 @@ const PROVIDERS = [
         label: 'Balance',
         text: body?.is_available === false ? `${text} (unavailable)` : text,
         utilization: null,
+        balance: amount,
+        currency: currency || 'USD',
       };
     },
   },
@@ -128,13 +132,111 @@ const PROVIDERS = [
         label: limit != null ? 'Quota' : 'Balance',
         text,
         utilization,
+        ...(remaining != null ? { balance: remaining, currency: unit } : {}),
+      };
+    },
+  },
+  {
+    // OpenRouter: GET /api/v1/credits returns { data: { total_credits, total_usage } } in USD.
+    host: 'openrouter.ai',
+    path: '/api/v1/credits',
+    parse(body) {
+      const data = body?.data && typeof body.data === 'object' ? body.data : body;
+      const total = typeof data?.total_credits === 'number' && Number.isFinite(data.total_credits) ? data.total_credits : null;
+      const used = typeof data?.total_usage === 'number' && Number.isFinite(data.total_usage) ? data.total_usage : null;
+      const explicitRem = typeof data?.limit_remaining === 'number' && Number.isFinite(data.limit_remaining) ? data.limit_remaining : null;
+      const remaining = explicitRem ?? (total != null && used != null ? total - used : null);
+      if (remaining == null) return null;
+      const util = total != null && total > 0 && used != null ? Math.max(0, Math.min(1, used / total)) : (remaining <= 0 ? 1 : null);
+      const suffix = remaining <= 0 ? ' (exhausted)' : '';
+      return {
+        label: 'Balance',
+        text: `$${remaining.toFixed(2)}${suffix}`,
+        utilization: util,
+        balance: remaining,
+        currency: 'USD',
+      };
+    },
+  },
+  {
+    // Groq: lightweight live model-catalog probe at /openai/v1/models.
+    host: 'api.groq.com',
+    path: '/openai/v1/models',
+    parse(body) {
+      const list = Array.isArray(body?.data) ? body.data : null;
+      if (!list) return null;
+      return {
+        label: 'Models',
+        text: `${list.length} models`,
+        utilization: null,
+        modelCount: list.length,
+      };
+    },
+  },
+  {
+    // Cerebras: lightweight live model-catalog probe at /v1/models.
+    host: 'api.cerebras.ai',
+    path: '/v1/models',
+    parse(body) {
+      const list = Array.isArray(body?.data) ? body.data : null;
+      if (!list) return null;
+      return {
+        label: 'Models',
+        text: `${list.length} models`,
+        utilization: null,
+        modelCount: list.length,
       };
     },
   },
 ];
 
-/** The provider entry for an upstream URL, or null when we know of none. */
-export function providerFor(upstream) {
+const LOCAL_PRESET_PROBES = Object.freeze({
+  ollama: Object.freeze({
+    path: '/api/tags',
+    parse(body) {
+      const list = Array.isArray(body?.models) ? body.models : null;
+      if (!list) return null;
+      return {
+        label: 'Local models',
+        text: `${list.length} models`,
+        utilization: null,
+        modelCount: list.length,
+      };
+    },
+  }),
+  vllm: Object.freeze({
+    path: '/v1/models',
+    parse(body) {
+      const list = Array.isArray(body?.data) ? body.data : null;
+      if (!list) return null;
+      return {
+        label: 'Local models',
+        text: `${list.length} models`,
+        utilization: null,
+        modelCount: list.length,
+      };
+    },
+  }),
+  lmstudio: Object.freeze({
+    path: '/v1/models',
+    parse(body) {
+      const list = Array.isArray(body?.data) ? body.data : null;
+      if (!list) return null;
+      return {
+        label: 'Local models',
+        text: `${list.length} models`,
+        utilization: null,
+        modelCount: list.length,
+      };
+    },
+  }),
+});
+
+/** The provider entry for an upstream URL (or local preset), or null when unknown. */
+export function providerFor(upstream, preset = null) {
+  if (typeof preset === 'string' && Object.hasOwn(LOCAL_PRESET_PROBES, preset.toLowerCase())) {
+    return LOCAL_PRESET_PROBES[preset.toLowerCase()];
+  }
   if (!upstream || typeof upstream !== 'string') return null;
   let host;
   try { host = new URL(upstream).host.toLowerCase(); } catch { return null; }
@@ -143,27 +245,47 @@ export function providerFor(upstream) {
 
 /** True when this account has a backend reading we know how to fetch. */
 export function hasBackendQuota(account) {
-  return !!account?.upstream && !!providerFor(account.upstream);
+  return !!account?.upstream && !!providerFor(account.upstream, account.preset);
 }
 
 /**
- * Read one backend's quota. Returns a normalized reading, or `{ error }` — the
- * caller records the failure rather than guessing, and never clears a value it
- * could not refresh.
+ * Read one backend's quota/models probe. Returns a normalized reading, or `{ error }` —
+ * guarded by SSRF URL validation, redirect refusal, timeout, and 64 KiB cap.
  *
  * @returns {Promise<BackendQuota | { error: string } | null>}
  */
 export async function fetchBackendQuota(account, { fetchImpl = proxyFetch, timeoutMs = 10_000 } = {}) {
-  const provider = providerFor(account?.upstream);
-  if (!provider || !account?.credential) return null;
+  const provider = providerFor(account?.upstream, account?.preset);
+  if (!provider) return null;
+  const isLocalPreset = typeof account?.preset === 'string' && Object.hasOwn(LOCAL_PRESET_PROBES, account.preset.toLowerCase());
+  if (!isLocalPreset && !account?.credential) return null;
 
-  const url = new URL(provider.path, account.upstream).toString();
-  const signal = AbortSignal.timeout(timeoutMs);
+  let safeBase;
   try {
+    safeBase = validateByokUpstreamUrl(account.upstream, { allowPrivateUpstream: Boolean(account.allowPrivateUpstream) });
+  } catch (err) {
+    return { error: err?.message || 'forbidden upstream URL' };
+  }
+
+  const url = new URL(provider.path, safeBase).toString();
+  const parsedUrl = new URL(url);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const pinnedLookup = createConnectLookup({
+    allowPrivateConnect: Boolean(account.allowPrivateUpstream),
+    protocol: parsedUrl.protocol,
+  });
+  try {
+    const headers = { Accept: 'application/json' };
+    if (account.credential && account.credential !== 'local-no-key') {
+      headers.Authorization = `Bearer ${account.credential}`;
+    }
     const res = await fetchImpl(url, {
-      headers: { Authorization: `Bearer ${account.credential}`, Accept: 'application/json' },
+      headers,
+      redirect: 'manual',
       signal,
+      ...(fetchImpl === proxyFetch ? { lookup: pinnedLookup } : {}),
     });
+    if (res.status >= 300 && res.status < 400) return { error: `unexpected redirect HTTP ${res.status}` };
     if (!res.ok) return { error: `HTTP ${res.status}` };
     const body = await readJsonBounded(res, RESPONSE_LIMIT);
     if (body === undefined) return { error: 'response too large' };

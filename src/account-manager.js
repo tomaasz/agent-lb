@@ -19,6 +19,7 @@ import { LatencyTracker } from './latency-tracker.js';
 import { AccountDrainManager, DEFAULT_AUTO_DRAIN_MARGIN } from './account-drain.js';
 import { isAgyModelName } from './agy-models.js';
 import { forecastAccountQuota } from './quota-forecast.js';
+import { rankByokCandidates, resolveFailoverChainHop } from './byok-routing.js';
 import {
   distributionMode,
   DEFAULT_SWITCH_THRESHOLD,
@@ -122,6 +123,9 @@ function makeAccount(acct, index) {
     authMode: acct.authMode || null,
     defaultModel: acct.defaultModel || null,
     quotaUrl: acct.quotaUrl || null,
+    preset: acct.preset || null,
+    allowPrivateUpstream: Boolean(acct.allowPrivateUpstream),
+    byokPricing: acct.byokPricing || null,
     modelMap: acct.modelMap || null,
     // Fields to drop from request bodies for this account (third-party upstreams
     // that reject e.g. `context_management`). See server.js stripBodyFields.
@@ -1058,8 +1062,56 @@ export class AccountManager {
       }
 
       if (!account && !isAgyModelName(model) && !decision?.isFallbackAttempt) {
+        // 0. Walk per-client ordered Cross-Provider Failover chain (FAIL-31-03).
+        if (Array.isArray(policy?.failoverChain) && policy.failoverChain.length > 0) {
+          const hopRes = resolveFailoverChainHop({
+            chain: policy.failoverChain,
+            accountManager: this,
+            policy,
+            exclude,
+            model,
+            visitedHops: decision?.visitedHops,
+            blockedModels: decision?.blockedModels,
+            allowAgyHop: Boolean(decision?.allowAgyHop),
+            now: Date.now(),
+          });
+          if (hopRes.matched) {
+            if (decision) {
+              decision.visitedHops ??= new Set();
+              decision.visitedHops.add(hopRes.hopIndex);
+              decision.failoverHop = {
+                hopIndex: hopRes.hopIndex,
+                target: hopRes.target,
+                targetModel: hopRes.targetModel,
+                hopName: hopRes.hopName,
+              };
+              if (hopRes.targetModel) decision.targetModel = hopRes.targetModel;
+            }
+            if (hopRes.agyHop) {
+              if (decision) {
+                decision.agyFailoverHop = {
+                  hopIndex: hopRes.hopIndex,
+                  target: 'agy',
+                  targetModel: hopRes.targetModel,
+                  hopName: hopRes.hopName,
+                };
+              }
+            } else if (hopRes.account) {
+              account = hopRes.account;
+              if (decision) {
+                decision.fallbackPool = hopRes.hopName || hopRes.target;
+                if (hopRes.provider !== provider) {
+                  decision.crossProviderFallback = true;
+                  decision.originalProvider = provider;
+                  decision.fallbackProvider = hopRes.provider;
+                }
+              }
+            }
+          }
+        }
+
         // 1. Walk ordered policy.fallbackPools (never crossing AGY, respecting allowedProviders).
-        if (Array.isArray(policy?.fallbackPools) && policy.fallbackPools.length > 0) {
+        if (!account && !decision?.agyFailoverHop && Array.isArray(policy?.fallbackPools) && policy.fallbackPools.length > 0) {
           for (const pool of policy.fallbackPools) {
             if (!pool || typeof pool !== 'object') continue;
             const poolProvider = pool.provider || provider;
@@ -1243,6 +1295,8 @@ export class AccountManager {
     // through to normal best-available selection so requests keep flowing.
     const pinned = this._pinnedAccountForModel(model, advisorModel);
     if (pinned && this._isAvailable(pinned, model, advisorModel) && !exclude?.has(pinned.index)) return pinned;
+    const byokPicked = this._pickByokRanked(exclude, model, advisorModel);
+    if (byokPicked) return byokPicked;
     const current = this.accounts[this.currentIndex];
     // `model` scopes availability: an account whose Fable weekly bucket is spent
     // is still fully usable for other models, so it is only excluded when THIS
@@ -1405,10 +1459,38 @@ export class AccountManager {
     return this._pickLeastLoaded(exclude, model, advisorModel);
   }
 
+  _pickByokRanked(exclude = null, model = null, advisorModel = null) {
+    const mode = this._activeRoutingPolicy?.byokSelection;
+    if (mode !== 'cheapest' && mode !== 'fastest') return null;
+    const now = Date.now();
+    const eligible = this.accounts.filter(
+      (a) => !exclude?.has(a.index) && this._isAvailable(a, model, advisorModel),
+    );
+    if (eligible.length === 0) return null;
+    const { pool } = this._applyDrainAndPreferences(eligible, model, now, this._activeRoutingPolicy);
+    if (mode === 'fastest') {
+      const hasAnySample = pool.some((a) => {
+        const s = this.latencyTracker?.accountSummary?.(stableAccountKey(a), now);
+        const ewma = s?.ewmaTtftMs ?? s?.ewmaMs;
+        return typeof ewma === 'number' && Number.isFinite(ewma) && ewma >= 0;
+      });
+      if (!hasAnySample) return null;
+    }
+    const ranked = rankByokCandidates(pool, {
+      mode,
+      model,
+      latencyTracker: this.latencyTracker,
+      now,
+    });
+    return ranked[0] || null;
+  }
+
   /** Where a new session goes, per the configured distribution mode. Adaptive
    * scores the tier by remaining credit and congestion; even (the original)
    * spreads by active-session count. */
   _pickLeastLoaded(exclude = null, model = null, advisorModel = null) {
+    const byokPicked = this._pickByokRanked(exclude, model, advisorModel);
+    if (byokPicked) return byokPicked;
     if (this.distributionMode === 'adaptive') {
       const picked = this._pickAdaptive(exclude, model, advisorModel);
       // Adaptive can legitimately score every candidate at zero — the whole
@@ -4791,6 +4873,9 @@ export class AccountManager {
           authMode: a.authMode || null,
           defaultModel: a.defaultModel || null,
           quotaUrl: a.quotaUrl || null,
+          preset: a.preset || null,
+          allowPrivateUpstream: Boolean(a.allowPrivateUpstream),
+          byokPricing: a.byokPricing || null,
           hasBackendQuota: hasBackendQuota(a),
           expiresAt: a.expiresAt || null,
           hasRefreshToken: Boolean(a.refreshToken),
