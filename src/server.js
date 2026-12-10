@@ -398,7 +398,7 @@ export function createProxyServer(
   let agySubscriptionRefresh = null;
   const agyDisabled = () => config.agy?.enabled === false;
   const ensureAgy = () => {
-    agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups });
+    agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups, tierRouting: config.agy?.tierRouting });
     const cfgSessionIdle = config.agy?.sessionIdleSeconds;
     const validSessionIdle = cfgSessionIdle !== undefined && cfgSessionIdle !== null && cfgSessionIdle !== "" && typeof cfgSessionIdle !== "boolean" && Number.isFinite(Number(cfgSessionIdle));
     const cfgIdleMs = config.agy?.idleMs;
