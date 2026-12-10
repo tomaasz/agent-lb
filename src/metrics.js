@@ -135,6 +135,40 @@ export class ProxyMetrics {
     if (extra && typeof extra.drainingAccounts === 'number' && Number.isFinite(extra.drainingAccounts)) {
       lines.push('# TYPE agentlb_accounts_draining gauge', `agentlb_accounts_draining ${extra.drainingAccounts}`);
     }
+    if (extra?.promptCache && typeof extra.promptCache === 'object') {
+      const pc = extra.promptCache;
+      if (typeof pc.cacheHitRatio === 'number' && Number.isFinite(pc.cacheHitRatio)) {
+        lines.push('# TYPE agentlb_prompt_cache_hit_ratio gauge', `agentlb_prompt_cache_hit_ratio ${pc.cacheHitRatio}`);
+      }
+      if (typeof pc.estimatedSavingsUsd === 'number' && Number.isFinite(pc.estimatedSavingsUsd)) {
+        lines.push('# TYPE agentlb_prompt_cache_savings_usd gauge', `agentlb_prompt_cache_savings_usd ${pc.estimatedSavingsUsd}`);
+      }
+      if (typeof pc.cacheBreaks === 'number' && Number.isFinite(pc.cacheBreaks)) {
+        lines.push('# TYPE agentlb_prompt_cache_breaks_total gauge', `agentlb_prompt_cache_breaks_total ${pc.cacheBreaks}`);
+      }
+    }
+    if (extra?.fleetCapacity?.overall && typeof extra.fleetCapacity.overall === 'object') {
+      const ov = extra.fleetCapacity.overall;
+      const r5 = Number.isFinite(ov.remaining5hRatio) ? ov.remaining5hRatio : 0;
+      const r24 = Number.isFinite(ov.remaining24hRatio) ? ov.remaining24hRatio : 0;
+      lines.push(
+        '# TYPE agentlb_fleet_capacity_ratio gauge',
+        `agentlb_fleet_capacity_ratio{window="5h"} ${r5}`,
+        `agentlb_fleet_capacity_ratio{window="24h"} ${r24}`,
+      );
+      if (extra.fleetCapacity.tiers && typeof extra.fleetCapacity.tiers === 'object') {
+        lines.push('# TYPE agentlb_fleet_tier_capacity_ratio gauge');
+        for (const [tier, info] of Object.entries(extra.fleetCapacity.tiers)) {
+          if (!info || typeof info !== 'object') continue;
+          const t5 = Number.isFinite(info.remaining5hRatio) ? info.remaining5hRatio : 0;
+          const t24 = Number.isFinite(info.remaining24hRatio) ? info.remaining24hRatio : 0;
+          lines.push(
+            `agentlb_fleet_tier_capacity_ratio{tier="${escapeLabel(tier)}",window="5h"} ${t5}`,
+            `agentlb_fleet_tier_capacity_ratio{tier="${escapeLabel(tier)}",window="24h"} ${t24}`,
+          );
+        }
+      }
+    }
     const alertList = Array.isArray(extra?.alerts) ? extra.alerts : this.alerts();
     lines.push('# TYPE agentlb_alert gauge');
     for (const alert of alertList) {

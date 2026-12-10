@@ -340,6 +340,19 @@
   .status-dot-bad { background: var(--bad); }
   .status-dot-dim { background: var(--dim); }
 
+  /* Header overview strips container: side-by-side on desktop/tablet to preserve above-the-fold budget */
+  .header-strips {
+    display: flex;
+    align-items: stretch;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
+  .header-strips > .active-providers-bar,
+  .header-strips > .fleet-capacity-bar {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-bottom: 0;
+  }
   /* Per-provider active accounts overview strip */
   .active-providers-bar {
     display: flex;
@@ -394,6 +407,60 @@
   .active-provider-pill.is-blocked {
     background: var(--bad-bg);
     border-color: var(--bad-border);
+  }
+  /* Compact aggregate 5h / 24h fleet capacity header bar (OBS-32-02) */
+  .fleet-capacity-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    padding: 0 var(--space-3);
+    margin-bottom: var(--space-1);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-xs);
+    line-height: var(--lh-label);
+    font-variant-numeric: tabular-nums;
+  }
+  .fleet-capacity-label {
+    font-weight: var(--fw-semibold);
+    color: var(--heading);
+    white-space: nowrap;
+  }
+  .fleet-capacity-list {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .fleet-capacity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-xs);
+    background: var(--chip-bg);
+    border: 1px solid var(--line-subtle);
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .fleet-capacity-pill.is-ok {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--ok);
+  }
+  .fleet-capacity-pill.is-warn {
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+    color: var(--warn);
+  }
+  .fleet-capacity-pill.is-bad {
+    background: var(--bad-bg);
+    border-color: var(--bad-border);
+    color: var(--bad);
   }
   .active-provider-name {
     font-weight: var(--fw-semibold);
@@ -792,6 +859,7 @@
   .agy-cli-box[open] .agy-cli-summary::after { transform: rotate(90deg); }
   .agy-cli-summary:hover { color: var(--heading); }
   .agy-cli-body { padding: 0 var(--space-2) var(--space-2); border-top: 1px solid var(--line-subtle); }
+  .agy-cli-box:not([open]) .agy-cli-body { display: none; }
   .agy-cli-note { margin: var(--space-1) 0 var(--space-2); color: var(--dim); line-height: var(--lh-label); }
   .agy-cli-list { display: flex; flex-direction: column; gap: var(--space-1); }
   .agy-cli-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); background: var(--card); border: 1px solid var(--line-subtle); }
@@ -2042,6 +2110,17 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-3);
   }
+  .v23-kpi-grid-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .cache-breakdown-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-bottom: var(--space-2);
+  }
   .v23-kpi-card {
     background: var(--card-bg);
     border: 1px solid var(--line);
@@ -2679,17 +2758,22 @@
   @media (max-width: 1024px) {
     .header-sep { display: none; }
     .header-actions { gap: var(--space-2); }
-    .active-providers-bar {
+    .header-strips { margin-bottom: var(--space-1); }
+    .active-providers-bar,
+    .fleet-capacity-bar {
       flex-wrap: nowrap;
       overflow-x: auto;
       overflow-y: hidden;
       overscroll-behavior-x: contain;
       scrollbar-width: none;
       padding: 0 var(--space-2);
-      margin-bottom: var(--space-1);
+      margin-bottom: 0;
     }
-    .active-providers-bar::-webkit-scrollbar { display: none; }
-    .active-providers-list { flex-wrap: nowrap; }
+    .active-providers-bar::-webkit-scrollbar,
+    .fleet-capacity-bar::-webkit-scrollbar { display: none; }
+    .active-providers-list,
+    .fleet-capacity-list { flex-wrap: nowrap; }
+    .fleet-capacity-pill { flex: 0 0 auto; }
     .active-provider-pill { flex: 0 0 auto; max-width: 240px; }
     .main-nav-tabs {
       flex-wrap: nowrap;
@@ -2717,6 +2801,7 @@
   @media (max-width: 640px) {
     body { padding: var(--space-2); }
     main { max-width: 100%; }
+    .header-strips { flex-direction: column; gap: var(--space-1); }
     .header-row { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
     .header-actions { width: 100%; flex-wrap: wrap; }
     .header-group { width: 100%; }

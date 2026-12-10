@@ -18,6 +18,8 @@ const OPERATOR_ALLOWED_GET = new Set([
   '/inspector/stream',
   '/api/analytics',
   '/analytics',
+  '/api/fleet/capacity',
+  '/fleet/capacity',
   '/api/alerts',
   '/api/drain/status',
   '/drain/status',

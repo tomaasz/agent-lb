@@ -53,10 +53,15 @@ import {
 import {
   assertNoArgvSecret,
   createRemoteClient,
+  normalizeRemoteUrl,
   parseFlagValue,
   writeJson,
   writeDiag,
 } from './cli/remote-client.js';
+import {
+  createRemoteMcpHandler,
+  startMcpStdioServer,
+} from './mcp-server.js';
 import { ClientUsageTracker, UsageDimensionTracker } from './client-usage.js';
 import { buildClaudeEnvLines, encodePinComponent } from './claude-env.js';
 import { serviceKind, installService, uninstallService, serviceStatus, renderService, logPath } from './service.js';
@@ -240,6 +245,10 @@ switch (command) {
   case 'workstation':
   case 'workstations':
     process.exit(await runWorkstationCommand(args.slice(1)));
+    break;
+  case 'mcp':
+    await mcpCommand(args.slice(1));
+    process.exit(0);
     break;
   case 'update':
     await updateCommand();
@@ -2455,6 +2464,8 @@ Commands:
                       Inspect or control account draining and pre-quota auto-drain margin
   workstation <status|sync-manifest> [--url URL] [--json]
                       Inspect multi-workstation status and generate safe read-only sync manifests
+  mcp [--url URL]     Start a strictly read-only MCP stdio server for AI coding agents
+                      (fleet_status, quota_summary, recommend_model, account_health)
   threshold [pct]     Utilization at which rotation leaves an account (1-100);
                       per bucket with 'unified7d=90', and '=default' drops one
   distribute [on|off|adaptive]
@@ -2818,4 +2829,67 @@ function handleServerListenError(err, port) {
     console.error(`[AgentLB] Failed to listen on port ${port}: ${err.message}`);
   }
   process.exit(1);
+}
+
+// ── mcp (MCP-32-03 read-only stdio server) ──────────────────
+
+async function mcpCommand(subArgs = []) {
+  try {
+    assertNoArgvSecret(subArgs);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+
+  let rawUrl = null;
+  try {
+    rawUrl = parseFlagValue(subArgs, '--url');
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(2);
+  }
+
+  let localCfg = null;
+  try {
+    localCfg = await loadConfig({ applyProxy: false });
+  } catch {
+    localCfg = null;
+  }
+
+  let baseUrl;
+  const envKey = process.env.AGENT_LB_API_KEY || process.env.AGENTLB_API_KEY || null;
+  let apiKey = envKey;
+
+  if (rawUrl) {
+    try {
+      baseUrl = normalizeRemoteUrl(rawUrl);
+      const parsedBase = new URL(baseUrl);
+      const isLoopback = parsedBase.hostname === '127.0.0.1' || parsedBase.hostname === '::1' || parsedBase.hostname === '[::1]' || parsedBase.hostname === 'localhost';
+      if (!apiKey && isLoopback) {
+        apiKey = localCfg?.proxy?.apiKey || null;
+      }
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(2);
+    }
+  } else {
+    const port = parseEnvPort(process.env) ?? localCfg?.proxy?.port ?? 3456;
+    baseUrl = `http://127.0.0.1:${port}`;
+    if (!apiKey) {
+      apiKey = localCfg?.proxy?.apiKey || null;
+    }
+  }
+
+  if (apiKey && /[\r\n]/.test(apiKey)) {
+    console.error('Invalid AGENT_LB_API_KEY: CR/LF control characters are not permitted');
+    process.exit(2);
+  }
+
+  const handler = createRemoteMcpHandler({ baseUrl, apiKey });
+  const srv = startMcpStdioServer({
+    input: process.stdin,
+    output: process.stdout,
+    handler,
+  });
+  await srv.done;
 }

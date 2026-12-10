@@ -20,6 +20,7 @@ import {
   formatBillingCsv,
   formatBillingJson,
 } from "./billing-export.js";
+import { computeFleetCapacity } from "./fleet-capacity.js";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const VALID_TEST_CHANNELS = new Set(["all", "smtp", "webhook"]);
@@ -101,9 +102,30 @@ export async function handleObservabilityControl({
   analyticsStore = null,
   alertEngine = null,
   alertNotifier = null,
+  accountManager = null,
+  getAgyAccounts = null,
   config = null,
   invalidateStatusCache = null,
 }) {
+  // ── GET /api/fleet/capacity (OBS-32-02) ─────────────────────
+  if (
+    req.method === "GET" &&
+    (normApiPath === "/api/fleet/capacity" || normApiPath === "/fleet/capacity")
+  ) {
+    const agyAccounts =
+      typeof getAgyAccounts === "function" ? getAgyAccounts() : [];
+    const capacity = computeFleetCapacity({
+      accountManager,
+      agyAccounts,
+    });
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify({ ok: true, ...capacity }));
+    return true;
+  }
+
   // ── GET /api/inspector/requests ─────────────────────────────
   if (
     req.method === "GET" &&
@@ -255,6 +277,7 @@ export async function handleObservabilityControl({
       : undefined;
     const account = searchParams.get("account") || null;
     const client = searchParams.get("client") || null;
+    const project = searchParams.get("project") || null;
     const provider = searchParams.get("provider") || null;
 
     try {
@@ -263,6 +286,7 @@ export async function handleObservabilityControl({
         window: windowParam,
         account,
         client,
+        project,
         provider,
       });
       sendJson(res, 200, payload);

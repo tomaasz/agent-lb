@@ -13,6 +13,7 @@
 
   var analyticsRange = '24h';
   var analyticsFilter = { account: '', client: '', provider: '' };
+  var analyticsCacheDim = 'clients';
   var analyticsTimer = null;
   var analyticsAbort = null;
   var analyticsActiveTab = false;
@@ -551,6 +552,85 @@
     if (kpiTok) kpiTok.textContent = fmtNum(totalTokens);
     if (kpiErr) kpiErr.textContent = errRate;
     if (kpiTtft) kpiTtft.textContent = (totals.ttftP50Ms != null || totals.ttftP95Ms != null) ? (p50 + ' / ' + p95) : '—';
+
+    var pc = payload && payload.promptCache && typeof payload.promptCache === 'object' ? payload.promptCache : null;
+    var hitPct = pc && Number.isFinite(Number(pc.cacheHitPct)) ? (Math.round(Number(pc.cacheHitPct) * 10) / 10) + '%' : '0%';
+    var savingsUsd = pc && Number.isFinite(Number(pc.estimatedSavingsUsd)) ? '$' + Number(pc.estimatedSavingsUsd).toFixed(2) : '$0.00';
+    var breaksCount = pc && Number.isFinite(Number(pc.cacheBreaks)) ? fmtNum(Number(pc.cacheBreaks)) : '0';
+
+    var kpiHit = document.getElementById('analyticsKpiCacheHit');
+    var kpiSav = document.getElementById('analyticsKpiCacheSavings');
+    var kpiBrk = document.getElementById('analyticsKpiCacheBreaks');
+    if (kpiHit) kpiHit.textContent = hitPct;
+    if (kpiSav) kpiSav.textContent = savingsUsd;
+    if (kpiBrk) kpiBrk.textContent = breaksCount;
+  }
+
+  function syncCacheDimButtons() {
+    var btns = [
+      { id: 'btnCacheDimClients', dim: 'clients' },
+      { id: 'btnCacheDimProjects', dim: 'projects' },
+      { id: 'btnCacheDimAccounts', dim: 'accounts' },
+    ];
+    for (var i = 0; i < btns.length; i++) {
+      var b = document.getElementById(btns[i].id);
+      if (!b) continue;
+      if (analyticsCacheDim === btns[i].dim) {
+        b.classList.add('active');
+        b.classList.add('btn-accent');
+      } else {
+        b.classList.remove('active');
+        b.classList.remove('btn-accent');
+      }
+    }
+  }
+
+  function renderPromptCacheTable(payload) {
+    var container = document.getElementById('analyticsCacheTable');
+    if (!container) return;
+    container.textContent = '';
+
+    var pc = payload && payload.promptCache && typeof payload.promptCache === 'object' ? payload.promptCache : null;
+    var rows = [];
+    if (pc) {
+      if (analyticsCacheDim === 'projects' && Array.isArray(pc.byProject)) rows = pc.byProject;
+      else if (analyticsCacheDim === 'accounts' && Array.isArray(pc.byAccount)) rows = pc.byAccount;
+      else if (Array.isArray(pc.byClient)) rows = pc.byClient;
+    }
+
+    if (!rows.length) {
+      container.appendChild(el('div', 'v23-empty-state', t('analyticsNoData')));
+      return;
+    }
+
+    var table = el('table', 'v23-table');
+    var thead = el('thead');
+    var headRow = el('tr');
+    headRow.appendChild(el('th', null, t('analyticsCacheColName')));
+    headRow.appendChild(el('th', 'num', t('analyticsCacheColHitRatio')));
+    headRow.appendChild(el('th', 'num', t('analyticsCacheColReadTokens')));
+    headRow.appendChild(el('th', 'num', t('analyticsCacheColSavings')));
+    headRow.appendChild(el('th', 'num', t('analyticsCacheColBreaks')));
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    var tbody = el('tbody');
+    var maxRows = Math.min(rows.length, 25);
+    for (var i = 0; i < maxRows; i++) {
+      var r = rows[i];
+      if (!r) continue;
+      var tr = el('tr');
+      tr.appendChild(el('td', 'mono', String(r.name || '—')));
+      var pct = Number.isFinite(Number(r.cacheHitPct)) ? (Math.round(Number(r.cacheHitPct) * 10) / 10) + '%' : '0%';
+      tr.appendChild(el('td', 'num mono', pct));
+      tr.appendChild(el('td', 'num mono', fmtNum(Number(r.cacheReadTokens) || 0)));
+      var sav = Number.isFinite(Number(r.estimatedSavingsUsd)) ? '$' + Number(r.estimatedSavingsUsd).toFixed(2) : '$0.00';
+      tr.appendChild(el('td', 'num mono', sav));
+      tr.appendChild(el('td', 'num mono', fmtNum(Number(r.cacheBreaks) || 0)));
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    container.appendChild(table);
   }
 
   function renderBreakdownTable(containerId, rows, dimension) {
@@ -640,6 +720,8 @@
     var clientRows = computeAnalyticsBreakdownRows(payload.byClient, 'totalTokens');
     renderBreakdownTable('analyticsBreakdownAccounts', acctRows, 'account');
     renderBreakdownTable('analyticsBreakdownClients', clientRows, 'client');
+    syncCacheDimButtons();
+    renderPromptCacheTable(payload);
   }
 
   function fetchAnalytics() {
@@ -705,10 +787,14 @@
         'analyticsChartLatency',
         'analyticsBreakdownAccounts',
         'analyticsBreakdownClients',
+        'analyticsCacheTable',
         'analyticsKpiRequests',
         'analyticsKpiTokens',
         'analyticsKpiErrorRate',
         'analyticsKpiTtft',
+        'analyticsKpiCacheHit',
+        'analyticsKpiCacheSavings',
+        'analyticsKpiCacheBreaks',
         'selAnalyticsAccount',
         'selAnalyticsClient',
         'selAnalyticsProvider',
@@ -789,6 +875,24 @@
       btnRefresh.addEventListener('click', function () {
         fetchAnalytics();
       });
+    }
+
+    var cacheDimBtns = [
+      { id: 'btnCacheDimClients', dim: 'clients' },
+      { id: 'btnCacheDimProjects', dim: 'projects' },
+      { id: 'btnCacheDimAccounts', dim: 'accounts' },
+    ];
+    for (var cdi = 0; cdi < cacheDimBtns.length; cdi++) {
+      (function (item) {
+        var btn = document.getElementById(item.id);
+        if (!btn) return;
+        btn.addEventListener('click', function () {
+          if (analyticsCacheDim === item.dim) return;
+          analyticsCacheDim = item.dim;
+          syncCacheDimButtons();
+          if (lastAnalyticsPayload) renderPromptCacheTable(lastAnalyticsPayload);
+        });
+      })(cacheDimBtns[cdi]);
     }
 
     function exportAnalytics(format, btn) {
