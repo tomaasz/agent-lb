@@ -162,6 +162,8 @@ import {
   providerForPath,
   providerOf,
   isSubscriptionAccount,
+  isGrokAccount,
+  isGrokModel,
   isKnownProvider,
   PROVIDER_PRESETS,
   resolveMappedModel,
@@ -3696,12 +3698,9 @@ export function createProxyServer(
           return;
         }
 
-        const model =
-          typeof body?.model === "string" && body.model.trim()
-            ? body.model.trim()
-            : provider === "codex"
-              ? "gpt-5.6-sol"
-              : "claude-haiku-4-5-20251001";
+        const requestedModel = typeof body?.model === "string" ? body.model.trim() : "";
+        let model = requestedModel ||
+          (provider === "codex" ? "gpt-5.6-sol" : "claude-haiku-4-5-20251001");
 
         // Build list of candidate accounts to try
         let candidates = [];
@@ -3719,11 +3718,20 @@ export function createProxyServer(
             );
             return;
           }
+          if (isGrokAccount(acc)) {
+            model = requestedModel || acc.defaultModel || PROVIDER_PRESETS.grok.defaultModel;
+            if (provider !== "codex" || !isGrokModel(model)) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: "Select a Grok model for this xAI account." }));
+              return;
+            }
+          }
           candidates = [acc];
         } else {
           // Auto mode: find all non-disabled accounts matching provider
           const matching = accountManager.accounts.filter(
-            (a) => !a.disabled && providerOf(a) === provider,
+            (a) => !a.disabled && providerOf(a) === provider &&
+              (!(isGrokModel(model) || isGrokAccount(a)) || accountManager._routeAllows(a, model)),
           );
           // Sort:
           // 1. Healthy first (unavailableReason === null)
@@ -3752,7 +3760,7 @@ export function createProxyServer(
           // Cross-provider fallback if no matching accounts
           if (candidates.length === 0 && accountManager.crossProviderFallback) {
             const fallbackMatching = accountManager.accounts.filter(
-              (a) => !a.disabled && providerOf(a) !== provider,
+              (a) => !a.disabled && providerOf(a) !== provider && !isGrokAccount(a),
             );
             candidates = [...fallbackMatching].sort((a, b) => {
               const unavailA =
@@ -4729,6 +4737,11 @@ export function createProxyServer(
             typeof body?.provider === "string" && body.provider.trim()
               ? body.provider.trim().toLowerCase()
               : presetObj?.provider || DEFAULT_PROVIDER;
+          if (rawPreset === "grok" && reqProvider !== presetObj.provider) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'Grok requires the "codex" protocol' }));
+            return;
+          }
           if (!isKnownProvider(reqProvider)) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(
@@ -4908,6 +4921,7 @@ export function createProxyServer(
             provider: reqProvider,
             apiKey,
             priority,
+            ...(presetObj ? { preset: presetObj.id } : {}),
             ...(normalizedUpstream ? { upstream: normalizedUpstream } : {}),
             ...(rawLabel ? { upstreamLabel: rawLabel } : {}),
             ...(rawAuthMode !== (reqProvider === "codex" ? "bearer" : "x-api-key") || normalizedUpstream
@@ -7514,6 +7528,8 @@ export async function forwardRequest(
   // serve a Codex request from it, sending an OpenAI-shaped body to
   // api.anthropic.com with a Claude token. Subscriptions only: an API-key
   // account is metered capacity with no tie to a caller, so a pin to one stands.
+  const pinnedWrongGrokModel = isGrokAccount(pinned) &&
+    (ctx.requestProvider !== "codex" || !isGrokModel(ctx.model));
   const pinnedWrongProvider =
     pinned &&
     isSubscriptionAccount(pinned) &&
@@ -7527,6 +7543,7 @@ export async function forwardRequest(
       : ctx.pinnedIndex != null
         ? pinned &&
           !pinnedWrongProvider &&
+          !pinnedWrongGrokModel &&
           !accountManager.capExceeded(pinned, ctx.model)
           ? pinned
           : null
@@ -7545,7 +7562,7 @@ export async function forwardRequest(
     ctx.rolledOff ??= new Set();
     for (const i of selection.rolledOff) ctx.rolledOff.add(i);
   }
-  if (pinnedWrongProvider && !res.headersSent && !clientGone(res)) {
+  if ((pinnedWrongProvider || pinnedWrongGrokModel) && !res.headersSent && !clientGone(res)) {
     // Named plainly: a pin that cannot serve is a configuration mistake, and the
     // exhausted-account response would send the operator looking at quota.
     ctx.status = 400;
@@ -7556,7 +7573,9 @@ export async function forwardRequest(
         type: "error",
         error: {
           type: "invalid_request_error",
-          message: `Pinned account "${pinned.name}" is a ${providerOf(pinned)} subscription and cannot serve a ${ctx.provider} request.`,
+          message: pinnedWrongGrokModel
+            ? `Pinned xAI account "${pinned.name}" requires a Grok model over the OpenAI API.`
+            : `Pinned account "${pinned.name}" is a ${providerOf(pinned)} subscription and cannot serve a ${ctx.provider} request.`,
         },
       }),
     );
@@ -7874,7 +7893,10 @@ export async function forwardRequest(
     headers["anthropic-version"] ??= "2023-06-01";
   }
 
-  let upstreamUrl = `${upstreamFor(account, upstream)}${req.url}`;
+  const upstreamPath = isGrokAccount(account)
+    ? req.url.replace(/^\/backend-api\/codex\/responses(?=\/|\?|$)/, "/v1/responses")
+    : req.url;
+  let upstreamUrl = `${upstreamFor(account, upstream)}${upstreamPath}`;
   const method = req.method;
 
   const baseEnvelope =

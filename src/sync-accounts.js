@@ -98,6 +98,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // disk edit must land here to take effect on reload. `|| null` mirrors the
     // constructor's normalization, letting a removal on disk revert the account
     // to the fleet default instead of sticking on the old value.
+    mgr.preset = diskAcct.preset || null;
     mgr.upstream = diskAcct.upstream || null;
     mgr.upstreamLabel = diskAcct.upstreamLabel || null;
     mgr.authMode = diskAcct.authMode || null;
@@ -111,6 +112,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // the running account too. Delete-on-absence keeps the saved JSON clean,
     // the same shape a hand edit produces.
     if (cfgAcct) {
+      if (diskAcct.preset) cfgAcct.preset = diskAcct.preset; else delete cfgAcct.preset;
       if (diskAcct.upstream) cfgAcct.upstream = diskAcct.upstream; else delete cfgAcct.upstream;
       if (diskAcct.upstreamLabel) cfgAcct.upstreamLabel = diskAcct.upstreamLabel; else delete cfgAcct.upstreamLabel;
       if (diskAcct.authMode) cfgAcct.authMode = diskAcct.authMode; else delete cfgAcct.authMode;

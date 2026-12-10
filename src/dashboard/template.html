@@ -1611,6 +1611,9 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           <label class="quick-check-label">
             <input type="radio" name="addAccountProvider" value="mwapi" id="radioProvMwapi"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</span>
           </label>
+          <label class="quick-check-label" for="radioProvGrok">
+            <input type="radio" name="addAccountProvider" value="grok" id="radioProvGrok"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span>Grok (xAI)</span>
+          </label>
         </div>
       </div>
       <div class="tabs-bar">
@@ -1632,7 +1635,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
             </div>
           </div>
           <div>
-            <label id="lblApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
+            <label id="lblApiKey" for="inApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
             <input id="inApiKey" type="password" placeholder="sk-ant-api03-..." autocomplete="off">
           </div>
           <div class="form-row">

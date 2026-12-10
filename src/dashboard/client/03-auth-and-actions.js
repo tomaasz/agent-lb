@@ -972,6 +972,8 @@
   }
 
   function getSelectedAddProvider() {
+    var grokRadio = document.getElementById('radioProvGrok');
+    if (grokRadio && grokRadio.checked) return 'grok';
     var mwapiRadio = document.getElementById('radioProvMwapi');
     if (mwapiRadio && mwapiRadio.checked) return 'mwapi';
     var codexRadio = document.getElementById('radioProvCodex');
@@ -1011,19 +1013,18 @@
       note('error', currentLang === 'pl' ? 'Klucz API jest wymagany' : 'API key is required');
       return;
     }
-    var payload = {
-      type: 'api',
-      apiKey: key,
-      name: name,
-      priority: prio,
-      provider: isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : selected,
-    };
-    if (isMwapi) payload.preset = 'mwapi';
-    if (upstreamEl && (isMwapi || upstreamEl.value.trim())) payload.upstream = upstreamEl.value.trim();
-    if (authModeEl && authModeEl.value) payload.authMode = authModeEl.value;
-    if (defaultModelEl && (isMwapi || defaultModelEl.value.trim())) payload.defaultModel = defaultModelEl.value.trim();
-    if (mapAllEl && mapAllEl.checked) payload.mapAllModels = true;
-    if (quotaUrlEl && (isMwapi || quotaUrlEl.value.trim())) payload.quotaUrl = quotaUrlEl.value.trim();
+    var payload = { type: 'api', apiKey: key, name: name, priority: prio };
+    if (selected === 'grok') {
+      payload.preset = 'grok';
+    } else {
+      payload.provider = isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : selected;
+      if (isMwapi) payload.preset = 'mwapi';
+      if (upstreamEl && (isMwapi || upstreamEl.value.trim())) payload.upstream = upstreamEl.value.trim();
+      if (authModeEl && authModeEl.value) payload.authMode = authModeEl.value;
+      if (defaultModelEl && (isMwapi || defaultModelEl.value.trim())) payload.defaultModel = defaultModelEl.value.trim();
+      if (mapAllEl && mapAllEl.checked) payload.mapAllModels = true;
+      if (quotaUrlEl && (isMwapi || quotaUrlEl.value.trim())) payload.quotaUrl = quotaUrlEl.value.trim();
+    }
     btn.disabled = true;
     apiCall('/agent-lb/api/accounts/add', 'POST', payload)
       .then(function (res) {
@@ -1124,10 +1125,14 @@
     var selected = getSelectedAddProvider();
     var isCodex = selected === 'codex';
     var isMwapi = selected === 'mwapi';
+    var isGrok = selected === 'grok';
+    var apiKeyOnly = isMwapi || isGrok;
 
     var titleEl = document.getElementById('modalAddAccountTitle');
     if (titleEl) {
-      titleEl.textContent = isMwapi
+      titleEl.textContent = isGrok
+        ? t('modalAddGrokTitle')
+        : isMwapi
         ? (currentLang === 'pl' ? 'Dodaj konto MWAPI (api.mwapi.dev)' : 'Add MWAPI Account (api.mwapi.dev)')
         : isCodex
           ? (currentLang === 'pl' ? 'Dodaj konto OpenAI Codex' : 'Add OpenAI Codex Account')
@@ -1136,22 +1141,25 @@
 
     var lblApiKey = document.getElementById('lblApiKey');
     if (lblApiKey) {
-      lblApiKey.textContent = isMwapi
+      lblApiKey.textContent = isGrok
+        ? t('lblApiKeyGrok')
+        : isMwapi
         ? t('lblApiKeyMwapi')
         : isCodex
           ? (currentLang === 'pl' ? 'Klucz API OpenAI (sk-...) *' : 'OpenAI Platform API Key (sk-...) *')
           : (currentLang === 'pl' ? 'Klucz API Anthropic Console (sk-ant-...) *' : 'Anthropic Console API Key (sk-ant-...) *');
     }
     var inApiKey = document.getElementById('inApiKey');
-    if (inApiKey) inApiKey.placeholder = isMwapi ? 'sk-...' : (isCodex ? 'sk-proj-...' : 'sk-ant-api03-...');
+    if (inApiKey) inApiKey.placeholder = isGrok ? 'xai-...' : (isMwapi ? 'sk-...' : (isCodex ? 'sk-proj-...' : 'sk-ant-api03-...'));
     var inApiKeyName = document.getElementById('inApiKeyName');
-    if (inApiKeyName) inApiKeyName.placeholder = isMwapi ? 'np. mwapi-1' : (isCodex ? 'np. codex-api-1' : 'np. api-console-1');
+    if (inApiKeyName) inApiKeyName.placeholder = isGrok ? 'grok-1' : (isMwapi ? 'np. mwapi-1' : (isCodex ? 'np. codex-api-1' : 'np. api-console-1'));
 
     var mwapiHint = document.getElementById('mwapiHintBox');
     if (mwapiHint) mwapiHint.style.display = isMwapi ? 'block' : 'none';
     var mwapiProtoRow = document.getElementById('mwapiProtocolRow');
     if (mwapiProtoRow) mwapiProtoRow.style.display = isMwapi ? 'block' : 'none';
     var customBox = document.getElementById('apiKeyCustomBox');
+    if (customBox) customBox.hidden = isGrok;
     var upstreamEl = document.getElementById('inApiKeyUpstream');
     var authModeEl = document.getElementById('selApiKeyAuthMode');
     var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
@@ -1193,11 +1201,11 @@
 
     ['tabBtnOAuth', 'tabBtnImport', 'tabBtnBrowserOAuth'].forEach(function (id) {
       var tabEl = document.getElementById(id);
-      if (tabEl) tabEl.style.display = isMwapi ? 'none' : '';
+      if (tabEl) tabEl.style.display = apiKeyOnly ? 'none' : '';
     });
     var dcBtn = document.getElementById('tabBtnDeviceCode');
     if (dcBtn) dcBtn.style.display = isCodex ? '' : 'none';
-    if (isMwapi) {
+    if (apiKeyOnly) {
       var apiKeyBtn = document.getElementById('tabBtnApiKey');
       if (apiKeyBtn) apiKeyBtn.click();
     }
@@ -3931,12 +3939,15 @@
     resetAddApiKeyForm();
     var isCodex = provider === 'codex';
     var isMwapi = provider === 'mwapi';
+    var isGrok = provider === 'grok';
     var rAnthropic = document.getElementById('radioProvAnthropic');
     var rCodex = document.getElementById('radioProvCodex');
     var rMwapi = document.getElementById('radioProvMwapi');
-    if (rAnthropic) rAnthropic.checked = !isCodex && !isMwapi;
+    var rGrok = document.getElementById('radioProvGrok');
+    if (rAnthropic) rAnthropic.checked = !isCodex && !isMwapi && !isGrok;
     if (rCodex) rCodex.checked = isCodex;
     if (rMwapi) rMwapi.checked = isMwapi;
+    if (rGrok) rGrok.checked = isGrok;
 
     updateAddAccountProviderUI();
     document.getElementById('oauthStep1').style.display = 'block';

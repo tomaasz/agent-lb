@@ -52,11 +52,27 @@ export const PROVIDER_PRESETS = Object.freeze({
     defaultModel: 'claude-sonnet-5',
     provider: 'anthropic',
   }),
+  grok: Object.freeze({
+    id: 'grok',
+    label: 'Grok (xAI)',
+    upstream: 'https://api.x.ai',
+    authMode: 'bearer',
+    defaultModel: 'grok-4-1-fast-non-reasoning',
+    provider: 'codex',
+  }),
 });
 
 /** Whether an account uses a static API key (supporting both legacy 'apikey' and 'api-key'). */
 export function isApiKeyAccount(account) {
   return account?.type === 'apikey' || account?.type === 'api-key';
+}
+
+export function isGrokAccount(account) {
+  return account?.preset === 'grok' && account.provider === 'codex' && isApiKeyAccount(account);
+}
+
+export function isGrokModel(model) {
+  return typeof model === 'string' && /^grok(?:-|$)/.test(model);
 }
 
 /**
@@ -97,7 +113,7 @@ export function resolveHealthCheckModel(account, fallbackModel) {
   if (Array.isArray(account?.models) && typeof account.models[0] === 'string' && account.models[0].trim()) {
     return account.models[0].trim();
   }
-  return fallbackModel;
+  return isGrokAccount(account) ? PROVIDER_PRESETS.grok.defaultModel : fallbackModel;
 }
 
 /**
@@ -254,6 +270,7 @@ export function applyAuthHeaders(headers, account) {
  */
 export function upstreamFor(account, configuredUpstream) {
   if (account?.upstream) return String(account.upstream).replace(/\/+$/, '');
+  if (isGrokAccount(account)) return PROVIDER_PRESETS.grok.upstream;
   const provider = providerOf(account);
   if (provider === 'codex') {
     return isApiKeyAccount(account) ? 'https://api.openai.com' : PROVIDERS.codex.upstream;

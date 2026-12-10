@@ -276,6 +276,8 @@ Access the interactive dashboard at:
 http://your-server:3456/dashboard
 ```
 
+**Grok (xAI)**. In the dashboard, choose **Add Account → Grok (xAI)** and enter an xAI API key. Point an OpenAI-compatible client at `http://your-server:3456/v1` and select a `grok-*` model from the AgentLB model list. In Test Chat, Grok models appear under OpenAI.
+
 ### Dashboard Features:
 
 - **Accounts Overview**: Real-time status badges (`active`, `idle`, `rate-limited`, `error`, `needs-relogin`), provider indicator (`Anthropic` / `OpenAI Codex`), 5h session and 7d weekly quota gauges, and prepaid account balances ($ / credits).
