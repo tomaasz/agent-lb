@@ -398,7 +398,7 @@ export function createProxyServer(
   let agySubscriptionRefresh = null;
   const agyDisabled = () => config.agy?.enabled === false;
   const ensureAgy = () => {
-    agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups });
+    agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups, quotaPacing: config.agy?.quotaPacing ?? config.routing?.quotaPacing ?? config.quotaPacing });
     const cfgSessionIdle = config.agy?.sessionIdleSeconds;
     const validSessionIdle = cfgSessionIdle !== undefined && cfgSessionIdle !== null && cfgSessionIdle !== "" && typeof cfgSessionIdle !== "boolean" && Number.isFinite(Number(cfgSessionIdle));
     const cfgIdleMs = config.agy?.idleMs;
@@ -600,10 +600,12 @@ export function createProxyServer(
     getConfig: () => config,
     getClientUsage: () => clientUsage,
     getEventLoopStatus: () => hooks.eventLoopMonitor?.status?.() || null,
+    getAgyReadOnly: () => (!agyDisabled() && agyStore ? { initialized: true, accounts: agyStore.list() } : { initialized: false, accounts: [] }),
     getAgyQueueStats: () =>
       !agyDisabled() && (agyPool || agyStore)
         ? getQueueStats({ pool: agyPool, store: agyStore })
         : getQueueStats(),
+    includeExtendedRules: true,
     thresholds: config.alerts?.thresholds || {},
   });
   const alertNotifier = new AlertNotifier({

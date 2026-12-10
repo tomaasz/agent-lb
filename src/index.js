@@ -333,7 +333,7 @@ async function serverCommand() {
     console.error(`[AgentLB] Bad adaptiveDistribution setting in ${getConfigPath()}: ${err.message}`);
     process.exit(1);
   }
-  const accountManager = new AccountManager(accounts, threshold, { routes: config.routes, ramp: config.stormRamp, distributeSessions: config.distributeSessions, expiryRouting: config.expiryRouting, crossProviderFallback: config.crossProviderFallback, adaptive, autoResetCredits: config.autoResetCredits, codexReset: config.codexReset, autoDrainMargin: config.autoDrainMargin, circuitBreaker: config.circuitBreaker });
+  const accountManager = new AccountManager(accounts, threshold, { routes: config.routes, ramp: config.stormRamp, distributeSessions: config.distributeSessions, expiryRouting: config.expiryRouting, crossProviderFallback: config.crossProviderFallback, adaptive, autoResetCredits: config.autoResetCredits, codexReset: config.codexReset, autoDrainMargin: config.autoDrainMargin, circuitBreaker: config.circuitBreaker, quotaPacing: config.routing?.quotaPacing ?? config.quotaPacing });
   // Names the activity log's session column from Claude Code's own on-disk
   // session titles. Built whether or not the TUI runs, so a reload has one
   // object to reconfigure.
@@ -521,6 +521,9 @@ async function serverCommand() {
     accountManager.setExpiryRouting(config.expiryRouting);
     config.crossProviderFallback = diskConfig.crossProviderFallback ?? true;
     accountManager.setCrossProviderFallback(config.crossProviderFallback);
+    config.quotaPacing = diskConfig.quotaPacing;
+    if (diskConfig.routing !== undefined) config.routing = diskConfig.routing;
+    accountManager.setQuotaPacing(diskConfig.routing?.quotaPacing ?? diskConfig.quotaPacing);
     config.sessionTitles = diskConfig.sessionTitles;
     sessionTitles.configure(config.sessionTitles);
     // Apply an sx.org key/mode change made on disk (e.g. via POST /agent-lb/reload).

@@ -129,3 +129,97 @@ export function forecastAccountQuota(account, { now = Date.now(), threshold = 0.
     atRisk,
   };
 }
+
+export const DEFAULT_QUOTA_PACING = Object.freeze({
+  enabled: false,
+  utilizationThreshold: 0.80,
+  minResetRemainingMs: 60 * 60_000,
+  weeklyUtilizationThreshold: 0.90,
+  minWeeklyResetRemainingMs: 6 * 3600_000,
+});
+
+/**
+ * Normalize preventive quota pacing configuration.
+ * Accepts boolean shorthand (`true` enables with defaults) or an options object.
+ *
+ * @param {boolean | Record<string, any> | null | undefined} raw
+ */
+export function normalizeQuotaPacingConfig(raw) {
+  if (raw === true) return { ...DEFAULT_QUOTA_PACING, enabled: true };
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_QUOTA_PACING };
+  const enabled = raw.enabled === true;
+  const u5 = Number(raw.utilizationThreshold);
+  const m5 = Number(raw.minResetRemainingMs);
+  const u7 = Number(raw.weeklyUtilizationThreshold);
+  const m7 = Number(raw.minWeeklyResetRemainingMs);
+  return {
+    enabled,
+    utilizationThreshold: Number.isFinite(u5) && u5 > 0 && u5 < 1 ? u5 : DEFAULT_QUOTA_PACING.utilizationThreshold,
+    minResetRemainingMs: Number.isFinite(m5) && m5 >= 0 ? m5 : DEFAULT_QUOTA_PACING.minResetRemainingMs,
+    weeklyUtilizationThreshold: Number.isFinite(u7) && u7 > 0 && u7 < 1 ? u7 : DEFAULT_QUOTA_PACING.weeklyUtilizationThreshold,
+    minWeeklyResetRemainingMs: Number.isFinite(m7) && m7 >= 0 ? m7 : DEFAULT_QUOTA_PACING.minWeeklyResetRemainingMs,
+  };
+}
+
+/**
+ * Decide whether a NEW session should softly avoid an account because its
+ * quota window is hot and its reset is still distant (PACE-29-01).
+ * Never evicts existing sticky sessions — callers apply this only during
+ * new-session placement and fall back if every candidate is hot.
+ *
+ * @param {{ quota?: Record<string, any> } | null | undefined} account
+ * @param {{ now?: number, threshold?: number, utilizationThreshold?: number, minResetRemainingMs?: number, weeklyUtilizationThreshold?: number, minWeeklyResetRemainingMs?: number }} [options]
+ */
+export function shouldPaceNewSession(account, options = {}) {
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now();
+  const threshold = typeof options.threshold === 'number' && Number.isFinite(options.threshold) ? options.threshold : 0.98;
+  const cfg = normalizeQuotaPacingConfig({ ...options, enabled: true });
+  const forecast = forecastAccountQuota(account, { now, threshold });
+  if (!forecast) {
+    return { pace: false, reason: null, window: null, utilization: null, remainingMs: null, etaToLimitMs: null };
+  }
+
+  const w5 = forecast.window5h;
+  if (w5 && w5.remainingMs != null && w5.remainingMs >= cfg.minResetRemainingMs) {
+    if (w5.utilization >= cfg.utilizationThreshold) {
+      return {
+        pace: true,
+        reason: '5h_utilization_hot',
+        window: '5h',
+        utilization: w5.utilization,
+        remainingMs: w5.remainingMs,
+        etaToLimitMs: w5.etaToLimitMs,
+      };
+    }
+    if (w5.status === 'critical') {
+      return {
+        pace: true,
+        reason: '5h_eta_critical',
+        window: '5h',
+        utilization: w5.utilization,
+        remainingMs: w5.remainingMs,
+        etaToLimitMs: w5.etaToLimitMs,
+      };
+    }
+  }
+
+  const w7 = forecast.window7d;
+  if (
+    w7 &&
+    w7.remainingMs != null &&
+    w7.remainingMs >= cfg.minWeeklyResetRemainingMs &&
+    w7.utilization >= cfg.weeklyUtilizationThreshold &&
+    w7.willExhaustBeforeReset
+  ) {
+    return {
+      pace: true,
+      reason: '7d_burn_hot',
+      window: '7d',
+      utilization: w7.utilization,
+      remainingMs: w7.remainingMs,
+      etaToLimitMs: w7.etaToLimitMs,
+    };
+  }
+
+  return { pace: false, reason: null, window: null, utilization: null, remainingMs: null, etaToLimitMs: null };
+}

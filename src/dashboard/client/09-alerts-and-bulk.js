@@ -11,6 +11,8 @@
       'agyQueueSaturation',
       'oauthExpiryWarnSeconds',
       'clientKeyExpiryWarnSeconds',
+      'prepaidBalanceWarnUsd',
+      'minHealthyAccountsPerProvider',
     ];
     var MUTATING_BULK_BTNS = [
       'btnBulkEnable',
@@ -255,6 +257,37 @@
           }
           return t('alertDescBudgetOk');
         }
+        case 'prepaid_balance_low': {
+          var pbCount = safeNum(d.count, 0);
+          var pbEx = safeNum(d.exhaustedCount, 0);
+          var pbThr = '$' + safeNum(d.thresholdUsd, 1).toFixed(2);
+          if (firing) {
+            return pbEx > 0
+              ? t('alertDescPrepaidExhausted', { exhausted: pbEx, count: pbCount, threshold: pbThr })
+              : t('alertDescPrepaidLow', { count: pbCount, threshold: pbThr });
+          }
+          return t('alertDescPrepaidOk', { threshold: pbThr });
+        }
+        case 'provider_pool_degraded': {
+          var degList = Array.isArray(d.providers) ? d.providers : [];
+          var degEmpty = safeNum(d.emptyCount, 0);
+          var minH = safeNum(d.minHealthy, 1);
+          if (firing) {
+            return degEmpty > 0
+              ? t('alertDescPoolEmpty', { empty: degEmpty, count: degList.length })
+              : t('alertDescPoolDegraded', { count: degList.length, min: minH });
+          }
+          return t('alertDescPoolOk');
+        }
+        case 'account_auth_or_tos_blocked': {
+          var blkCount = safeNum(d.count, 0);
+          var blkAuth = safeNum(d.authCount, 0);
+          var blkTos = safeNum(d.tosCount, 0);
+          if (firing) {
+            return t('alertDescAuthTosBlocked', { count: blkCount, auth: blkAuth, tos: blkTos });
+          }
+          return t('alertDescAuthTosOk');
+        }
         default:
           return alert.summary ? String(alert.summary) : '';
       }
@@ -446,6 +479,36 @@
             if (bNames.length > 0) {
               chips.push(t('alertChipAffected', { names: joinCappedList(bNames, 4) }));
             }
+          }
+          return chips;
+        }
+        case 'prepaid_balance_low': {
+          if (Array.isArray(d.accounts) && d.accounts.length > 0) {
+            var pbNames = d.accounts.map(function (a) {
+              if (!a || !a.name) return '';
+              return String(a.name) + ' ($' + safeNum(a.balanceUsd, 0).toFixed(2) + ')';
+            }).filter(Boolean);
+            if (pbNames.length > 0) chips.push(t('alertChipAffected', { names: joinCappedList(pbNames, 4) }));
+          }
+          return chips;
+        }
+        case 'provider_pool_degraded': {
+          if (Array.isArray(d.providers) && d.providers.length > 0) {
+            var prNames = d.providers.map(function (p) {
+              if (!p || !p.provider) return '';
+              return String(p.provider) + ' (' + safeNum(p.healthy, 0) + '/' + safeNum(p.enabled, 0) + ')';
+            }).filter(Boolean);
+            if (prNames.length > 0) chips.push(t('alertChipAffected', { names: joinCappedList(prNames, 4) }));
+          }
+          return chips;
+        }
+        case 'account_auth_or_tos_blocked': {
+          if (Array.isArray(d.accounts) && d.accounts.length > 0) {
+            var atNames = d.accounts.map(function (a) {
+              if (!a || !a.name) return '';
+              return String(a.name) + ' (' + String(a.reason || 'auth') + ')';
+            }).filter(Boolean);
+            if (atNames.length > 0) chips.push(t('alertChipAffected', { names: joinCappedList(atNames, 4) }));
           }
           return chips;
         }

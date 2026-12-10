@@ -18,7 +18,7 @@ import { CircuitBreaker } from './circuit-breaker.js';
 import { LatencyTracker } from './latency-tracker.js';
 import { AccountDrainManager, DEFAULT_AUTO_DRAIN_MARGIN } from './account-drain.js';
 import { isAgyModelName } from './agy-models.js';
-import { forecastAccountQuota } from './quota-forecast.js';
+import { forecastAccountQuota, normalizeQuotaPacingConfig, shouldPaceNewSession } from './quota-forecast.js';
 import {
   distributionMode,
   DEFAULT_SWITCH_THRESHOLD,
@@ -188,7 +188,7 @@ function sampleModelFor(route) {
 }
 
 export class AccountManager {
-  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin } = {}) {
+  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin, quotaPacing } = {}) {
     // Cross-provider fallback when all accounts of a primary provider are exhausted
     this.crossProviderFallback = !!crossProviderFallback;
     this.autoResetCredits = autoResetCredits;
@@ -231,6 +231,7 @@ export class AccountManager {
       autoDrainMargin: autoDrainMargin ?? DEFAULT_AUTO_DRAIN_MARGIN,
       keyOf: stableAccountKey,
     });
+    this.quotaPacing = normalizeQuotaPacingConfig(quotaPacing);
     this._activeRoutingPolicy = null;
     // The last adaptiveStats() a status read computed, and when. Time is the
     // only thing that invalidates it (see _adaptiveStatsCached).
@@ -996,12 +997,35 @@ export class AccountManager {
       now,
     });
     let pool = part.pool;
+    let pacedCount = 0;
+    if (this.quotaPacing?.enabled && pool.length > 1) {
+      const unpaced = [];
+      for (const a of pool) {
+        const eq = this._effectiveQuotaReadOnly(a, now);
+        const pacing = shouldPaceNewSession({ quota: eq }, {
+          now,
+          threshold,
+          utilizationThreshold: this.quotaPacing.utilizationThreshold,
+          minResetRemainingMs: this.quotaPacing.minResetRemainingMs,
+          weeklyUtilizationThreshold: this.quotaPacing.weeklyUtilizationThreshold,
+          minWeeklyResetRemainingMs: this.quotaPacing.minWeeklyResetRemainingMs,
+        });
+        if (pacing.pace) pacedCount += 1;
+        else unpaced.push(a);
+      }
+      if (unpaced.length > 0) pool = unpaced;
+    }
     const preferred = policy?.preferredAccounts;
     if (Array.isArray(preferred) && preferred.length > 0 && pool.length > 1) {
       const prefMatches = pool.filter(a => this._accountMatchesAny(a, preferred));
       if (prefMatches.length > 0) pool = prefMatches;
     }
-    return { ...part, pool };
+    return { ...part, pool, pacedCount };
+  }
+
+  setQuotaPacing(cfg) {
+    this.quotaPacing = normalizeQuotaPacingConfig(cfg);
+    return { ...this.quotaPacing };
   }
 
   /**

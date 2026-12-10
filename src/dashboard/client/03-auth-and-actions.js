@@ -1,5 +1,5 @@
-/* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
-/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
+/* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
+/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
   var dashboardHooks = { logout: [], authed: [], visibility: [], tabChange: [], bulkSelection: [], langChange: [] };
   function registerDashboardHook(name, fn) {
@@ -1528,6 +1528,7 @@
       return;
     }
     if (btn) btn.disabled = true;
+    var queueToken = getReloginQueueToken();
     apiCall('/agent-lb/oauth/complete', 'POST', {
       code: code,
       state: pendingOAuthState,
@@ -1540,8 +1541,12 @@
         if (!res) return;
         if (res.ok) {
           note('ok', currentLang === 'pl' ? ('Zalogowano pomyślnie! Sesja konta "' + res.account + '" została odnowiona.') : ('Logged in successfully! Session for account "' + res.account + '" has been renewed.'));
-          closeModal('modalRelogin');
           pendingOAuthState = null;
+          if (queueToken != null && reloginQueue.active) {
+            advanceReloginQueue(queueToken);
+          } else if (!reloginQueue.active) {
+            closeModal('modalRelogin');
+          }
           poll();
         } else {
           note('error', (currentLang === 'pl' ? 'Błąd logowania: ' : 'Login error: ') + (res.error || (currentLang === 'pl' ? 'nieznany błąd' : 'unknown error')));
@@ -1560,6 +1565,7 @@
       return;
     }
     if (btn) btn.disabled = true;
+    var queueToken = getReloginQueueToken();
     apiCall('/agent-lb/api/accounts/add', 'POST', {
       type: 'oauth',
       credentialsJson: raw,
@@ -1572,7 +1578,11 @@
         if (!res) return;
         if (res.ok) {
           note('ok', currentLang === 'pl' ? ('Zaktualizowano poświadczenia dla konta "' + res.account + '"') : ('Updated credentials for account "' + res.account + '"'));
-          closeModal('modalRelogin');
+          if (queueToken != null && reloginQueue.active) {
+            advanceReloginQueue(queueToken);
+          } else if (!reloginQueue.active) {
+            closeModal('modalRelogin');
+          }
           poll();
         } else {
           note('error', (currentLang === 'pl' ? 'Błąd aktualizacji konta: ' : 'Error updating account: ') + (res.error || (currentLang === 'pl' ? 'nieznany błąd' : 'unknown error')));
@@ -1591,6 +1601,7 @@
       return;
     }
     if (btn) btn.disabled = true;
+    var queueToken = getReloginQueueToken();
     apiCall('/agent-lb/api/accounts/add', 'POST', {
       type: 'import',
       importFrom: path,
@@ -1603,7 +1614,11 @@
         if (!res) return;
         if (res.ok) {
           note('ok', currentLang === 'pl' ? ('Zaimportowano nowe poświadczenia dla konta "' + res.account + '"') : ('Imported new credentials for account "' + res.account + '"'));
-          closeModal('modalRelogin');
+          if (queueToken != null && reloginQueue.active) {
+            advanceReloginQueue(queueToken);
+          } else if (!reloginQueue.active) {
+            closeModal('modalRelogin');
+          }
           poll();
         } else {
           note('error', 'Błąd importu: ' + (res.error || 'nieznany błąd'));
@@ -3463,6 +3478,7 @@
         document.getElementById('app').style.display = '';
         document.getElementById('err').style.display = 'none';
         render(s);
+        if (typeof updateFixAllExpiredButton === 'function') updateFixAllExpiredButton();
         if (s.storageEncryption) renderStorageEncryption(s.storageEncryption);
         dashboardAuthed = true;
         if (typeof startAgyPolling === 'function') startAgyPolling();
@@ -3880,6 +3896,193 @@
     document.getElementById('oauthStep2').style.display = 'none';
     openModal('modalAddAccount');
   }
+
+  // --- Sequential "Fix all expired" re-login queue (OPS-29-03) ---
+  var reloginQueue = { active: false, items: [], index: 0, advancing: false, token: 0 };
+
+  function isReloginQueueAdvancing() {
+    return Boolean(reloginQueue.advancing);
+  }
+
+  function getReloginQueueToken() {
+    return reloginQueue.active ? reloginQueue.token : null;
+  }
+
+  function collectExpiredReloginAccounts(statusData, agyAccountsList) {
+    var out = [];
+    var statusAccounts = statusData && Array.isArray(statusData.accounts) ? statusData.accounts : [];
+    for (var i = 0; i < statusAccounts.length; i++) {
+      var a = statusAccounts[i];
+      if (!a || a.disabled) continue;
+      if (a.type === 'api_key' || a.authType === 'api_key') continue;
+      var lastErrObj = a.lastError && typeof a.lastError === 'object' ? a.lastError : null;
+      var lastErrReason = lastErrObj ? String(lastErrObj.reason || '') : '';
+      var lastErrStatus = lastErrObj ? Number(lastErrObj.status) : 0;
+      var errText = lastErrObj
+        ? String(lastErrObj.error || lastErrObj.message || '')
+        : String(a.lastError || a.error || '');
+      var isExpired = Boolean(
+        a.deadRefreshToken ||
+        a.status === 'auth' ||
+        a.unavailable === 'auth' ||
+        a.unavailable === 'unauthorized' ||
+        lastErrReason === 'auth' ||
+        lastErrReason === 'unauthorized' ||
+        lastErrStatus === 401 ||
+        (a.status === 'error' && /\b401\b|invalidated|re-?login|unauthorized|oauth|refresh_token/i.test(errText)) ||
+        (a.needsRelogin && a.status !== 'error')
+      );
+      if (!isExpired) continue;
+      out.push({
+        kind: 'oauth',
+        name: a.name || '',
+        priority: a.priority != null ? a.priority : 0,
+        provider: a.provider || 'anthropic',
+        deadRefreshToken: Boolean(a.deadRefreshToken),
+      });
+    }
+    var agyList = Array.isArray(agyAccountsList) ? agyAccountsList : [];
+    for (var j = 0; j < agyList.length; j++) {
+      var ag = agyList[j];
+      if (!ag || ag.enabled === false) continue;
+      var diagStatus = ag.diagnostics ? (ag.diagnostics.routingStatus || ag.diagnostics.status) : null;
+      var agExpired = diagStatus === 'auth_invalid' || Boolean(ag.health && ag.health.reason === 'auth_required');
+      if (!agExpired) continue;
+      out.push({
+        kind: 'agy',
+        id: ag.id || '',
+        name: ag.name || ag.email || ag.id || '',
+        email: ag.email || ag.name || '',
+        provider: 'agy',
+      });
+    }
+    return out;
+  }
+
+  function renderReloginQueueBars() {
+    var bars = [
+      { bar: document.getElementById('reloginQueueBar'), text: document.getElementById('reloginQueueText') },
+      { bar: document.getElementById('agyReloginQueueBar'), text: document.getElementById('agyReloginQueueText') },
+    ];
+    var current = reloginQueue.active ? reloginQueue.items[reloginQueue.index] : null;
+    for (var i = 0; i < bars.length; i++) {
+      var bar = bars[i].bar;
+      var txt = bars[i].text;
+      if (!bar) continue;
+      if (reloginQueue.active && current) {
+        if (bar.classList) bar.classList.remove('is-hidden');
+        if (txt) {
+          var provLabel = current.provider === 'codex' ? 'OpenAI Codex' : (current.provider === 'agy' ? 'AGY' : 'Claude');
+          txt.textContent = typeof t === 'function'
+            ? t('reloginQueueProgress', { pos: reloginQueue.index + 1, total: reloginQueue.items.length, provider: provLabel })
+            : ('Queue ' + (reloginQueue.index + 1) + '/' + reloginQueue.items.length + ' (' + provLabel + ')');
+        }
+      } else if (bar.classList) {
+        bar.classList.add('is-hidden');
+      }
+    }
+  }
+
+  function updateFixAllExpiredButton() {
+    var btn = document.getElementById('btnFixAllExpired');
+    var lbl = document.getElementById('btnFixAllExpiredLabel');
+    if (!btn) return;
+    var expired = collectExpiredReloginAccounts(
+      typeof lastStatus !== 'undefined' ? lastStatus : null,
+      typeof agyData !== 'undefined' && agyData ? agyData.accounts : []
+    );
+    var show = expired.length > 0 && dashboardRole === 'admin';
+    if (btn.classList) {
+      if (show) btn.classList.remove('is-hidden');
+      else btn.classList.add('is-hidden');
+    }
+    if (lbl) {
+      var base = typeof t === 'function' ? t('btnFixAllExpired') : 'Fix expired';
+      lbl.textContent = expired.length > 0 ? (base + ' (' + expired.length + ')') : base;
+    }
+    if (reloginQueue.active) renderReloginQueueBars();
+  }
+
+  function clearReloginQueue(closeActiveModal) {
+    reloginQueue.active = false;
+    reloginQueue.items = [];
+    reloginQueue.index = 0;
+    reloginQueue.advancing = false;
+    reloginQueue.token += 1;
+    renderReloginQueueBars();
+    if (closeActiveModal) {
+      closeModal('modalRelogin');
+      closeModal('modalAgyLogin');
+    }
+  }
+
+  function openReloginQueueItem(item) {
+    if (!item) {
+      clearReloginQueue(true);
+      note('ok', typeof t === 'function' ? t('reloginQueueDone') : 'Finished expired accounts re-login queue.');
+      return;
+    }
+    reloginQueue.advancing = true;
+    try {
+      if (item.kind === 'agy') {
+        closeModal('modalRelogin');
+        if (typeof agyStartLogin === 'function') agyStartLogin(item.email || item.name || '');
+      } else {
+        closeModal('modalAgyLogin');
+        startReLogin(item.name, item.priority, item.provider, { deadRefreshToken: Boolean(item.deadRefreshToken) });
+      }
+      renderReloginQueueBars();
+    } finally {
+      reloginQueue.advancing = false;
+    }
+  }
+
+  function startFixAllExpiredQueue() {
+    if (dashboardRole !== 'admin') return;
+    var items = collectExpiredReloginAccounts(
+      typeof lastStatus !== 'undefined' ? lastStatus : null,
+      typeof agyData !== 'undefined' && agyData ? agyData.accounts : []
+    );
+    if (!items.length) {
+      note('ok', typeof t === 'function' ? t('reloginQueueEmpty') : 'No expired accounts need re-login.');
+      updateFixAllExpiredButton();
+      return;
+    }
+    reloginQueue.active = true;
+    reloginQueue.items = items;
+    reloginQueue.index = 0;
+    reloginQueue.token += 1;
+    openReloginQueueItem(items[0]);
+  }
+
+  function advanceReloginQueue(expectedToken) {
+    if (!reloginQueue.active) return;
+    if (expectedToken != null && expectedToken !== reloginQueue.token) return;
+    reloginQueue.index += 1;
+    reloginQueue.token += 1;
+    if (reloginQueue.index >= reloginQueue.items.length) {
+      clearReloginQueue(true);
+      note('ok', typeof t === 'function' ? t('reloginQueueDone') : 'Finished expired accounts re-login queue.');
+      return;
+    }
+    openReloginQueueItem(reloginQueue.items[reloginQueue.index]);
+  }
+
+  var btnFixAllExpiredEl = document.getElementById('btnFixAllExpired');
+  if (btnFixAllExpiredEl) btnFixAllExpiredEl.addEventListener('click', startFixAllExpiredQueue);
+  ['btnReloginQueueSkip', 'btnAgyReloginQueueSkip'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', function () { advanceReloginQueue(); });
+  });
+  ['btnReloginQueueStop', 'btnAgyReloginQueueStop'].forEach(function (id) {
+    var b = document.getElementById(id);
+    if (b) b.addEventListener('click', function () { clearReloginQueue(true); });
+  });
+  registerModalDismissHandler('modalRelogin', function () {
+    if (!reloginQueue.advancing && reloginQueue.active) clearReloginQueue(false);
+    closeModal('modalRelogin', { skipOnClose: true });
+  });
+  registerDashboardHook('langChange', updateFixAllExpiredButton);
 
   // Modals opening/closing
   ['btnShowAddClaude', 'btnAddClaudeCol'].forEach(function (id) {
