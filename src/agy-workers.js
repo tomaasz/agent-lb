@@ -78,7 +78,7 @@ function portFree(port) {
 export class AgyWorkerPool {
   constructor({
     store, baseDir = defaultHomesDir(), command = 'agybridge', agyCommand = null,
-    spawn = nodeSpawn, maxPerAccount = 2, idleMs = 600_000, portFrom = 18_800,
+    spawn = nodeSpawn, maxPerAccount = 2, idleMs = 1_800_000, portFrom = 18_800,
     readyMs = READY_MS, pollMs = 150, initialPollMs = Math.min(20, pollMs), maxQueued = 64, maxQueuedPerClient = 8, queueTimeoutMs = 30_000, setTimer = setTimeout, clearTimer = clearTimeout,
     persistent = undefined, persistentMode = undefined, sessionIdleSeconds = undefined, maxSessions = undefined,
   } = {}) {
@@ -95,8 +95,8 @@ export class AgyWorkerPool {
     this.portFrom = portFrom;
     this.persistent = typeof persistent === 'boolean' ? persistent : process.env.HERMES_AGY_PERSISTENT !== '0';
     this.persistentMode = resolvePersistentMode(persistentMode);
-    this.sessionIdleSeconds = resolvePositiveInt(sessionIdleSeconds, 'HERMES_AGY_SESSION_IDLE_SECONDS', 300);
-    this.maxSessions = resolvePositiveInt(maxSessions, 'HERMES_AGY_MAX_SESSIONS', 4);
+    this.sessionIdleSeconds = resolvePositiveInt(sessionIdleSeconds, 'HERMES_AGY_SESSION_IDLE_SECONDS', 900);
+    this.maxSessions = resolvePositiveInt(maxSessions, 'HERMES_AGY_MAX_SESSIONS', 8);
     this.readyMs = readyMs;
     this.pollMs = pollMs;
     this.initialPollMs = Number.isFinite(initialPollMs) && initialPollMs > 0 ? initialPollMs : Math.min(20, pollMs);

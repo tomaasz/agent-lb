@@ -6,7 +6,7 @@ import { observeTokenStream } from "./first-token.js";
 import { AgyAccountModelCatalog, createAgyModelsRunner, isAgyModelName, listAgyModelsBounded, AGY_CONTEXT_WINDOW, AGY_MAX_TOKENS } from "./agy-models.js";
 import { AgyWorkerPool, resolveAgyHomesDir } from "./agy-workers.js";
 import { createAgySubscriptionRefresh } from "./agy-subscription.js";
-import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats, AgyStickyAffinityCache } from "./agy-gateway.js";
+import { handleAgyCompletion, testAgyAccount, chatAgyTest, getQueueStats, AgyStickyAffinityCache, DEFAULT_AFFINITY_MAX_ENTRIES, DEFAULT_AFFINITY_TTL_MS } from "./agy-gateway.js";
 import { createAndroidDownloadResolver, resolveAndroidGithubRepo } from "./android-release.js";
 import { modelChangeNote, substitutedModel, substitutionAllowed } from "./model-substitution.js";
 import { handleClientKeys } from "./client-key-admin.js";
@@ -401,6 +401,8 @@ export function createProxyServer(
     agyStore ||= hooks.agyStore || new AgyAccountStore(config.agy?.accountsPath || getAgyAccountsPath(), () => Date.now(), { encryptionKeyPath: config.agy?.encryptionKeyPath, quotaGroups: config.agy?.quotaGroups });
     const cfgSessionIdle = config.agy?.sessionIdleSeconds;
     const validSessionIdle = cfgSessionIdle !== undefined && cfgSessionIdle !== null && cfgSessionIdle !== "" && typeof cfgSessionIdle !== "boolean" && Number.isFinite(Number(cfgSessionIdle));
+    const cfgIdleMs = config.agy?.idleMs;
+    const validIdleMs = cfgIdleMs !== undefined && cfgIdleMs !== null && cfgIdleMs !== "" && typeof cfgIdleMs !== "boolean" && Number.isFinite(Number(cfgIdleMs)) && Number(cfgIdleMs) >= 1;
     agyPool ||= new AgyWorkerPool({
       store: agyStore,
       baseDir: resolveAgyHomesDir(config),
@@ -408,6 +410,7 @@ export function createProxyServer(
       agyCommand: resolveAgyCommand(config),
       maxQueued: config.agy?.maxQueued ?? 64,
       maxQueuedPerClient: config.agy?.maxQueuedPerClient ?? 8,
+      ...(validIdleMs ? { idleMs: Number(cfgIdleMs) } : {}),
       ...(Number.isSafeInteger(config.agy?.portFrom) ? { portFrom: config.agy.portFrom } : {}),
       ...(typeof config.agy?.persistent === "boolean" ? { persistent: config.agy.persistent } : {}),
       ...(typeof config.agy?.persistentMode === "string" ? { persistentMode: config.agy.persistentMode } : {}),
@@ -415,8 +418,8 @@ export function createProxyServer(
       ...(Number.isSafeInteger(config.agy?.maxSessions) ? { maxSessions: config.agy.maxSessions } : {}),
     });
     agyAffinity ||= hooks.agyAffinity || new AgyStickyAffinityCache({
-      maxEntries: config.agy?.affinityMaxEntries ?? 1024,
-      ttlMs: config.agy?.affinityTtlMs ?? 300_000,
+      maxEntries: config.agy?.affinityMaxEntries ?? DEFAULT_AFFINITY_MAX_ENTRIES,
+      ttlMs: config.agy?.affinityTtlMs ?? DEFAULT_AFFINITY_TTL_MS,
     });
     agyModelCatalog ||= new AgyAccountModelCatalog({
       run: createAgyModelsRunner(config),
@@ -436,7 +439,9 @@ export function createProxyServer(
       });
       if (!hooks.agyChecks && config.agy?.checksEnabled !== false) agyChecks.start();
     }
-    return { store: agyStore, pool: agyPool, catalog: agyModelCatalog, affinity: agyAffinity };
+    const result = { store: agyStore, pool: agyPool, catalog: agyModelCatalog, affinity: agyAffinity };
+    hooks.onAgyEnsure?.(result);
+    return result;
   };
   const ensureAgyIfEnabled = () => (agyDisabled() ? null : ensureAgy());
   const getAgyModelCatalog = () => (agyDisabled() ? null : ensureAgy().catalog);

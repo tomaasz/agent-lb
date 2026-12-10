@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AgyStickyAffinityCache,
+  DEFAULT_AFFINITY_MAX_ENTRIES,
+  DEFAULT_AFFINITY_TTL_MS,
   deriveAgySessionHeader,
   handleAgyCompletion,
   isAttributedClient,
@@ -854,7 +856,7 @@ describe('Domain 8: AgyWorkerPool HERMES_AGY_PERSISTENT* & portFrom allowlisted 
 
     const basePort = 23_000 + Math.floor(Math.random() * 1500);
 
-    // 1. Default pool config (persistent=true, mode='pool', idle=300, maxSessions=4)
+    // 1. Default pool config (persistent=true, mode='pool', idle=900, maxSessions=8)
     const poolDefault = new AgyWorkerPool({
       store,
       baseDir: path.join(dir, 'homes-default'),
@@ -871,8 +873,8 @@ describe('Domain 8: AgyWorkerPool HERMES_AGY_PERSISTENT* & portFrom allowlisted 
       const env1 = await (await fetch(`http://127.0.0.1:${lease1.port}/health`)).json();
       assert.equal(env1.HERMES_AGY_PERSISTENT, '1');
       assert.equal(env1.HERMES_AGY_PERSISTENT_MODE, 'pool');
-      assert.equal(env1.HERMES_AGY_SESSION_IDLE_SECONDS, '300');
-      assert.equal(env1.HERMES_AGY_MAX_SESSIONS, '4');
+      assert.equal(env1.HERMES_AGY_SESSION_IDLE_SECONDS, '900');
+      assert.equal(env1.HERMES_AGY_MAX_SESSIONS, '8');
       assert.equal(env1.AGENT_LB_API_KEY, null);
       assert.equal(env1.AGYBRIDGE_TOKEN_SET, true);
     } finally {
@@ -932,5 +934,90 @@ describe('Domain 8: AgyWorkerPool HERMES_AGY_PERSISTENT* & portFrom allowlisted 
       lease3.release();
       poolInvalid.stopAll();
     }
+  });
+});
+
+describe('Phase 17 COPT-01 TTL and capacity defaults', () => {
+  it('AgyStickyAffinityCache defaults to 1_800_000ms TTL and 1024-entry LRU cap', () => {
+    assert.equal(DEFAULT_AFFINITY_TTL_MS, 1_800_000);
+    assert.equal(DEFAULT_AFFINITY_MAX_ENTRIES, 1024);
+
+    let clock = 10_000;
+    const cache = new AgyStickyAffinityCache({ now: () => clock });
+    assert.equal(cache.ttlMs, 1_800_000);
+    assert.equal(cache.maxEntries, 1024);
+
+    cache.set('k-ttl', { accountId: 'acct-1', clientId: 'hermes', model: 'gemini-4-hydrogen-low', sessionHash: 'h1' });
+    clock += 1_799_999;
+    assert.equal(cache.get('k-ttl')?.accountId, 'acct-1');
+    clock += 1;
+    assert.equal(cache.get('k-ttl'), null);
+
+    const lru = new AgyStickyAffinityCache({ now: () => clock });
+    for (let i = 0; i < 1025; i++) {
+      lru.set(`k-${i}`, { accountId: `acct-${i}` });
+    }
+    assert.equal(lru.size, 1024);
+    assert.equal(lru.get('k-0'), null);
+    assert.equal(lru.get('k-1')?.accountId, 'acct-1');
+    assert.equal(lru.get('k-1024')?.accountId, 'acct-1024');
+  });
+
+  it('AgyWorkerPool defaults to idleMs=1_800_000, sessionIdleSeconds=900, maxSessions=8', (t) => {
+    const prevIdle = process.env.HERMES_AGY_SESSION_IDLE_SECONDS;
+    const prevMax = process.env.HERMES_AGY_MAX_SESSIONS;
+    delete process.env.HERMES_AGY_SESSION_IDLE_SECONDS;
+    delete process.env.HERMES_AGY_MAX_SESSIONS;
+    t.after(() => {
+      if (prevIdle === undefined) delete process.env.HERMES_AGY_SESSION_IDLE_SECONDS;
+      else process.env.HERMES_AGY_SESSION_IDLE_SECONDS = prevIdle;
+      if (prevMax === undefined) delete process.env.HERMES_AGY_MAX_SESSIONS;
+      else process.env.HERMES_AGY_MAX_SESSIONS = prevMax;
+    });
+
+    const pool = new AgyWorkerPool({ store: null });
+    assert.equal(pool.idleMs, 1_800_000);
+    assert.equal(pool.sessionIdleSeconds, 900);
+    assert.equal(pool.maxSessions, 8);
+  });
+
+  it('server.js ensureAgy() uses DEFAULT_AFFINITY_TTL_MS (1_800_000) and forwards config.agy.idleMs', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-p17-srv-'));
+    const accountsFile = path.join(dir, 'accounts.json');
+    const store = new AgyAccountStore(accountsFile);
+    const servers = [];
+    t.after(async () => {
+      for (const s of servers) {
+        await new Promise((resolve) => s.close(() => resolve()));
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+
+    // 1. Omitting affinityTtlMs and idleMs inherits Phase 17 1_800_000 defaults
+    let capturedDefault = null;
+    const srvDefault = createProxyServer(
+      new AccountManager([]),
+      { agy: { accountsPath: accountsFile, checksEnabled: false }, proxy: { apiKey: 'k' } },
+      { agyStore: store, onAgyEnsure: (rt) => { capturedDefault = rt; } },
+    );
+    servers.push(srvDefault);
+    await new Promise((resolve) => srvDefault.listen(0, '127.0.0.1', resolve));
+    assert.ok(capturedDefault, 'ensureAgy should run on listening');
+    assert.equal(capturedDefault.affinity.ttlMs, 1_800_000);
+    assert.equal(capturedDefault.affinity.maxEntries, 1024);
+    assert.equal(capturedDefault.pool.idleMs, 1_800_000);
+
+    // 2. Explicit config.agy.idleMs and affinityTtlMs are forwarded cleanly
+    let capturedCustom = null;
+    const srvCustom = createProxyServer(
+      new AccountManager([]),
+      { agy: { accountsPath: accountsFile, checksEnabled: false, idleMs: 45_000, affinityTtlMs: 60_000 }, proxy: { apiKey: 'k' } },
+      { agyStore: store, onAgyEnsure: (rt) => { capturedCustom = rt; } },
+    );
+    servers.push(srvCustom);
+    await new Promise((resolve) => srvCustom.listen(0, '127.0.0.1', resolve));
+    assert.ok(capturedCustom, 'ensureAgy should run on listening for custom config');
+    assert.equal(capturedCustom.pool.idleMs, 45_000);
+    assert.equal(capturedCustom.affinity.ttlMs, 60_000);
   });
 });

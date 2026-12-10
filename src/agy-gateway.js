@@ -129,8 +129,8 @@ const AGY_SESSION_HEADERS = ['x-agy-session', 'x-session-id', 'x-claude-code-ses
 const AGY_BODY_SESSION_KEYS = ['hermes_session_id', 'session_id', 'prompt_cache_key'];
 const PREFIX_FALLBACK_MIN_CHARS = 2048;
 const PREFIX_FALLBACK_MAX_CHARS = 8192;
-const DEFAULT_AFFINITY_MAX_ENTRIES = 1024;
-const DEFAULT_AFFINITY_TTL_MS = 300_000;
+export const DEFAULT_AFFINITY_MAX_ENTRIES = 1024;
+export const DEFAULT_AFFINITY_TTL_MS = 1_800_000;
 
 function finiteNonNegInt(value) {
   if (typeof value === 'boolean' || value === null || value === undefined || value === '') return null;
