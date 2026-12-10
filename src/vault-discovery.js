@@ -46,7 +46,7 @@ export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts 
   const { summary, secret } = classified;
   const emailLower = summary.email ? String(summary.email).trim().toLowerCase() : null;
 
-  if (summary.provider === 'agy') {
+  const findInAgy = () => {
     for (const acc of agyAccounts || []) {
       if (!acc) continue;
       const byRef = acc.vaultRef?.itemId && summary.itemId && acc.vaultRef.itemId === summary.itemId;
@@ -67,7 +67,11 @@ export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts 
         };
       }
     }
-    return { inPool: false, poolType: null, accountId: null, accountName: null, needsAttention: false, matchReason: null };
+    return null;
+  };
+
+  if (summary.provider === 'agy') {
+    return findInAgy() || { inPool: false, poolType: null, accountId: null, accountName: null, needsAttention: false, matchReason: null };
   }
 
   for (const acc of poolAccounts || []) {
@@ -76,7 +80,10 @@ export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts 
     if (summary.provider !== 'unknown' && accProvider !== summary.provider) continue;
 
     const byRef = acc.vaultRef?.itemId && summary.itemId && acc.vaultRef.itemId === summary.itemId;
-    const byEmail = emailLower && typeof acc.email === 'string' && acc.email.trim().toLowerCase() === emailLower;
+    const accEmail = typeof acc.email === 'string' && acc.email.trim()
+      ? acc.email.trim().toLowerCase()
+      : (typeof acc.name === 'string' && acc.name.includes('@') ? acc.name.trim().toLowerCase() : null);
+    const byEmail = Boolean(emailLower && accEmail && accEmail === emailLower);
     const accFp = secretFingerprint(acc.apiKey || acc.accessToken || acc.credential || acc.refreshToken || null);
     const byFp = Boolean(secret.fingerprint && accFp && secret.fingerprint === accFp);
 
@@ -100,6 +107,11 @@ export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts 
         matchReason: byRef ? 'vault_ref' : (byFp ? 'secret_fingerprint' : 'email'),
       };
     }
+  }
+
+  if (summary.provider === 'unknown' && emailLower) {
+    const agyMatch = findInAgy();
+    if (agyMatch) return agyMatch;
   }
 
   return { inPool: false, poolType: null, accountId: null, accountName: null, needsAttention: false, matchReason: null };
