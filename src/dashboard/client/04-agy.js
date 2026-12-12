@@ -572,11 +572,12 @@
       ? agyDiagnosticRestricted(a)
       : Boolean(diagStatus && ['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation'].indexOf(diagStatus) >= 0);
     var isRestricted = isDiagRestricted || Boolean(a.health && a.health.requiresReview);
+    var catalogUnavailable = Boolean(a.modelCatalog && a.modelCatalog.error && !(a.modelCatalog.models || []).length);
     var activeModelBlocks = Object.keys(a.modelQuotas || {}).filter(function (m) { return a.modelQuotas[m] > now; });
     var isQuotaBlocked = spent || status === 'quota' || status === 'modelQuota' || activeModelBlocks.length > 0;
     var cardStateClass = !a.enabled
       ? ' account-disabled'
-      : (isRestricted || status === 'error')
+      : (isRestricted || status === 'error' || catalogUnavailable)
         ? ' card-unhealthy'
         : (isQuotaBlocked || status === 'cooldown')
           ? ' card-quota-exhausted'
@@ -651,9 +652,9 @@
       titleGroup.appendChild(el('span', 'badge throttled', agyT('Limit', 'Quota')));
     } else if (status === 'cooldown') {
       titleGroup.appendChild(el('span', 'badge throttled', agyT('Błąd', 'Error')));
-    } else if (status === 'error') {
+    } else if (status === 'error' || catalogUnavailable) {
       titleGroup.appendChild(el('span', 'badge error', agyT('Błąd', 'Error')));
-    } else if (status === 'verified' || (a.diagnostics && a.diagnostics.status === 'available') || a.lastSuccessAt) {
+    } else if (status === 'verified') {
       titleGroup.appendChild(el('span', 'badge active', agyT('SPRAWNE', 'HEALTHY')));
     } else {
       titleGroup.appendChild(el('span', 'badge', agyT('Niezweryfikowane', 'Unverified')));
@@ -673,7 +674,7 @@
       nextBadge.title = agyT('Konto, które routing wybierze jako następne (szacunek z danych na dashboardzie)', 'Account routing will pick next (estimated from dashboard data)');
       titleGroup.appendChild(nextBadge);
     }
-    if (a.enabled && !isRestricted && a.modelCatalog && !(a.modelCatalog.models && a.modelCatalog.models.length) && a.modelCatalog.error) {
+    if (a.enabled && !isRestricted && catalogUnavailable) {
       var noCatalogBadge = el('span', 'badge throttled', agyT('Brak katalogu', 'No catalog'));
       noCatalogBadge.title = agyT('Błąd odczytu katalogu modeli (proxy pomija konto): ', 'Model catalog error (proxy skips this account): ') + a.modelCatalog.error;
       titleGroup.appendChild(noCatalogBadge);
@@ -717,7 +718,7 @@
     if (a.diagnostics) {
       var diagnostic = el('div', 'agy-diag');
       var labels = {
-        available: agyT('Lista modeli pobrana', 'Model list retrieved'),
+        available: agyT('Lista diagnostyczna Google pobrana', 'Google diagnostic list retrieved'),
         forbidden: agyT('Odmowa dostępu Google', 'Google access denied'),
         validation_required: agyT('Wymagana weryfikacja Google', 'Google verification required'),
         subscription_required: agyT('Wymagana subskrypcja', 'Subscription required'),
@@ -737,12 +738,16 @@
         ['oauth', 'metadata', 'models', 'quotaSummary'].forEach(function (stageKey) {
           var check = a.diagnostics.checks[stageKey];
           if (!check || !check.status || check.status === 'available') return;
-          var statusText = labels[check.status] || check.status;
+          var statusText = stageKey === 'quotaSummary' && check.status === 'subscription_required'
+            ? agyT('Google nie udostępnił podsumowania limitów', 'Google did not provide the quota summary')
+            : labels[check.status] || check.status;
           var httpPart = typeof check.httpStatus === 'number' ? ' (HTTP ' + check.httpStatus + ')' : '';
           diagnostic.appendChild(el('div', 'dim agy-diag-stage', (stageLabels[stageKey] || stageKey) + ': ' + statusText + httpPart));
         });
       }
-      if (a.diagnostics.status === 'available' && status !== 'verified') diagnostic.appendChild(el('div', 'dim', agyT('Dostęp do listy działa. Aby sprawdzić, czy model odpowiada, kliknij Test.', 'List access works. Click Test to check whether a model responds.')));
+      if (a.diagnostics.status === 'available' && status === 'unknown' && !catalogUnavailable) {
+        diagnostic.appendChild(el('div', 'dim', agyT('Kliknij Test, aby sprawdzić, czy model odpowiada.', 'Click Test to check whether a model responds.')));
+      }
       var modelMeasurement = a.diagnostics.telemetry && a.diagnostics.telemetry.models;
       if (modelMeasurement) diagnostic.appendChild(agyModelReadings(modelMeasurement, a.id));
       var windows = a.diagnostics.telemetry && a.diagnostics.telemetry.quotaSummary;

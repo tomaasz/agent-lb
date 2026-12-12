@@ -83,6 +83,9 @@ test('account cards render Google plan names as text and expose unified test/che
       appendChild(node) { this.children.push(node); }, addEventListener() {},
       setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k]; } };
   }
+  function cardText(node) {
+    return [node.textContent, ...node.children.map(cardText)].filter(Boolean).join(' ');
+  }
   for (const lang of ['pl', 'en']) {
     const controls = [];
     const context = vm.createContext({
@@ -117,9 +120,27 @@ test('account cards render Google plan names as text and expose unified test/che
     account.diagnostics = { status: 'validation_required', checkedAt: Date.now(), validationUrl: 'https://accounts.google.com/verify' };
     const verify = context.renderAgyCard(account, 0, [account.id]);
     assert.ok(verify.children[0].children[0].children.some(n => n.textContent === (lang === 'pl' ? 'Wymaga weryfikacji' : 'Verification Needed')));
-    account.diagnostics = { status: 'available', checkedAt: Date.now() };
+    account.diagnostics = {
+      status: 'available',
+      checkedAt: Date.now(),
+      checks: { quotaSummary: { status: 'subscription_required', httpStatus: 403 } },
+    };
+    account.lastSuccessAt = Date.now() - 3_600_000;
+    const diagnosticsOnly = context.renderAgyCard(account, 0, [account.id]);
+    assert.ok(diagnosticsOnly.children[0].children[0].children.some(n => n.textContent === (lang === 'pl' ? 'Niezweryfikowane' : 'Unverified')));
+    assert.ok(cardText(diagnosticsOnly).includes(lang === 'pl' ? 'Google nie udostępnił podsumowania limitów (HTTP 403)' : 'Google did not provide the quota summary (HTTP 403)'));
+    context.agyData.events = [{ accountId: account.id, at: Date.now(), outcome: 'success' }];
     const healthy = context.renderAgyCard(account, 0, [account.id]);
     assert.ok(healthy.children[0].children[0].children.some(n => n.textContent === (lang === 'pl' ? 'SPRAWNE' : 'HEALTHY')));
+    account.modelCatalog = { models: [], error: 'Account is not eligible for Antigravity' };
+    const noCatalog = context.renderAgyCard(account, 0, [account.id]);
+    const noCatalogBadges = noCatalog.children[0].children[0].children;
+    assert.ok(noCatalogBadges.some(n => n.textContent === (lang === 'pl' ? 'Brak katalogu' : 'No catalog')));
+    assert.ok(noCatalogBadges.every(n => n.textContent !== (lang === 'pl' ? 'SPRAWNE' : 'HEALTHY')));
+    assert.ok(!cardText(noCatalog).includes(lang === 'pl' ? 'Kliknij Test, aby sprawdzić' : 'Click Test to check'));
+    assert.ok(noCatalog.className.includes('card-unhealthy'));
+    delete account.modelCatalog;
+    context.agyData.events = [];
     account.diagnostics = null;
     account.subscription = { name: '<img src=x onerror=alert(1)>', id: 'future-tier' };
     const named = context.renderAgyCard(account, 0, ['agy-123456789abc']);
