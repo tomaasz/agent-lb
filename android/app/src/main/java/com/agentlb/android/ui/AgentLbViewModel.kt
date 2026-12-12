@@ -129,6 +129,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
 
     private var pollingJob: Job? = null
     private var inspectorJob: Job? = null
+    private var chatJob: Job? = null
     private var updateDownloadJob: Job? = null
 
     private suspend fun <T> fetchOptional(block: suspend () -> T): T? = try {
@@ -212,6 +213,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                     profile.id,
                 )
                 AgentLbWidgetProvider.saveAndUpdate(getApplication(), candidate.serverName, status, agy, serverAlerts)
+                chatJob?.cancel()
                 _uiState.update {
                     it.copy(
                         config = candidate,
@@ -227,6 +229,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         inspectorError = null,
                         inspectorAccountFilter = null,
                         chatEntries = emptyList(),
+                        isSendingChat = false,
                         agyLoginSession = null,
                         poolReloginSession = null,
                         lastUpdatedMs = System.currentTimeMillis(),
@@ -256,6 +259,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         inspectorJob?.cancel()
         inspectorJob = null
         store.saveConfig(updated)
+        chatJob?.cancel()
         _uiState.update {
             it.copy(
                 config = updated,
@@ -269,6 +273,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 inspectorError = null,
                 inspectorAccountFilter = null,
                 chatEntries = emptyList(),
+                isSendingChat = false,
                 agyLoginSession = null,
                 poolReloginSession = null,
                 connectionError = null,
@@ -296,6 +301,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         if (switched) {
             inspectorJob?.cancel()
             inspectorJob = null
+            chatJob?.cancel()
         }
         _uiState.update {
             it.copy(
@@ -310,6 +316,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 inspectorError = if (switched) null else it.inspectorError,
                 inspectorAccountFilter = if (switched) null else it.inspectorAccountFilter,
                 chatEntries = if (switched) emptyList() else it.chatEntries,
+                isSendingChat = if (switched) false else it.isSendingChat,
                 agyLoginSession = if (switched) null else it.agyLoginSession,
                 poolReloginSession = if (switched) null else it.poolReloginSession,
                 snackbarMessage = "Usunięto profil serwera",
@@ -323,6 +330,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         pollingJob = null
         inspectorJob?.cancel()
         inspectorJob = null
+        chatJob?.cancel()
         store.clearAllCredentials()
         FleetMonitorWorker.syncSchedule(getApplication(), false)
         AgentLbWidgetProvider.updateAllWidgets(getApplication(), null)
@@ -831,12 +839,12 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(poolReloginSession = null, isPoolReloginBusy = false) }
     }
 
-    fun sendChat(provider: String, account: String?, model: String?, message: String) {
+    fun sendChat(provider: String, account: String?, model: String?, effort: String?, message: String) {
         val config = _uiState.value.config
         val trimmed = message.trim()
         if (!config.isConfigured || trimmed.isBlank() || _uiState.value.isSendingChat) return
 
-        viewModelScope.launch {
+        chatJob = viewModelScope.launch {
             _uiState.update { it.copy(isSendingChat = true) }
             try {
                 val response = api.sendTestChat(
@@ -846,6 +854,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         account = account?.takeIf { it.isNotBlank() },
                         model = model?.takeIf { it.isNotBlank() },
                         message = trimmed,
+                        effort = effort,
                     ),
                 )
                 val entry = ChatEntry(

@@ -63,6 +63,17 @@ private data class UsersResponse(val ok: Boolean, val users: List<ManagedUser>)
 @Serializable
 private data class UserAuditResponse(val ok: Boolean, val auditLog: List<UserAuditEvent>)
 
+@Serializable
+private data class StationKeyList(val keys: List<StationKey>)
+
+@Serializable
+private data class StationKey(val name: String)
+
+internal suspend fun AgentLbApiClient.fetchStationNames(config: ServerConfig): List<String> {
+    val result = json.decodeFromString<StationKeyList>(executeAdminRequest(config, "/agent-lb/api/keys"))
+    return result.keys.map { it.name }.filter { it.isNotBlank() }.distinct()
+}
+
 internal suspend fun AgentLbApiClient.fetchUsers(config: ServerConfig): List<ManagedUser> {
     val result = json.decodeFromString<UsersResponse>(executeAdminRequest(config, USERS_PATH))
     if (!result.ok) throw IOException("Nie udało się pobrać użytkowników.")

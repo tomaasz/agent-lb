@@ -44,6 +44,9 @@ class AgentLbApiClient(
         return json.decodeFromString(body)
     }
 
+    suspend fun fetchChatModels(config: ServerConfig): List<ChatModel> =
+        json.decodeFromString<ChatModelCatalog>(executeAdminRequest(config, "/v1/models")).data
+
     suspend fun fetchAlerts(config: ServerConfig): AlertsResponse {
         val body = executeGet(config, "/api/alerts")
         return json.decodeFromString(body)

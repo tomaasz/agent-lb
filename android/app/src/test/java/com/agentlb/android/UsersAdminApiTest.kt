@@ -6,6 +6,7 @@ import com.agentlb.android.core.ServerProfile
 import com.agentlb.android.core.UserRole
 import com.agentlb.android.core.createUser
 import com.agentlb.android.core.deleteUser
+import com.agentlb.android.core.fetchStationNames
 import com.agentlb.android.core.fetchUserAudit
 import com.agentlb.android.core.fetchUsers
 import com.agentlb.android.core.resetUserPassword
@@ -67,6 +68,16 @@ class UsersAdminApiTest {
         assertEquals("Ania", login.target)
         assertEquals("Ania", login.actor)
         assertEquals(1800000000000L, login.timestamp)
+    }
+
+    @Test
+    fun readsStationNamesFromMaskedKeyList() = runTest {
+        val api = api { request ->
+            assertEquals("GET", request.method)
+            assertEquals("/agent-lb/api/keys", request.url.encodedPath)
+            """{"ok":true,"keys":[{"name":"Laptop","maskedKey":"••••"},{"name":"Telefon"},{"name":"Laptop"}]}"""
+        }
+        assertEquals(listOf("Laptop", "Telefon"), api.fetchStationNames(config))
     }
 
     @Test
