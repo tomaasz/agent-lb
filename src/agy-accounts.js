@@ -318,6 +318,30 @@ const KNOWN_AGY_LABEL_NAMES = {
   free: 'Google AI Free',
 };
 
+// loadCodeAssist reports the same name for both Ultra tiers.
+// Observed on both plans: https://github.com/farion1231/cc-switch/pull/9319
+const AGY_ULTRA_PLAN_NAMES = new Map([
+  ['g1-ultra-lite-tier', 'Google AI Ultra 5x'],
+  ['g1-ultra-tier', 'Google AI Ultra 20x'],
+]);
+
+function publicAgySubscription(subscription) {
+  const tier = normalizeAgySubscription(subscription);
+  return tier ? {
+    ...tier,
+    name: AGY_ULTRA_PLAN_NAMES.get(tier.id) ?? tier.name,
+    updatedAt: subscription.updatedAt || null,
+  } : null;
+}
+
+function publicAgyDiagnostics(diagnostics) {
+  const telemetry = diagnostics?.telemetry;
+  const plan = telemetry?.plan;
+  const name = AGY_ULTRA_PLAN_NAMES.get(plan?.data?.tierId);
+  if (!name) return diagnostics || null;
+  return { ...diagnostics, telemetry: { ...telemetry, plan: { ...plan, data: { ...plan.data, name } } } };
+}
+
 function subscriptionFromPlan(planData, existingSub) {
   if (!planData || typeof planData !== 'object') return null;
   const id = typeof planData.tierId === 'string' && planData.tierId.trim() ? planData.tierId.trim() : null;
@@ -1028,12 +1052,12 @@ export class AgyAccountStore {
       usage: a.usage || null,
       health: a.health ? { ...a.health } : null,
       modelQuotas: a.modelQuotas || {},
-      subscription: a.subscription ? { ...normalizeAgySubscription(a.subscription), updatedAt: a.subscription.updatedAt || null } : null,
+      subscription: publicAgySubscription(a.subscription),
       stats: a.stats || { requests: 0, inputTokens: 0, outputTokens: 0, lastAt: null },
       burnRate: this.burnTracker.ratesForAccount(a.id, now),
       usedBy: (usedBy[a.id] || []).sort(),
       activeLeases: (activeLeases[a.id] || []).sort((x, y) => (y.at || 0) - (x.at || 0)),
-      diagnostics: (includeCliQuota ? diagnosticsWithCliQuota(a.diagnostics, now) : a.diagnostics) || null,
+      diagnostics: publicAgyDiagnostics(includeCliQuota ? diagnosticsWithCliQuota(a.diagnostics, now) : a.diagnostics),
       nextCheckAt: a.nextCheckAt || null,
       failures: a.failures || 0,
     }));

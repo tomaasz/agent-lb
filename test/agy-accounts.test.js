@@ -80,6 +80,34 @@ console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: 
 });
 
 describe('AGY account store', () => {
+  it('displays the Ultra variant from the exact tier ID in both public plan readings', (t) => {
+    const dir = tmpDir();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const now = 1_800_000_000_000;
+    const store = new AgyAccountStore(path.join(dir, 'agy.json'), () => now);
+    for (const [tierId, name, displayName] of [
+      ['g1-ultra-lite-tier', 'Google AI Ultra', 'Google AI Ultra 5x'],
+      ['g1-ultra-tier', 'Google AI Ultra', 'Google AI Ultra 20x'],
+      ['unknown-ultra-tier', 'Google AI Ultra', 'Google AI Ultra'],
+      ['g1-pro-tier', 'Google AI Pro', 'Google AI Pro'],
+    ]) {
+      const { id } = store.upsert(agyToken(`${tierId}@example.com`, tierId));
+      assert.ok(store.setSubscription(id, { id: tierId, name }));
+      assert.equal(store.list().find(a => a.id === id).subscription.name, displayName);
+
+      const credits = [{ type: 'GOOGLE_ONE_AI', amount: '25000' }];
+      assert.ok(store.applyDiagnostics(id, store.snapshot(id).version, {
+        status: 'available',
+        checkedAt: now,
+        telemetry: { plan: { observedAt: now, data: { tierId, name, credits } } },
+      }));
+      const account = store.list({ includeCliQuota: true }).find(a => a.id === id);
+      assert.deepEqual(account.subscription, { id: tierId, name: displayName, updatedAt: now });
+      assert.deepEqual(account.diagnostics.telemetry.plan.data, { tierId, name: displayName, credits });
+      assert.equal(store.catalogAccounts().find(a => a.id === id).subscription.name, name);
+    }
+  });
+
   it('keeps the manual CLI reading for display across scheduled checks and drops it at reset', (t) => {
     const dir = tmpDir();
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
