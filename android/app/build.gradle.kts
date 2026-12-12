@@ -12,8 +12,8 @@ android {
         applicationId = "com.agentlb.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.5.1"
+        versionCode = 9
+        versionName = "1.5.2"
 
         val githubRepo = (System.getenv("ANDROID_GITHUB_REPO") ?: "tomaasz/agent-lb").trim()
         require(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$").matches(githubRepo)) {
