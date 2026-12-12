@@ -20,7 +20,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -34,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.agentlb.android.core.AlertSeverity
+import com.agentlb.android.core.InspectorAccountFilter
 import com.agentlb.android.core.InspectorEvent
 import com.agentlb.android.core.ServerAlertRule
 import com.agentlb.android.ui.theme.AgentLbColors
@@ -54,7 +54,7 @@ private enum class InspectorQuickFilter(val label: String) {
 @Composable
 fun InspectorScreen(
     state: AgentLbUiState,
-    onClearAccountFilter: () -> Unit,
+    onSelectAccount: (InspectorAccountFilter?) -> Unit,
     onRefresh: () -> Unit,
 ) {
     var activeFilterName by rememberSaveable { mutableStateOf(InspectorQuickFilter.ALL.name) }
@@ -63,6 +63,17 @@ fun InspectorScreen(
     }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var expandedEventId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val selectedAccount = state.inspectorAccountFilter
+    val accountOptions = remember(state.status, state.agy, selectedAccount) {
+        val pool = state.status?.accounts.orEmpty().filter { it.stableId.isNotBlank() }.map {
+            InspectorAccountFilter(it.id.orEmpty(), it.name, it.provider)
+        }
+        val agy = state.agy?.accounts.orEmpty().filter { it.id.isNotBlank() }.map {
+            InspectorAccountFilter(it.id, it.displayName, "agy")
+        }
+        (listOf(null) + pool + agy + listOf(selectedAccount)).distinct()
+    }
 
     val firingRules = remember(state.serverAlerts) {
         state.serverAlerts?.alerts.orEmpty().filter { it.firing }
@@ -155,19 +166,25 @@ fun InspectorScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = AgentLbColors.TextMuted,
                         )
-                        state.inspectorAccountFilter?.let { filter ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "Konto: ${filter.name.ifBlank { filter.id }}",
-                                    modifier = Modifier.weight(1f),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                                TextButton(onClick = onClearAccountFilter) { Text("Usuń filtr") }
-                            }
-                        }
+                        SelectionMenu(
+                            label = "Konto",
+                            selected = selectedAccount,
+                            options = accountOptions,
+                            optionLabel = { filter ->
+                                if (filter == null) "Wszystkie konta"
+                                else {
+                                    val providerLabel = when (filter.provider) {
+                                        "anthropic" -> "Claude"
+                                        "codex" -> "Codex"
+                                        "agy" -> "AGY"
+                                        else -> filter.provider
+                                    }
+                                    "$providerLabel · ${filter.name.ifBlank { filter.id }}"
+                                }
+                            },
+                            onSelect = onSelectAccount,
+                            enabled = accountOptions.size > 1,
+                        )
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },

@@ -54,6 +54,7 @@ import com.agentlb.android.core.UserAuditEvent
 import com.agentlb.android.core.UserRole
 import com.agentlb.android.core.createUser
 import com.agentlb.android.core.deleteUser
+import com.agentlb.android.core.fetchStationNames
 import com.agentlb.android.core.fetchUserAudit
 import com.agentlb.android.core.fetchUsers
 import com.agentlb.android.core.resetUserPassword
@@ -204,7 +205,11 @@ private fun UsersAdminContent(config: ServerConfig, api: AgentLbApiClient, onBac
     }
 
     if (creating) {
-        UserFormDialog(user = null, onDismiss = { creating = false }) { username, password, role, station, _ ->
+        UserFormDialog(
+            user = null,
+            fetchStations = { api.fetchStationNames(config) },
+            onDismiss = { creating = false },
+        ) { username, password, role, station, _ ->
             creating = false
             runAction(
                 success = "Dodano użytkownika.",
@@ -217,7 +222,11 @@ private fun UsersAdminContent(config: ServerConfig, api: AgentLbApiClient, onBac
     selectedAction?.let { (user, action) ->
         val dismiss = { selectedAction = null }
         when (action) {
-            UserAction.EDIT -> UserFormDialog(user, dismiss) { _, _, role, station, disabled ->
+            UserAction.EDIT -> UserFormDialog(
+                user = user,
+                fetchStations = { api.fetchStationNames(config) },
+                onDismiss = dismiss,
+            ) { _, _, role, station, disabled ->
                 dismiss()
                 runAction(
                     success = "Zapisano zmiany.",
@@ -338,6 +347,7 @@ private fun UserAuditRow(event: UserAuditEvent) {
 @Composable
 private fun UserFormDialog(
     user: ManagedUser?,
+    fetchStations: suspend () -> List<String>,
     onDismiss: () -> Unit,
     onSubmit: (String, String, UserRole, String, Boolean) -> Unit,
 ) {
@@ -346,6 +356,17 @@ private fun UserFormDialog(
     var role by remember { mutableStateOf(user?.role ?: UserRole.VIEWER) }
     var station by remember { mutableStateOf(user?.clientName.orEmpty()) }
     var disabled by remember { mutableStateOf(user?.disabled ?: false) }
+    var stations by remember { mutableStateOf<List<String>?>(null) }
+    var stationLoadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        try {
+            stations = fetchStations()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            stationLoadFailed = true
+        }
+    }
     val login = username.trim()
     val stationName = station.trim()
     val canSubmit = if (user == null) {
@@ -384,14 +405,31 @@ private fun UserFormDialog(
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = station,
-                    onValueChange = { station = it },
-                    label = { Text("Nazwa stacji (opcjonalnie)") },
-                    supportingText = { Text("Podaj nazwę istniejącej stacji.") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (stationLoadFailed) {
+                    OutlinedTextField(
+                        value = station,
+                        onValueChange = { station = it },
+                        label = { Text("Nazwa stacji (opcjonalnie)") },
+                        supportingText = { Text("Nie udało się pobrać listy. Możesz wpisać nazwę istniejącej stacji.") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    val stationOptions = (listOf("", user?.clientName.orEmpty()) + stations.orEmpty()).distinct()
+                    SelectionMenu(
+                        label = "Powiązana stacja",
+                        selected = station,
+                        options = stationOptions,
+                        optionLabel = { it.ifBlank { "Brak" } },
+                        onSelect = { station = it },
+                        enabled = stations != null && stationOptions.size > 1,
+                        supportingText = when {
+                            stations == null -> "Pobieranie listy stacji…"
+                            stationOptions.size == 1 -> "Brak stacji na serwerze."
+                            else -> null
+                        },
+                    )
+                }
                 if (user != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Switch(checked = !disabled, onCheckedChange = { disabled = !it },
