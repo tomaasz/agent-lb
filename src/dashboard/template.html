@@ -452,6 +452,19 @@
               </div>
             </div>
           </details>
+          <div class="agy-pool-toolbar" id="agyPoolToolbar">
+            <label class="agy-tier-select-wrap" for="selAgyTierRouting">
+              <span class="agy-tier-select-lbl" data-i18n="agyTierRoutingLabel">Routing tierów</span>
+              <select id="selAgyTierRouting" class="v23-select agy-tier-select" aria-label="Routing tierów AGY" data-i18n-aria-label="agyTierRoutingAria">
+                <option value="list_order" data-i18n="agyTierModeList">Kolejność listy</option>
+                <option value="preserve_ultra" data-i18n="agyTierModePreserveUltra">Chroń Ultra (lekkie → Plus/Pro)</option>
+              </select>
+            </label>
+            <div class="agy-pool-toolbar-actions">
+              <button class="btn btn-xs" id="btnAgyLiveVerifyPool" type="button" title="Uruchom test generacji (-low) na całej puli, aby wykryć ciche bany ToS" data-i18n-title="agyLiveVerifyPoolTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-flask"></use></svg><span class="btn-label" data-i18n="agyLiveVerifyPoolBtn">Test puli (ToS)</span></button>
+              <button class="btn btn-xs btn-bad is-hidden" id="btnAgyRemoveBanned" type="button" title="Usuń wszystkie konta z blokadą regulaminową Google (ToS)" data-i18n-title="agyRemoveBannedTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trash"></use></svg><span class="btn-label" id="btnAgyRemoveBannedLabel" data-i18n="agyRemoveBannedBtn">Usuń zbanowane</span></button>
+            </div>
+          </div>
           <div class="account-list" id="listAgy" data-provider="agy"></div>
         </div>
       </div>
@@ -1922,6 +1935,12 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
               <button class="btn btn-accent" id="btnAgySubmitCode" type="button" data-i18n="agySubmit">Zaloguj</button>
             </div></li>
         </ol>
+        <div class="agy-verify-live-wrap">
+          <label class="quick-check-label" for="chkAgyVerifyLive">
+            <input id="chkAgyVerifyLive" type="checkbox" checked>
+            <span data-i18n="agyVerifyLiveOpt">Sprawdź generację (-low) po zalogowaniu (wykrywa ciche bany ToS)</span>
+          </label>
+        </div>
         <div class="agy-countdown"><span data-i18n="agyTimeLeft">Pozostało:</span> <b id="agyLoginCountdown">60</b> s</div>
       </div>
       <div id="agyLoginResult" class="mt-3" role="status" aria-live="polite" style="display:none;"></div>
