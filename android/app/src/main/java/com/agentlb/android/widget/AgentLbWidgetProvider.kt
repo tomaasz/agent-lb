@@ -182,14 +182,16 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
             return views
         }
 
+        internal fun capacityLineVisible(snapshot: WidgetSnapshot): Boolean {
+            return !capacityLine(snapshot.remaining5hPct, snapshot.remaining24hPct, snapshot.enabledAccounts).hidden
+        }
+
         private fun bindCapacityLine(context: Context, views: RemoteViews, snapshot: WidgetSnapshot) {
-            val activeName = SecureCredentialStore(context).loadConfig().serverName
-            val line = capacityLine(snapshot.remaining5hPct, snapshot.remaining24hPct, snapshot.enabledAccounts)
-            val wrongProfile = snapshot.serverName != activeName
-            if (line.hidden || wrongProfile) {
+            if (!capacityLineVisible(snapshot)) {
                 views.setViewVisibility(R.id.widget_capacity, View.GONE)
                 return
             }
+            val line = capacityLine(snapshot.remaining5hPct, snapshot.remaining24hPct, snapshot.enabledAccounts)
             val styled = SpannableString(line.text)
             styled.setSpan(
                 ForegroundColorSpan(Color.parseColor(line.fiveHourColorHex)),
