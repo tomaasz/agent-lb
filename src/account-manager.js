@@ -124,7 +124,7 @@ function makeAccount(acct, index) {
     authMode: acct.authMode || null,
     defaultModel: acct.defaultModel || null,
     quotaUrl: acct.quotaUrl || null,
-    allowPrivateUpstream: Boolean(acct.allowPrivateUpstream),
+    allowPrivateUpstream: typeof acct.allowPrivateUpstream === 'boolean' ? acct.allowPrivateUpstream : null,
     byokPricing: acct.byokPricing || null,
     modelMap: acct.modelMap || null,
     // Fields to drop from request bodies for this account (third-party upstreams

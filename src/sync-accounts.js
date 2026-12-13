@@ -106,7 +106,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     mgr.quotaUrl = diskAcct.quotaUrl || null;
     mgr.modelMap = diskAcct.modelMap || null;
     mgr.preset = diskAcct.preset || null;
-    mgr.allowPrivateUpstream = Boolean(diskAcct.allowPrivateUpstream);
+    mgr.allowPrivateUpstream = typeof diskAcct.allowPrivateUpstream === 'boolean' ? diskAcct.allowPrivateUpstream : null;
     mgr.byokPricing = diskAcct.byokPricing || null;
     // Mirror onto the memConfig entry: the TUI save stencil rebuilds
     // diskConfig.accounts from config.accounts as `{ ...diskAcct, ...live }`,
