@@ -152,7 +152,7 @@ internal fun promptCacheLine(
     estimatedSavingsUsd: Double? = null,
     cacheBreaks: Int? = null,
     missing: Boolean = false,
-    english: Boolean = Locale.getDefault().language == "en",
+    english: Boolean = false,
 ): String {
     val error = if (english) CACHE_ERROR_EN else CACHE_ERROR_PL
     if (missing || cacheHitPct == null || !cacheHitPct.isFinite()) return error
