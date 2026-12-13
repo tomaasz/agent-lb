@@ -603,7 +603,9 @@ export async function handleVaultControl({
       });
       sendJson(res, 200, { ok: true, ...report });
     } catch (err) {
-      sendJson(res, 502, { ok: false, error: err?.message || 'failed to fetch broker candidates' });
+      const env = vaultHooks.env || process.env;
+      const secrets = [config?.brokerBridge?.apiToken, env?.GEMINI_BROKER_API_TOKEN, env?.AGENT_LB_BROKER_TOKEN].filter(Boolean);
+      sendJson(res, 502, { ok: false, error: sanitizeBrokerError(err?.message || 'failed to fetch broker candidates', secrets) });
     }
     return true;
   }
@@ -657,7 +659,9 @@ export async function handleVaultControl({
           },
         });
       } catch (err) {
-        const msg = sanitizeBrokerError(err?.message || 'broker import failed', config?.brokerBridge?.apiToken ? [config.brokerBridge.apiToken] : []);
+        const env = vaultHooks.env || process.env;
+        const secrets = [config?.brokerBridge?.apiToken, env?.GEMINI_BROKER_API_TOKEN, env?.AGENT_LB_BROKER_TOKEN].filter(Boolean);
+        const msg = sanitizeBrokerError(err?.message || 'broker import failed', secrets);
         const isClientErr = /Invalid broker candidate|not configured|is disabled|missing access_token/i.test(msg);
         sendJson(res, isClientErr ? 400 : 502, { ok: false, error: msg });
         return true;
@@ -750,7 +754,9 @@ export async function handleVaultControl({
             },
           });
         } catch (err) {
-          warnings.push(`broker: ${sanitizeBrokerError(err?.message || 'candidate fetch failed', config?.brokerBridge?.apiToken ? [config.brokerBridge.apiToken] : [])}`);
+          const env = vaultHooks.env || process.env;
+          const secrets = [config?.brokerBridge?.apiToken, env?.GEMINI_BROKER_API_TOKEN, env?.AGENT_LB_BROKER_TOKEN].filter(Boolean);
+          warnings.push(`broker: ${sanitizeBrokerError(err?.message || 'candidate fetch failed', secrets)}`);
         }
       }
     }

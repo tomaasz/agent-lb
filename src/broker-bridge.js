@@ -707,14 +707,19 @@ export async function refreshGoogleOAuthInMemory(rawToken, {
     throw new Error('OAuth payload is missing access_token or refresh_token');
   }
 
-  // Strip client_secret before persisting AGY token shape
-  delete tokenObj.client_secret;
-  delete tokenObj.client_id;
+  // Strictly whitelist OAuth token fields (strips client_secret, client_id, and any rogue broker fields)
+  const cleanToken = {
+    access_token: String(tokenObj.access_token),
+    refresh_token: String(tokenObj.refresh_token),
+    ...(tokenObj.token_type ? { token_type: String(tokenObj.token_type) } : {}),
+    ...(tokenObj.expiry ? { expiry: String(tokenObj.expiry) } : {}),
+    ...(tokenObj.scope ? { scope: String(tokenObj.scope) } : {}),
+  };
 
   const fallbackEmail = normalizePoolEmail(rawToken.id_token_email || rawToken.email || rawToken.account_email);
 
   return {
-    token: tokenObj,
+    token: cleanToken,
     auth_method: rawToken.auth_method || 'consumer',
     ...(rawToken.id_token ? { id_token: rawToken.id_token } : {}),
     ...(rawToken.id_token_email
