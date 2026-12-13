@@ -49,6 +49,10 @@
             android:name=".widget.AgentLbWidgetRefreshReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".work.AlertActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

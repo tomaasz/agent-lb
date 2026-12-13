@@ -69,7 +69,18 @@ class FleetMonitorWorker(
             if (!widgetOnly && config.backgroundAlertsEnabled) {
                 val previousKeys = store.loadAlertSnapshot(profileId)
                 val newAlerts = FleetAlertEvaluator.diffNewAlerts(alerts, previousKeys)
-                AlertNotifier.notifyNewAlerts(applicationContext, newAlerts)
+                val role = if (newAlerts.size == 1 && (newAlerts[0].key.startsWith("pool:") || newAlerts[0].key.startsWith("agy:"))) {
+                    try {
+                        api.fetchSessionRole(config)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                AlertNotifier.notifyNewAlerts(applicationContext, newAlerts, role)
                 val nextKeys = alerts.mapTo(mutableSetOf()) { it.key }
                 if (serverAlerts == null) {
                     previousKeys.filterTo(nextKeys) { it.startsWith("server:") }
