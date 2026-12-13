@@ -5023,7 +5023,6 @@ export function createProxyServer(
             ...(rawDefaultModel ? { defaultModel: rawDefaultModel } : {}),
             ...(normalizedModelMap ? { modelMap: normalizedModelMap } : {}),
             ...(normalizedQuotaUrl ? { quotaUrl: normalizedQuotaUrl } : {}),
-            ...(presetObj ? { preset: presetObj.id } : {}),
             ...(allowPrivateUpstream ? { allowPrivateUpstream: true } : {}),
             ...(normalizedByokPricing ? { byokPricing: normalizedByokPricing } : {}),
           };
@@ -8001,6 +8000,7 @@ export async function forwardRequest(
   let sendBody = body;
   const rawInput = baseEnvelope.parsed ?? sendBody;
   const isChatCompletions = (req.url || "").startsWith("/v1/chat/completions");
+  const chainTargetModel = selection.failoverHop?.targetModel || null;
   if (
     isChatCompletions &&
     servingProvider === "codex" &&
@@ -8011,7 +8011,7 @@ export async function forwardRequest(
     upstreamUrl = `${upstreamFor(account, upstream)}/backend-api/codex/responses`;
     sendBody = translateChatCompletionsToCodexResponses(
       rawInput,
-      ctx.capacityFallbackModel || substitutedModel(
+      ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
         ctx.fallbackPolicy,
         ctx.requestedModel || ctx.model,
         "codex",
@@ -8034,7 +8034,7 @@ export async function forwardRequest(
         upstreamUrl = `${upstreamFor(account, upstream)}/backend-api/codex/responses`;
         const openAIBody = translateAnthropicToOpenAI(
           rawInput,
-          ctx.capacityFallbackModel || substitutedModel(
+          ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
             ctx.fallbackPolicy,
             ctx.requestedModel || ctx.model,
             "codex",
@@ -8042,7 +8042,7 @@ export async function forwardRequest(
         );
         sendBody = translateChatCompletionsToCodexResponses(
           openAIBody,
-          ctx.capacityFallbackModel || substitutedModel(
+          ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
             ctx.fallbackPolicy,
             ctx.requestedModel || ctx.model,
             "codex",
@@ -8059,7 +8059,7 @@ export async function forwardRequest(
         upstreamUrl = `${upstreamFor(account, upstream)}/v1/chat/completions`;
         sendBody = translateAnthropicToOpenAI(
           rawInput,
-          substitutedModel(
+          ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
             ctx.fallbackPolicy,
             ctx.requestedModel || ctx.model,
             "codex",
@@ -8071,7 +8071,7 @@ export async function forwardRequest(
       upstreamUrl = `${upstreamFor(account, upstream)}/v1/messages`;
       sendBody = translateOpenAIToAnthropic(
         rawInput,
-        substitutedModel(
+        ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
           ctx.fallbackPolicy,
           ctx.requestedModel || ctx.model,
           "anthropic",
@@ -8093,10 +8093,6 @@ export async function forwardRequest(
     sendBody === body
       ? baseEnvelope
       : createBodyEnvelope(sendBody, effectiveContentType || "application/json");
-  const chainTargetModel =
-    selection.failoverHop?.targetModel && selection.failoverHop.targetModel !== ctx.requestedModel
-      ? selection.failoverHop.targetModel
-      : null;
   const rewritten = rewriteEnvelopeForAccount(
     attemptEnvelope,
     account,
@@ -8137,7 +8133,7 @@ export async function forwardRequest(
         rewrittenModel,
         {
           accountModelMap:
-            !isCrossProvider && !ctx.capacityFallbackModel
+            (!isCrossProvider || Boolean(selection.failoverHop)) && !ctx.capacityFallbackModel
               ? account.modelMap
               : null,
         },
@@ -8334,7 +8330,10 @@ export async function forwardRequest(
       if (account.upstream) {
         const parsedCustomUpstream = new URL(upstreamUrl);
         const rawHost = parsedCustomUpstream.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-        const isLiteralLoopback = rawHost === "127.0.0.1" || rawHost === "::1";
+        const isLiteralLoopback =
+          !account.preset &&
+          account.allowPrivateUpstream !== false &&
+          (rawHost === "127.0.0.1" || rawHost === "::1");
         try {
           validateByokUpstreamUrl(account.upstream, {
             allowPrivateUpstream: Boolean(account.allowPrivateUpstream) || isLiteralLoopback,
@@ -8690,7 +8689,7 @@ export async function forwardRequest(
         let alt = !ctx.rateLimitHopped
           ? accountManager.pickAlternate(
               excludeFor429,
-              ctx.model,
+              ctx.requestedModel || ctx.model,
               ctx.advisorModel,
               ctx.provider,
               ctx.effectivePolicy || null,
@@ -8946,7 +8945,7 @@ export async function forwardRequest(
       let alt = !ctx.serverErrorHopped
         ? accountManager.pickAlternate(
             excludeFor5xx,
-            ctx.model,
+            ctx.requestedModel || ctx.model,
             ctx.advisorModel,
             ctx.provider,
             ctx.effectivePolicy || null,

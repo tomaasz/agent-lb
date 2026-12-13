@@ -124,7 +124,6 @@ function makeAccount(acct, index) {
     authMode: acct.authMode || null,
     defaultModel: acct.defaultModel || null,
     quotaUrl: acct.quotaUrl || null,
-    preset: acct.preset || null,
     allowPrivateUpstream: Boolean(acct.allowPrivateUpstream),
     byokPricing: acct.byokPricing || null,
     modelMap: acct.modelMap || null,

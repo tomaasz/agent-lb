@@ -11,6 +11,8 @@ import { resolveModelRate } from './cost-estimator.js';
 import { modelGlobMatches } from './model.js';
 import {
   PROVIDER_PRESETS,
+  isGrokAccount,
+  isGrokModel,
   providerOf,
   resolveMappedModel,
 } from './provider.js';
@@ -292,8 +294,13 @@ export function resolveFailoverChainHop({
       if (!acct || acct.disabled) continue;
       if (excluded.has(acct.index)) continue;
       if (!accountMatchesFailoverTarget(acct, target)) continue;
+      if (isGrokAccount(acct) && target !== 'grok' && !isGrokModel(mappedModel)) continue;
       if (hopAccountsFilter && !accountManager._accountMatchesAny?.(acct, hopAccountsFilter)) continue;
       if (allowedProviders && !allowedProviders.includes(providerOf(acct)) && !allowedProviders.includes(target)) continue;
+      const acctEffectiveModel = acct.modelMap && typeof acct.modelMap === 'object'
+        ? resolveMappedModel(mappedModel || '', acct.modelMap)
+        : mappedModel;
+      if (isModelBlocked(acctEffectiveModel, blockedModels)) continue;
       const unavail = typeof accountManager.inspectUnavailableReadOnly === 'function'
         ? accountManager.inspectUnavailableReadOnly(acct, mappedModel, null, { now, policy: null, exclude: excluded })
         : (typeof accountManager.unavailableReason === 'function'

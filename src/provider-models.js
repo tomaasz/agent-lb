@@ -1,7 +1,8 @@
 // Availability comes from each enabled account, never from compatibility metadata.
 import { createHash } from 'node:crypto';
-import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor } from './provider.js';
+import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor, validateByokUpstreamUrl } from './provider.js';
 import { upstreamFetch } from './upstream-fetch.js';
+import { createConnectLookup } from './vault-1password.js';
 
 const TTL_MS = 5 * 60_000;
 const MAX_STALE_MS = 15 * 60_000;
@@ -64,6 +65,21 @@ export class ProviderModelCatalog {
     const provider = providerOf(account);
     const subscription = provider === 'codex' && !isApiKeyAccount(account);
     const base = upstreamFor(account, this.config.upstream).replace(/\/$/, '');
+    let pinnedLookup = null;
+    if (account.upstream) {
+      const rawUp = String(account.upstream).trim();
+      const isLegacyLoopback = !account.preset &&
+        account.allowPrivateUpstream !== false &&
+        /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUp);
+      const safeBase = validateByokUpstreamUrl(rawUp, {
+        allowPrivateUpstream: Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+      });
+      const parsedCustom = new URL(safeBase);
+      pinnedLookup = createConnectLookup({
+        allowPrivateConnect: Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+        protocol: parsedCustom.protocol,
+      });
+    }
     const url = new URL(base + (subscription ? '/backend-api/codex/models' : '/v1/models'));
     if (subscription) url.searchParams.set('client_version', version);
     if (provider === 'anthropic') url.searchParams.set('limit', '100');
@@ -80,8 +96,12 @@ export class ProviderModelCatalog {
     const models = new Map();
     const cursors = new Set();
     for (let page = 0; page < 20; page++) {
-      const response = await this.fetch(url.toString(), { method: 'GET', headers, signal, redirect: 'error' },
-        this.sx, !!this.sx?.useByDefault?.());
+      const response = await this.fetch(
+        url.toString(),
+        { method: 'GET', headers, signal, redirect: 'error', ...(pinnedLookup ? { lookup: pinnedLookup } : {}) },
+        this.sx,
+        !!this.sx?.useByDefault?.(),
+      );
       if (response.status !== 200) {
         await response.body?.cancel?.().catch(() => {});
         const err = new Error('Model catalog request failed');

@@ -420,4 +420,109 @@ describe('Phase 31 — FAIL-31-03: Client Cross-Provider Failover chains, valida
     assert.equal(serialized.includes('SECRET_PROMPT_MUST_NOT_APPEAR_IN_INSPECTOR'), false);
     assert.equal(serialized.includes('sk-ds-secret-fallback'), false);
   });
+
+  it('never routes non-Grok codex failover hops to Grok accounts and skips accounts whose modelMap hits blockedModels', () => {
+    const mgr = new AccountManager([
+      { name: 'grok-xai', type: 'apikey', apiKey: 'xai-secret', priority: 1, provider: 'codex', preset: 'grok', upstream: 'https://api.x.ai' },
+      { name: 'codex-blocked-map', type: 'apikey', apiKey: 'sk-c1', priority: 2, provider: 'codex', modelMap: { '*': 'forbidden-model-x' } },
+      { name: 'codex-clean', type: 'apikey', apiKey: 'sk-c2', priority: 3, provider: 'codex' },
+    ]);
+    const res = resolveFailoverChainHop({
+      chain: [{ target: 'codex', model: 'gpt-5-codex' }],
+      accountManager: mgr,
+      model: 'claude-sonnet-4-5',
+      blockedModels: ['forbidden-*'],
+    });
+    assert.equal(res.matched, true);
+    assert.equal(res.account?.name, 'codex-clean');
+  });
+
+  it('preserves failoverChain targetModel on cross-provider Anthropic -> Codex-protocol hop under fallbackPolicy explicit', async (t) => {
+    let receivedModel = null;
+    const primaryUpstream = http.createServer((req, res) => {
+      req.resume();
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'busy' } }));
+    });
+    const ollamaUpstream = http.createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const parsed = JSON.parse(body || '{}');
+      receivedModel = parsed.model;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'chatcmpl_1',
+        object: 'chat.completion',
+        model: parsed.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok-from-ollama' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 5, completion_tokens: 4, total_tokens: 9 },
+      }));
+    });
+    await new Promise((r) => primaryUpstream.listen(0, '127.0.0.1', r));
+    await new Promise((r) => ollamaUpstream.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((done) => primaryUpstream.close(done)));
+    t.after(() => new Promise((done) => ollamaUpstream.close(done)));
+
+    const pPort = primaryUpstream.address().port;
+    const oPort = ollamaUpstream.address().port;
+    const config = {
+      proxy: {
+        apiKey: 'admin-cross-key-1234',
+        fallbackPolicy: { mode: 'explicit' },
+        clientKeys: [{
+          name: 'cross-chain-client',
+          key: 'client-cross-key-1234',
+          routingPolicy: {
+            failoverChain: [{ target: 'ollama', model: 'qwen2.5-coder:32b' }],
+          },
+        }],
+      },
+      accounts: [
+        {
+          id: 'acc-p-cross',
+          name: 'claude-primary',
+          type: 'apikey',
+          provider: 'anthropic',
+          apiKey: 'sk-ant-primary',
+          priority: 1,
+          upstream: `http://127.0.0.1:${pPort}`,
+          allowPrivateUpstream: true,
+        },
+        {
+          id: 'acc-ol-cross',
+          name: 'local-ollama',
+          type: 'apikey',
+          provider: 'codex',
+          preset: 'ollama',
+          apiKey: 'local-no-key',
+          priority: 2,
+          upstream: `http://127.0.0.1:${oPort}`,
+          allowPrivateUpstream: true,
+        },
+      ],
+    };
+    const am = new AccountManager(config.accounts, 0.98);
+    const server = createProxyServer(am, config);
+    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    t.after(() => new Promise((done) => {
+      server.closeAllConnections?.();
+      server.close(done);
+    }));
+
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/v1/messages`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': 'client-cross-key-1234',
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-5',
+        max_tokens: 16,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(receivedModel, 'qwen2.5-coder:32b');
+  });
 });
