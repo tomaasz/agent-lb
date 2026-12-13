@@ -314,6 +314,7 @@ describe('MWAPI & custom API-key provider support', () => {
 
       // 4. End-to-end proxy forwarding with Bearer auth + wildcard modelMap
       accountManager.accounts[0].upstream = mockUpstream.url;
+      accountManager.accounts[0].allowPrivateUpstream = true;
       accountManager.accounts[1].disabled = true;
       const msgRes = await fetch(`${proxyUrl}/v1/messages`, {
         method: 'POST',

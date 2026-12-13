@@ -8686,6 +8686,7 @@ export async function forwardRequest(
         // pickAlternate, not getActiveAccount: the hop detours THIS request and
         // must leave the fleet cursor where it is (#286).
         const excludeFor429 = new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]);
+        const has429Chain = Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0;
         let alt = !ctx.rateLimitHopped
           ? accountManager.pickAlternate(
               excludeFor429,
@@ -8695,6 +8696,9 @@ export async function forwardRequest(
               ctx.effectivePolicy || null,
             )
           : null;
+        if (alt && has429Chain && providerOf(alt) !== ctx.provider) {
+          alt = null;
+        }
         if (!alt && Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0) {
           const hopRes = resolveFailoverChainHop({
             chain: ctx.effectivePolicy.failoverChain,
@@ -8942,6 +8946,7 @@ export async function forwardRequest(
     ) {
       // Same exclusion as the 429 hop, and the same cursor-preserving pick.
       const excludeFor5xx = new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]);
+      const has5xxChain = Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0;
       let alt = !ctx.serverErrorHopped
         ? accountManager.pickAlternate(
             excludeFor5xx,
@@ -8951,6 +8956,9 @@ export async function forwardRequest(
             ctx.effectivePolicy || null,
           )
         : null;
+      if (alt && has5xxChain && providerOf(alt) !== ctx.provider) {
+        alt = null;
+      }
       if (!alt && Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0) {
         const hopRes = resolveFailoverChainHop({
           chain: ctx.effectivePolicy.failoverChain,
