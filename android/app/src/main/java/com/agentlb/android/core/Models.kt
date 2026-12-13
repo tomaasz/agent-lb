@@ -44,6 +44,9 @@ data class WidgetSnapshot(
     val draining: Boolean = false,
     val updatedAtMs: Long = 0L,
     val errorText: String? = null,
+    val remaining5hPct: Int? = null,
+    val remaining24hPct: Int? = null,
+    val enabledAccounts: Int = 0,
 )
 
 @Serializable

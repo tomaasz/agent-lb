@@ -57,6 +57,13 @@ class FleetMonitorWorker(
             } catch (_: Exception) {
                 null
             }
+            val capacity = try {
+                api.fetchFleetCapacity(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
             val profileId = config.activeProfileId
             if (!widgetOnly && config.backgroundAlertsEnabled) {
@@ -69,7 +76,19 @@ class FleetMonitorWorker(
                 }
                 store.saveAlertSnapshot(nextKeys, profileId)
             }
-            AgentLbWidgetProvider.saveAndUpdate(applicationContext, config.serverName, status, agy, serverAlerts)
+            val previous = if (capacity == null) store.loadWidgetSnapshot() else null
+            val built = AgentLbWidgetProvider.buildSnapshot(
+                config.serverName,
+                status,
+                agy,
+                serverAlerts = serverAlerts,
+                capacity = capacity,
+                previous = previous,
+            ).let { snapshot ->
+                if (capacity == null && previous != null) snapshot.copy(updatedAtMs = previous.updatedAtMs) else snapshot
+            }
+            SecureCredentialStore(applicationContext).saveWidgetSnapshot(built)
+            AgentLbWidgetProvider.updateAllWidgets(applicationContext, built)
             Result.success()
         } catch (e: CancellationException) {
             throw e

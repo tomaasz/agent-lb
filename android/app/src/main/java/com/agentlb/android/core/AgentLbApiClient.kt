@@ -49,6 +49,11 @@ class AgentLbApiClient(
         return json.decodeFromString(body)
     }
 
+    suspend fun fetchFleetCapacity(config: ServerConfig): FleetCapacity {
+        val body = executeGet(config, "/api/fleet/capacity")
+        return parseFleetCapacity(body)
+    }
+
     suspend fun fetchInspectorRequests(
         config: ServerConfig,
         limit: Int = 80,
