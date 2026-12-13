@@ -23,6 +23,12 @@ internal data class CapacityTier(
     val remaining5hPct: Int?,
 )
 
+internal data class PromptCacheSummary(
+    val cacheHitPct: Double?,
+    val estimatedSavingsUsd: Double?,
+    val cacheBreaks: Int?,
+)
+
 internal data class FleetCapacity(
     val remaining5hPct: Int?,
     val remaining24hPct: Int?,
@@ -67,6 +73,17 @@ internal fun capacitySeverity(pct: Number?): CapacitySeverity {
         value >= 15.0 -> CapacitySeverity.WARN
         else -> CapacitySeverity.BAD
     }
+}
+
+internal fun parsePromptCacheSummary(body: String): PromptCacheSummary {
+    val root = runCatching { capacityJson.parseToJsonElement(body).jsonObject }.getOrNull()
+    val cache = root?.get("promptCache")?.let { runCatching { it.jsonObject }.getOrNull() }
+        ?: return PromptCacheSummary(null, null, null)
+    return PromptCacheSummary(
+        cacheHitPct = cache.doubleField("cacheHitPct"),
+        estimatedSavingsUsd = cache.doubleField("estimatedSavingsUsd"),
+        cacheBreaks = cache.intField("cacheBreaks"),
+    )
 }
 
 internal fun parseFleetCapacity(body: String): FleetCapacity {
@@ -118,6 +135,12 @@ internal fun capacityLine(remaining5hPct: Int?, remaining24hPct: Int?, enabledAc
 
 internal fun capacityPillText(window: String, pct: Int?): String = "$window: ${pct ?: 0}%"
 
+internal fun capacityPills(capacity: FleetCapacity): List<String> = buildList {
+    add(capacityPillText("5h", capacity.remaining5hPct))
+    add(capacityPillText("24h", capacity.remaining24hPct))
+    capacity.tiers.forEach { add(tierPillText(it)) }
+}
+
 internal fun tierPillText(tier: CapacityTier): String {
     val pct = tier.remaining5hPct ?: 0
     val label = if (tier.label.length > 24) tier.label.take(23) + "…" else tier.label
@@ -163,6 +186,12 @@ private fun JsonObject.intField(name: String): Int? {
     val asDouble = primitive.doubleOrNull
     if (asDouble != null && !asDouble.isFinite()) return null
     return primitive.intOrNull ?: asDouble?.toInt()
+}
+
+private fun JsonObject.doubleField(name: String): Double? {
+    val primitive = this[name]?.let { runCatching { it.jsonPrimitive }.getOrNull() } ?: return null
+    val value = primitive.doubleOrNull ?: return null
+    return value.takeIf { it.isFinite() }
 }
 
 private fun JsonObject.stringField(name: String): String? =

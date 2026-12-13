@@ -54,6 +54,11 @@ class AgentLbApiClient(
         return parseFleetCapacity(body)
     }
 
+    suspend fun fetchPromptCacheSummary(config: ServerConfig): PromptCacheSummary {
+        val body = executeGet(config, "/api/analytics?range=24h")
+        return parsePromptCacheSummary(body)
+    }
+
     suspend fun fetchInspectorRequests(
         config: ServerConfig,
         limit: Int = 80,
