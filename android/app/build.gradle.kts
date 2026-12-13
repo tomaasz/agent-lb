@@ -12,7 +12,7 @@ android {
         applicationId = "com.agentlb.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
+        versionCode = 10
         versionName = "1.6.0"
 
         val githubRepo = (System.getenv("ANDROID_GITHUB_REPO") ?: "tomaasz/agent-lb").trim()
