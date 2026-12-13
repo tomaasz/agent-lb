@@ -415,9 +415,29 @@ async function serverCommand() {
         diskConfig.accounts[cfgIdx].accessToken = newTokens.accessToken;
         diskConfig.accounts[cfgIdx].refreshToken = newTokens.refreshToken;
         diskConfig.accounts[cfgIdx].expiresAt = newTokens.expiresAt;
+        if (account.refreshRejected) diskConfig.accounts[cfgIdx].refreshRejected = true;
+        else delete diskConfig.accounts[cfgIdx].refreshRejected;
       }
     }).catch(err => console.error(`[AgentLB] Failed to save refreshed token: ${err.message}`));
   });
+  // A rejected refresh token stays rejected across restarts. The flag is a
+  // boolean, never the token. A new login clears it.
+  const persistRefreshRejected = (idx) => {
+    const account = accountManager.accounts[idx];
+    if (!account?.id) return;
+    const apply = (row) => {
+      if (!row) return;
+      if (account.refreshRejected) row.refreshRejected = true;
+      else delete row.refreshRejected;
+    };
+    const memIdx = findConfigAccount(config, account);
+    if (memIdx >= 0) apply(config.accounts[memIdx]);
+    atomicConfigUpdate(diskConfig => {
+      const cfgIdx = findConfigAccount(diskConfig, account);
+      if (cfgIdx >= 0) apply(diskConfig.accounts[cfgIdx]);
+    }).catch(err => console.error(`[AgentLB] Failed to remember a rejected refresh: ${err.message}`));
+  };
+  accountManager.onRefreshRejected(persistRefreshRejected);
   const port = parseEnvPort(process.env) ?? config.proxy.port ?? 3456;
   // Bind loopback by default so the proxy isn't reachable off-box (it injects
   // account tokens and — via CONNECT — can relay arbitrarily). Opt into a wider
@@ -1538,6 +1558,7 @@ async function accountsCommand() {
         disk.accounts[i].accessToken = a.accessToken;
         disk.accounts[i].refreshToken = a.refreshToken;
         disk.accounts[i].expiresAt = a.expiresAt;
+        delete disk.accounts[i].refreshRejected;
       }
     });
   }

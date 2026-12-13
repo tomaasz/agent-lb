@@ -109,7 +109,7 @@ test('upgrading subscription via diagnostics or refresh syncs subscription, upda
     },
   });
   const upgraded = s.list()[0];
-  assert.deepEqual(upgraded.subscription, { id: 'g1-ultra-tier', name: 'Google AI Ultra', updatedAt: 2000 }, 'subscription.updatedAt must match plan.observedAt, not later checkedAt');
+  assert.deepEqual(upgraded.subscription, { id: 'g1-ultra-tier', name: 'Google AI Ultra 20x', updatedAt: 2000 }, 'subscription.updatedAt must match plan.observedAt, not later checkedAt');
   assert.equal(s.catalogAccounts()[0].subscription.id, 'g1-ultra-tier');
   assert.equal(upgraded.usage, null, 'stale old-tier usage must be cleared on tier change');
   assert.equal(upgraded.quotaUntil, null, 'stale old-tier quota block must be cleared on tier change');

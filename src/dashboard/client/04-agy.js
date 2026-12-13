@@ -9,7 +9,7 @@
     var h = Math.floor(m / 60);
     return h ? (h + 'h ' + (m % 60) + 'm') : (m + 'm');
   }
-  var agyData = { accounts: [], models: [], enabled: true, visible: true };
+  var agyData = { accounts: [], models: [], enabled: true, visible: true, tierRouting: 'list_order' };
   var agyTests = {}; // account id -> { running, ok, text }
   var agyCheckPending = null;
   var agyCheckExpanded = {};
@@ -156,6 +156,7 @@
             queue: d.queue || [],
             enabled: agyEnabled,
             visible: agyVisible,
+            tierRouting: d.tierRouting || 'list_order',
           };
           applyAgyVisibility(agyVisible);
           if (!agyEnabled) {
@@ -164,6 +165,7 @@
           renderAgyAccounts(agyData.accounts);
           if (agyRenaming && typeof renderActiveProviders === 'function') renderActiveProviders();
           if (typeof updateTestModelsAndAccounts === 'function') updateTestModelsAndAccounts();
+          if (typeof emitDashboardHook === 'function') emitDashboardHook('accountsUpdated');
           if (accountDetails) accountDetails.refresh();
           if (lastStatus) renderRoutes(lastStatus);
         }
@@ -185,8 +187,9 @@
       return loadAgyAccounts();
     });
   }
-  function agyCheckAccounts(account) {
+  function agyCheckAccounts(account, opts) {
     if (agyCheckPending) return Promise.resolve();
+    var verifyLive = Boolean(opts && opts.verifyLive);
     var generation = typeof pollGeneration !== 'undefined' ? pollGeneration : 0;
     var fbKey = account ? account.id : '__pool__';
     if (typeof agyCheckFeedback !== 'undefined' && agyCheckFeedback) delete agyCheckFeedback[fbKey];
@@ -199,11 +202,13 @@
       return (typeof pollGeneration !== 'undefined' && generation !== pollGeneration)
         || (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed);
     }
-    agyCheckPending = { id: account ? account.id : null };
+    agyCheckPending = { id: account ? account.id : null, verifyLive: verifyLive };
     if (account) agyCheckExpanded[account.id] = true;
     else agyData.accounts.forEach(function (a) { agyCheckExpanded[a.id] = true; });
     renderAgyAccounts(agyData.accounts);
-    return apiCall('/agent-lb/api/agy/accounts/check', 'POST', account ? { id: account.id } : {}).then(function (d) {
+    var payload = account ? { id: account.id } : {};
+    if (verifyLive) payload.verifyLive = true;
+    return apiCall('/agent-lb/api/agy/accounts/check', 'POST', payload).then(function (d) {
       if (!d || isStaleSession()) return;
       if (!d.ok) {
         var isBusy = !!(d.busy || d.status === 409);
@@ -224,13 +229,19 @@
       var restrictedLabel = d.diagnosticsStatus ? restrictedLabels[d.diagnosticsStatus] : null;
       var hasRestriction = !!(d.restricted || restrictedLabel);
       var okKind = (d.failed || hasRestriction) ? 'error' : 'ok';
-      var okMsg = d.failed
+      var liveSummary = d.liveVerification
+        ? agyT(
+            ' (test generacji: OK ' + d.liveVerification.passed + '/' + d.liveVerification.tested + (d.liveVerification.restricted ? ', blokady: ' + d.liveVerification.restricted : '') + ')',
+            ' (live test: OK ' + d.liveVerification.passed + '/' + d.liveVerification.tested + (d.liveVerification.restricted ? ', restricted: ' + d.liveVerification.restricted : '') + ')'
+          )
+        : '';
+      var okMsg = (d.failed
         ? agyT('Sprawdzenie zakończone z błędami. Zobacz szczegóły konta.', 'Check completed with errors. See account details.')
         : hasRestriction
           ? (restrictedLabel
             ? (agyT('Sprawdzenie wykryło ograniczenie konta: ', 'Check detected an account restriction: ') + restrictedLabel + '.')
             : agyT('Sprawdzenie wykryło ograniczenia konta. Zobacz szczegóły konta.', 'Check detected account restrictions. See account details.'))
-          : agyT('Sprawdzenie zakończone. Wyniki są w szczegółach konta.', 'Check completed. Results are in the account details.');
+          : agyT('Sprawdzenie zakończone. Wyniki są w szczegółach konta.', 'Check completed. Results are in the account details.')) + liveSummary;
       setFeedback(okKind, okMsg, 200);
       note(okKind, okMsg);
     }).catch(function () {
@@ -562,11 +573,12 @@
       ? agyDiagnosticRestricted(a)
       : Boolean(diagStatus && ['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation'].indexOf(diagStatus) >= 0);
     var isRestricted = isDiagRestricted || Boolean(a.health && a.health.requiresReview);
+    var catalogUnavailable = Boolean(a.modelCatalog && a.modelCatalog.error && !(a.modelCatalog.models || []).length);
     var activeModelBlocks = Object.keys(a.modelQuotas || {}).filter(function (m) { return a.modelQuotas[m] > now; });
     var isQuotaBlocked = spent || status === 'quota' || status === 'modelQuota' || activeModelBlocks.length > 0;
     var cardStateClass = !a.enabled
       ? ' account-disabled'
-      : (isRestricted || status === 'error')
+      : (isRestricted || status === 'error' || catalogUnavailable)
         ? ' card-unhealthy'
         : (isQuotaBlocked || status === 'cooldown')
           ? ' card-quota-exhausted'
@@ -641,9 +653,9 @@
       titleGroup.appendChild(el('span', 'badge throttled', agyT('Limit', 'Quota')));
     } else if (status === 'cooldown') {
       titleGroup.appendChild(el('span', 'badge throttled', agyT('Błąd', 'Error')));
-    } else if (status === 'error') {
+    } else if (status === 'error' || catalogUnavailable) {
       titleGroup.appendChild(el('span', 'badge error', agyT('Błąd', 'Error')));
-    } else if (status === 'verified' || (a.diagnostics && a.diagnostics.status === 'available') || a.lastSuccessAt) {
+    } else if (status === 'verified') {
       titleGroup.appendChild(el('span', 'badge active', agyT('SPRAWNE', 'HEALTHY')));
     } else {
       titleGroup.appendChild(el('span', 'badge', agyT('Niezweryfikowane', 'Unverified')));
@@ -663,7 +675,7 @@
       nextBadge.title = agyT('Konto, które routing wybierze jako następne (szacunek z danych na dashboardzie)', 'Account routing will pick next (estimated from dashboard data)');
       titleGroup.appendChild(nextBadge);
     }
-    if (a.enabled && !isRestricted && a.modelCatalog && !(a.modelCatalog.models && a.modelCatalog.models.length) && a.modelCatalog.error) {
+    if (a.enabled && !isRestricted && catalogUnavailable) {
       var noCatalogBadge = el('span', 'badge throttled', agyT('Brak katalogu', 'No catalog'));
       noCatalogBadge.title = agyT('Błąd odczytu katalogu modeli (proxy pomija konto): ', 'Model catalog error (proxy skips this account): ') + a.modelCatalog.error;
       titleGroup.appendChild(noCatalogBadge);
@@ -707,7 +719,7 @@
     if (a.diagnostics) {
       var diagnostic = el('div', 'agy-diag');
       var labels = {
-        available: agyT('Lista modeli pobrana', 'Model list retrieved'),
+        available: agyT('Lista diagnostyczna Google pobrana', 'Google diagnostic list retrieved'),
         forbidden: agyT('Odmowa dostępu Google', 'Google access denied'),
         validation_required: agyT('Wymagana weryfikacja Google', 'Google verification required'),
         subscription_required: agyT('Wymagana subskrypcja', 'Subscription required'),
@@ -727,12 +739,16 @@
         ['oauth', 'metadata', 'models', 'quotaSummary'].forEach(function (stageKey) {
           var check = a.diagnostics.checks[stageKey];
           if (!check || !check.status || check.status === 'available') return;
-          var statusText = labels[check.status] || check.status;
+          var statusText = stageKey === 'quotaSummary' && check.status === 'subscription_required'
+            ? agyT('Google nie udostępnił podsumowania limitów', 'Google did not provide the quota summary')
+            : labels[check.status] || check.status;
           var httpPart = typeof check.httpStatus === 'number' ? ' (HTTP ' + check.httpStatus + ')' : '';
           diagnostic.appendChild(el('div', 'dim agy-diag-stage', (stageLabels[stageKey] || stageKey) + ': ' + statusText + httpPart));
         });
       }
-      if (a.diagnostics.status === 'available' && status !== 'verified') diagnostic.appendChild(el('div', 'dim', agyT('Dostęp do listy działa. Aby sprawdzić, czy model odpowiada, kliknij Test.', 'List access works. Click Test to check whether a model responds.')));
+      if (a.diagnostics.status === 'available' && status === 'unknown' && !catalogUnavailable) {
+        diagnostic.appendChild(el('div', 'dim', agyT('Kliknij Test, aby sprawdzić, czy model odpowiada.', 'Click Test to check whether a model responds.')));
+      }
       var modelMeasurement = a.diagnostics.telemetry && a.diagnostics.telemetry.models;
       if (modelMeasurement) diagnostic.appendChild(agyModelReadings(modelMeasurement, a.id));
       var windows = a.diagnostics.telemetry && a.diagnostics.telemetry.quotaSummary;
@@ -941,6 +957,16 @@
         });
         errBox.appendChild(reloginBtn);
       }
+      if (isAdminAgy && (diagStatus === 'tos_violation' || (a.health && a.health.reason === 'tos_violation'))) {
+        var removeTosBtn = el('button', 'btn btn-xs btn-bad agy-tos-remove-btn', agyT('Usuń konto', 'Remove account'));
+        removeTosBtn.type = 'button';
+        if (removeTosBtn.setAttribute) removeTosBtn.setAttribute('data-agy-remove-tos', a.id);
+        removeTosBtn.addEventListener('click', function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          agyAction('accounts/remove', { id: a.id }, agyT('Usunięto zbanowane konto: ', 'Removed banned account: ') + (a.email || a.id));
+        });
+        errBox.appendChild(removeTosBtn);
+      }
       if (!isViewerAgy && a.health && a.health.requiresReview) {
         errBox.appendChild(agyIconButton('↻', agyT('Ponów po sprawdzeniu konta', 'Retry after reviewing account'), function () { agyAction('accounts/clear-health', { id: a.id }); }, '', 'refresh'));
       }
@@ -1119,6 +1145,26 @@
   }
   function renderAgyAccounts(list) {
     if (agyRenaming) return; // Polling must not replace an active editor.
+    var selTier = document.getElementById('selAgyTierRouting');
+    if (selTier && typeof agyData !== 'undefined' && agyData && agyData.tierRouting) {
+      selTier.value = agyData.tierRouting;
+    }
+    var liveBtn = document.getElementById('btnAgyLiveVerifyPool');
+    if (liveBtn) liveBtn.disabled = !!agyCheckPending || !(list && list.length);
+    var bannedCount = (list || []).filter(function (a) {
+      var st = a && a.diagnostics ? (a.diagnostics.routingStatus || a.diagnostics.status) : null;
+      return st === 'tos_violation' || Boolean(a && a.health && a.health.reason === 'tos_violation');
+    }).length;
+    var rmBtn = document.getElementById('btnAgyRemoveBanned');
+    var rmLbl = document.getElementById('btnAgyRemoveBannedLabel');
+    if (rmBtn && rmBtn.classList) {
+      if (bannedCount > 0) rmBtn.classList.remove('is-hidden');
+      else rmBtn.classList.add('is-hidden');
+    }
+    if (rmLbl) {
+      var baseTxt = typeof t === 'function' ? t('agyRemoveBannedBtn') : agyT('Usuń zbanowane', 'Remove banned');
+      rmLbl.textContent = bannedCount > 0 ? (baseTxt + ' (' + bannedCount + ')') : baseTxt;
+    }
     var box = document.getElementById('listAgy');
     if (!box) return;
     attachListDropTarget(box);
@@ -1556,15 +1602,27 @@
     if (!agyLogin || agyEl('btnAgySubmitCode').disabled) return;
     var code = agyEl('agyLoginCode').value.trim();
     if (!code) return;
+    var chkLive = document.getElementById('chkAgyVerifyLive');
+    var verifyLive = Boolean(chkLive && chkLive.checked);
     agyEl('btnAgySubmitCode').disabled = true;
-    apiCall('/agent-lb/api/agy/login/submit', 'POST', { loginId: agyLogin.loginId, code: code }).then(function (d) {
+    apiCall('/agent-lb/api/agy/login/submit', 'POST', { loginId: agyLogin.loginId, code: code, verifyLive: verifyLive }).then(function (d) {
       agyEl('btnAgySubmitCode').disabled = false;
       if (!d) return;
       agyStopTimer();
       agyLogin = null;
       agyEl('agyLoginStep').style.display = 'none';
       if (d.ok) {
-        agyShowResult(true, agyT('Zalogowano: ', 'Logged in: ') + d.account.email);
+        var lv = d.liveVerification;
+        if (lv && !lv.ok) {
+          var warnText = lv.restriction === 'tos_violation'
+            ? agyT('Zalogowano: ' + d.account.email + ' — UWAGA: wykryto blokadę ToS (konto wykluczone z rotacji).', 'Logged in: ' + d.account.email + ' — WARNING: ToS ban detected (excluded from rotation).')
+            : agyT('Zalogowano: ' + d.account.email + ' — test generacji nieudany: ' + (lv.error || 'błąd'), 'Logged in: ' + d.account.email + ' — live test failed: ' + (lv.error || 'error'));
+          agyShowResult(false, warnText);
+        } else if (lv && lv.ok) {
+          agyShowResult(true, agyT('Zalogowano: ' + d.account.email + ' — test generacji OK (' + (lv.ms || 0) + ' ms)', 'Logged in: ' + d.account.email + ' — live test OK (' + (lv.ms || 0) + ' ms)'));
+        } else {
+          agyShowResult(true, agyT('Zalogowano: ', 'Logged in: ') + d.account.email);
+        }
         agyEl('agyLoginRetry').style.display = 'block';
         loadAgyAccounts();
       } else {
@@ -1591,6 +1649,31 @@
   if (inAgyCode) inAgyCode.addEventListener('keydown', function (e) { if (e.key === 'Enter') agySubmitCode(); });
   var bAgyClose = document.getElementById('btnCloseAgyLogin');
   if (bAgyClose) bAgyClose.addEventListener('click', agyCloseLogin);
+  var selAgyTier = document.getElementById('selAgyTierRouting');
+  if (selAgyTier) {
+    selAgyTier.addEventListener('change', function () {
+      var mode = selAgyTier.value;
+      agyAction('policy/tier-routing', { mode: mode }, agyT('Zapisano strategię routingu tierów AGY.', 'Saved AGY tier routing strategy.'));
+    });
+  }
+  var bAgyLiveVerify = document.getElementById('btnAgyLiveVerifyPool');
+  if (bAgyLiveVerify) {
+    bAgyLiveVerify.addEventListener('click', function () {
+      agyCheckAccounts(null, { verifyLive: true });
+    });
+  }
+  var bAgyRemoveBanned = document.getElementById('btnAgyRemoveBanned');
+  if (bAgyRemoveBanned) {
+    bAgyRemoveBanned.addEventListener('click', function () {
+      apiCall('/agent-lb/api/agy/accounts/remove-banned', 'POST', {}).then(function (d) {
+        if (d && d.ok) {
+          note('ok', agyT('Usunięto zbanowane konta AGY: ', 'Removed banned AGY accounts: ') + (d.count || 0));
+          return loadAgyAccounts();
+        }
+        if (d) note('error', d.error || 'error');
+      });
+    });
+  }
   var agyCliList = document.getElementById('agyCliList');
   if (agyCliList) {
     agyCliList.addEventListener('click', function (e) {

@@ -153,8 +153,8 @@ test('account card keeps progress visible through re-render and exposes single u
  assert.ok(!controls.some(n=>n.title==='Sprawdź dostęp, plan i limity'));
  assert.ok(!controls.some(n=>n.title==='Odśwież subskrypcję Google'));
  const badges=card.children.find(n=>n.className==='card-header').children[0].children;
- assert.ok(badges.some(n=>n.textContent==='SPRAWNE'));
- assert.ok(!badges.some(n=>n.textContent==='Niezweryfikowane'));
+ assert.ok(!badges.some(n=>n.textContent==='SPRAWNE'));
+ assert.ok(badges.some(n=>n.textContent==='Niezweryfikowane'));
  ctx.agyCheckPending=null;ctx.agyTests={a:{running:true}};
  const runningCard=ctx.renderAgyCard(account,0,['a']);
  assert.ok(runningCard.children.some(n=>n.textContent==='Sprawdzanie dostępu, subskrypcji i testowanie konta…'));
@@ -903,7 +903,7 @@ test('account card details show non-available diagnostic check stages with HTTP 
  const diag = more.children.find(n => n.className === 'agy-diag');
  const stageLines = diag.children.filter(n => n.className === 'dim agy-diag-stage');
  assert.equal(stageLines.length, 1);
- assert.equal(stageLines[0].textContent, 'Podsumowanie limitów: Wymagana subskrypcja (HTTP 403)');
+ assert.equal(stageLines[0].textContent, 'Podsumowanie limitów: Google nie udostępnił podsumowania limitów (HTTP 403)');
 });
 
 test('dashboard AGY column exposes collapsible AGY CLI command reference with copy triggers and PL/EN i18n', () => {

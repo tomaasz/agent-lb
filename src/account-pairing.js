@@ -174,7 +174,12 @@ export function mergeAccountsForSave(configAccounts, managerAccounts, diskAccoun
       expiresAt: am.expiresAt,
     } : a;
     const diskAcct = diskAccounts[rowFor.get(i)];
-    return diskAcct ? { ...diskAcct, ...live } : live;
+    const out = diskAcct ? { ...diskAcct, ...live } : { ...live };
+    if (am && ownsInlineToken(a)) {
+      if (am.refreshRejected) out.refreshRejected = true;
+      else delete out.refreshRejected;
+    }
+    return out;
   });
 
   // Carry over rows that exist on disk and not in memory. The list used to be

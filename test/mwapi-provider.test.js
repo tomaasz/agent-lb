@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import https from 'node:https';
 
 import {
   PROVIDER_PRESETS,
@@ -104,6 +105,35 @@ describe('MWAPI & custom API-key provider support', () => {
     );
   });
 
+  it('routes Grok models to xAI without sending GPT or Claude models there', () => {
+    const mgr = new AccountManager([
+      { name: 'openai', type: 'apikey', provider: 'codex', apiKey: 'openai-test' },
+      { name: 'grok', type: 'apikey', provider: 'codex', preset: 'grok', apiKey: 'xai-test' },
+      { name: 'claude', type: 'apikey', provider: 'anthropic', apiKey: 'anthropic-test' },
+    ]);
+
+    assert.equal(resolveHealthCheckModel(mgr.accounts[1], 'gpt-5.6-sol'), 'grok-4-1-fast-non-reasoning');
+    assert.equal(mgr.getActiveAccount(null, 'grok-4-1-fast-non-reasoning', null, null, 'codex')?.name, 'grok');
+    assert.equal(mgr.getActiveAccount(null, 'gpt-5.6-sol', null, null, 'codex')?.name, 'openai');
+    assert.equal(mgr.pickAlternate(new Set([2]), 'claude-haiku-4-5', null, 'anthropic')?.name, 'openai');
+
+    mgr.accounts[1].disabled = true;
+    assert.equal(mgr.getActiveAccount(null, 'grok-4-1-fast-non-reasoning', null, null, 'codex'), null);
+
+    const legacy = new AccountManager([{
+      name: 'custom-xai',
+      type: 'apikey',
+      provider: 'codex',
+      apiKey: 'xai-test',
+      upstream: 'https://api.x.ai',
+      modelMap: { 'custom-alias': 'grok-4-1-fast-non-reasoning' },
+    }]);
+    assert.equal(legacy.getActiveAccount(null, 'custom-alias', null, null, 'codex')?.name, 'custom-xai');
+    legacy.accounts[0].models = ['grok-4-1-fast-non-reasoning'];
+    legacy.addAccount({ name: 'grok', type: 'apikey', provider: 'codex', preset: 'grok', apiKey: 'xai-test' });
+    assert.equal(legacy.getActiveAccount(null, 'grok-4-1-fast-non-reasoning', null, null, 'codex')?.name, 'custom-xai');
+  });
+
   it('rewrites request body model via wildcard modelMap in request-pipeline without mutating original envelope', () => {
     const raw = Buffer.from(JSON.stringify({ model: 'claude-opus-4-6', messages: [{ role: 'user', content: 'hi' }] }));
     const envelope = createBodyEnvelope(raw, 'application/json');
@@ -122,7 +152,7 @@ describe('MWAPI & custom API-key provider support', () => {
     assert.equal(envelope.parsed.model, 'claude-opus-4-6');
   });
 
-  it('adds MWAPI account via /api/accounts/add, enforces URL/SSRF validation, preserves fields on reload, and forwards Bearer + mapped model', async () => {
+  it('adds MWAPI and Grok accounts, validates URLs, and forwards inference with the account key', async (t) => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlb-mwapi-'));
     const configPath = path.join(tmpDir, 'agent-lb.json');
     const adminKey = 'tc-admin-test-key-mwapi';
@@ -153,6 +183,20 @@ describe('MWAPI & custom API-key provider support', () => {
             body: JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
           };
           res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (req.url === '/v1/chat/completions') {
+            res.end(JSON.stringify({
+              id: 'chatcmpl_grok',
+              object: 'chat.completion',
+              model: receivedReq.body.model,
+              choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+              usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+            }));
+            return;
+          }
+          if (req.url.startsWith('/v1/responses')) {
+            res.end(JSON.stringify({ id: 'resp_grok', object: 'response', model: receivedReq.body.model, output: [] }));
+            return;
+          }
           res.end(JSON.stringify({
             id: 'msg_mwapi_1',
             type: 'message',
@@ -252,6 +296,22 @@ describe('MWAPI & custom API-key provider support', () => {
       assert.equal(addedCodex.status, 200, JSON.stringify(addedCodex.body));
       assert.equal(addedCodex.body.provider, 'codex');
 
+      assert.equal((await postAdd({ type: 'api', preset: 'grok', provider: 'anthropic', apiKey: 'xai-test-only' })).status, 400);
+      const addedGrok = await postAdd({ type: 'api', preset: 'grok', apiKey: 'xai-test-only' });
+      assert.equal(addedGrok.status, 200, JSON.stringify(addedGrok.body));
+      assert.equal(addedGrok.body.account, 'grok-1');
+      assert.equal(addedGrok.body.provider, 'codex');
+      assert.equal(addedGrok.body.upstream, 'https://api.x.ai');
+      const grok = accountManager.accounts.find(a => a.name === 'grok-1');
+      assert.equal(grok.preset, 'grok');
+      assert.equal(grok.upstreamLabel, 'Grok (xAI)');
+      assert.equal(grok.authMode, 'bearer');
+      assert.equal(resolveHealthCheckModel(grok, 'gpt-5.6-sol'), 'grok-4-1-fast-non-reasoning');
+      assert.equal(grok.modelMap, null);
+      const grokHeaders = {};
+      applyAuthHeaders(grokHeaders, grok);
+      assert.deepEqual(grokHeaders, { authorization: 'Bearer xai-test-only' });
+
       // 4. End-to-end proxy forwarding with Bearer auth + wildcard modelMap
       accountManager.accounts[0].upstream = mockUpstream.url;
       accountManager.accounts[1].disabled = true;
@@ -272,6 +332,63 @@ describe('MWAPI & custom API-key provider support', () => {
       assert.equal(receivedReq.headers.authorization, 'Bearer sk-mwapi-secret-key-999');
       assert.equal(receivedReq.headers['x-api-key'], undefined);
       assert.equal(receivedReq.body.model, 'claude-sonnet-5');
+
+      const requestHttps = https.request;
+      t.mock.method(https, 'request', (url, options, callback) => {
+        if (url.origin !== 'https://api.x.ai') return requestHttps(url, options, callback);
+        return http.request(new URL(url.pathname + url.search, mockUpstream.url), { ...options, agent: false }, callback);
+      });
+      const grokModel = 'grok-4-1-fast-non-reasoning';
+      const grokRes = await fetch(`${proxyUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminKey}` },
+        body: JSON.stringify({ model: grokModel, messages: [{ role: 'user', content: 'ping' }] }),
+      });
+      assert.equal(grokRes.status, 200);
+      assert.equal((await grokRes.json()).model, grokModel);
+      assert.equal(receivedReq.url, '/v1/chat/completions');
+      assert.equal(receivedReq.headers.authorization, 'Bearer xai-test-only');
+      assert.equal(receivedReq.body.model, grokModel);
+
+      const responses = await fetch(`${proxyUrl}/backend-api/codex/responses?test=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminKey}` },
+        body: JSON.stringify({ model: grokModel, input: 'ping' }),
+      });
+      assert.equal(responses.status, 200);
+      assert.equal((await responses.json()).id, 'resp_grok');
+      assert.equal(receivedReq.url, '/v1/responses?test=1');
+
+      const realFetch = globalThis.fetch;
+      t.mock.method(globalThis, 'fetch', (url, opts) => {
+        if (url !== 'https://api.x.ai/v1/chat/completions') return realFetch(url, opts);
+        return realFetch(mockUpstream.url + '/v1/chat/completions', opts);
+      });
+      const testChat = async (payload) => {
+        const response = await fetch(`${proxyUrl}/agent-lb/api/test/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-api-key': adminKey },
+          body: JSON.stringify(payload),
+        });
+        return { status: response.status, body: await response.json() };
+      };
+      const targeted = await testChat({ provider: 'codex', account: 'grok-1' });
+      assert.equal(targeted.body.ok, true, JSON.stringify(targeted.body));
+      assert.equal(receivedReq.body.model, grokModel);
+
+      const gpt = await testChat({ provider: 'codex', model: 'gpt-5.6-sol' });
+      assert.equal(gpt.status, 503);
+      assert.equal(receivedReq.body.model, grokModel);
+
+      const mismatchedPin = await fetch(`${proxyUrl}/tc-acct/grok-1/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminKey}` },
+        body: JSON.stringify({ model: 'gpt-5.6-sol', messages: [{ role: 'user', content: 'ping' }] }),
+      });
+      assert.equal(mismatchedPin.status, 400);
+      assert.match((await mismatchedPin.json()).error.message, /requires a Grok model/);
+
+
     } finally {
       if (prevEnvPath === undefined) delete process.env.AGENT_LB_CONFIG;
       else process.env.AGENT_LB_CONFIG = prevEnvPath;
@@ -346,6 +463,7 @@ describe('MWAPI & custom API-key provider support', () => {
     const html = fs.readFileSync(path.resolve('src/dashboard/template.html'), 'utf8');
     const i18n = fs.readFileSync(path.resolve('src/dashboard/client/01-i18n.js'), 'utf8');
     assert.ok(html.includes('id="radioProvMwapi"'));
+    assert.ok(html.includes('name="addAccountProvider" value="grok" id="radioProvGrok"'));
     assert.ok(html.includes('https://api.mwapi.dev/usage'));
     assert.ok(html.includes('id="inApiKeyUpstream"'));
     assert.ok(html.includes('id="selApiKeyAuthMode"'));

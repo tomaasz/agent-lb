@@ -318,6 +318,30 @@ const KNOWN_AGY_LABEL_NAMES = {
   free: 'Google AI Free',
 };
 
+// loadCodeAssist reports the same name for both Ultra tiers.
+// Observed on both plans: https://github.com/farion1231/cc-switch/pull/9319
+const AGY_ULTRA_PLAN_NAMES = new Map([
+  ['g1-ultra-lite-tier', 'Google AI Ultra 5x'],
+  ['g1-ultra-tier', 'Google AI Ultra 20x'],
+]);
+
+function publicAgySubscription(subscription) {
+  const tier = normalizeAgySubscription(subscription);
+  return tier ? {
+    ...tier,
+    name: AGY_ULTRA_PLAN_NAMES.get(tier.id) ?? tier.name,
+    updatedAt: subscription.updatedAt || null,
+  } : null;
+}
+
+function publicAgyDiagnostics(diagnostics) {
+  const telemetry = diagnostics?.telemetry;
+  const plan = telemetry?.plan;
+  const name = AGY_ULTRA_PLAN_NAMES.get(plan?.data?.tierId);
+  if (!name) return diagnostics || null;
+  return { ...diagnostics, telemetry: { ...telemetry, plan: { ...plan, data: { ...plan.data, name } } } };
+}
+
 function subscriptionFromPlan(planData, existingSub) {
   if (!planData || typeof planData !== 'object') return null;
   const id = typeof planData.tierId === 'string' && planData.tierId.trim() ? planData.tierId.trim() : null;
@@ -329,11 +353,83 @@ function subscriptionFromPlan(planData, existingSub) {
   return normalizeAgySubscription({ id, name });
 }
 
+export const AGY_TIER_ROUTING_MODES = Object.freeze(['list_order', 'preserve_ultra']);
+
+export function normalizeAgyTierRouting(mode) {
+  if (typeof mode !== 'string') return null;
+  const clean = mode.trim().toLowerCase();
+  return AGY_TIER_ROUTING_MODES.includes(clean) ? clean : null;
+}
+
+const AGY_TIER_BY_ID = Object.freeze({
+  'g1-ultra-tier': 'ultra',
+  'g1-pro-tier': 'pro',
+  'g1-plus-tier': 'plus',
+  'free-tier': 'free',
+});
+
+export function classifyAgyAccountTier(account) {
+  if (!account || typeof account !== 'object') return 'unknown';
+  const planData = account.diagnostics?.telemetry?.plan?.data;
+  const subId = typeof account.subscription?.id === 'string' ? account.subscription.id.trim().toLowerCase() : '';
+  if (subId && Object.hasOwn(AGY_TIER_BY_ID, subId)) return AGY_TIER_BY_ID[subId];
+  const diagId = typeof planData?.tierId === 'string' ? planData.tierId.trim().toLowerCase() : '';
+  if (diagId && Object.hasOwn(AGY_TIER_BY_ID, diagId)) return AGY_TIER_BY_ID[diagId];
+  const label = typeof planData?.label === 'string' ? planData.label.trim().toLowerCase() : '';
+  if (label === 'ultra' || label === 'pro' || label === 'plus' || label === 'free') return label;
+  const name = [account.subscription?.name, planData?.name].filter(s => typeof s === 'string').join(' ');
+  if (/\bultra\b/i.test(name)) return 'ultra';
+  if (/\bpro\b/i.test(name)) return 'pro';
+  if (/\b(?:plus|starter)\b/i.test(name)) return 'plus';
+  if (/\bfree\b/i.test(name)) return 'free';
+  return 'unknown';
+}
+
+export function classifyAgyModelWeight(model) {
+  if (typeof model !== 'string' || !model.trim()) return 'standard';
+  const clean = model.trim().toLowerCase();
+  if (/(?:^|[-_.:/])(flash|lite|mini|nano|haiku|low)(?:$|[-_.:/0-9])/.test(clean)) return 'light';
+  if (/(?:^|[-_.:/])(high|opus|max|thinking|pro|neon|argon|carbon)(?:$|[-_.:/0-9])/.test(clean)) return 'heavy';
+  return 'standard';
+}
+
+const AGY_TIER_RANK_LIGHT = Object.freeze({ plus: 0, free: 1, unknown: 2, pro: 3, ultra: 4 });
+const AGY_TIER_RANK_HEAVY = Object.freeze({ ultra: 0, pro: 1, unknown: 2, plus: 3, free: 4 });
+
+function agyTierPriority(account, mode, model) {
+  if (mode !== 'preserve_ultra' || !model) return 0;
+  const weight = classifyAgyModelWeight(model);
+  if (weight === 'standard') return 0;
+  const tier = classifyAgyAccountTier(account);
+  return weight === 'light'
+    ? (AGY_TIER_RANK_LIGHT[tier] ?? 2)
+    : (AGY_TIER_RANK_HEAVY[tier] ?? 2);
+}
+
+const AGY_LIVE_VERIFY_ACTIVE = new WeakSet();
+const AGY_DIAG_RESTRICTED = new Set(['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation']);
+
+function isEligibleForLiveVerify(account) {
+  if (!account || account.enabled === false) return false;
+  if (account.health?.requiresReview) return false;
+  if (account.quotaUntil) return false;
+  const st = account.diagnostics?.routingStatus || account.diagnostics?.status;
+  return !AGY_DIAG_RESTRICTED.has(st);
+}
+
+function isAgyTosBanned(account) {
+  if (!account || typeof account !== 'object') return false;
+  if (account.health?.reason === 'tos_violation') return true;
+  const diagStatus = account.diagnostics?.routingStatus || account.diagnostics?.status;
+  return diagStatus === 'tos_violation';
+}
+
 export class AgyAccountStore {
-  constructor(path = getAgyAccountsPath(), now = () => Date.now(), { encryptionKeyPath = null, quotaGroups = {}, eventFlushMs = 500 } = {}) {
+  constructor(path = getAgyAccountsPath(), now = () => Date.now(), { encryptionKeyPath = null, quotaGroups = {}, tierRouting = null, eventFlushMs = 500 } = {}) {
     this.path = path;
     this.now = now;
     this.encryptionKeyPath = encryptionKeyPath;
+    this.defaultTierRouting = normalizeAgyTierRouting(tierRouting) || 'list_order';
     this.quotaGroups = Object.fromEntries(Object.entries(quotaGroups || {}).filter(([k, v]) => /^[a-zA-Z0-9._:-]{1,100}$/.test(k) && typeof v === 'string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(v)));
     this.stations = new Map(); // client name -> { accountId, at }
     this.burnTracker = new AccountBurnTracker({ now: this.now });
@@ -347,7 +443,7 @@ export class AgyAccountStore {
     this._asyncFlushChain = Promise.resolve();
     this.data = this._load();
     if (encryptionKeyPath) this._transaction(() => this._save());
-    for (const method of ['upsert', 'remove', 'setEnabled', 'rename', 'markSeeded', 'pin', 'reorder', 'clearQuota', 'markQuota', 'setUsage', 'setSubscription', 'markFailure', 'clearHealth']) {
+    for (const method of ['upsert', 'remove', 'removeBanned', 'setEnabled', 'rename', 'markSeeded', 'pin', 'reorder', 'setTierRouting', 'clearQuota', 'markQuota', 'setUsage', 'setSubscription', 'markFailure', 'clearHealth']) {
       if (typeof this[method] !== 'function') continue;
       const original = this[method].bind(this);
       this[method] = (...args) => this._transaction(() => original(...args));
@@ -357,7 +453,7 @@ export class AgyAccountStore {
   _normalizeLoadedData(data, { pendingStats = this.pendingStats, pendingEvents = this.pendingEvents } = {}) {
     if (data === undefined) {
       const events = pendingEvents?.length ? this._safeEvents(pendingEvents.map((item) => item.event)) : [];
-      return { pinned: null, accounts: [], events, batches: [], changes: [] };
+      return { pinned: null, tierRouting: this.defaultTierRouting, accounts: [], events, batches: [], changes: [] };
     }
     if (!data || !Array.isArray(data.accounts) || data.accounts.length > 1000) throw new Error('Invalid AGY account storage');
     const ids = new Set();
@@ -393,6 +489,7 @@ export class AgyAccountStore {
       : data.events;
     return {
       pinned: data.pinned || null,
+      tierRouting: normalizeAgyTierRouting(data.tierRouting) || this.defaultTierRouting,
       accounts: data.accounts,
       events: this._safeEvents(mergedEvents),
       batches: (Array.isArray(data.batches) ? data.batches : []).slice(-20),
@@ -955,12 +1052,12 @@ export class AgyAccountStore {
       usage: a.usage || null,
       health: a.health ? { ...a.health } : null,
       modelQuotas: a.modelQuotas || {},
-      subscription: a.subscription ? { ...normalizeAgySubscription(a.subscription), updatedAt: a.subscription.updatedAt || null } : null,
+      subscription: publicAgySubscription(a.subscription),
       stats: a.stats || { requests: 0, inputTokens: 0, outputTokens: 0, lastAt: null },
       burnRate: this.burnTracker.ratesForAccount(a.id, now),
       usedBy: (usedBy[a.id] || []).sort(),
       activeLeases: (activeLeases[a.id] || []).sort((x, y) => (y.at || 0) - (x.at || 0)),
-      diagnostics: (includeCliQuota ? diagnosticsWithCliQuota(a.diagnostics, now) : a.diagnostics) || null,
+      diagnostics: publicAgyDiagnostics(includeCliQuota ? diagnosticsWithCliQuota(a.diagnostics, now) : a.diagnostics),
       nextCheckAt: a.nextCheckAt || null,
       failures: a.failures || 0,
     }));
@@ -1002,6 +1099,32 @@ export class AgyAccountStore {
     if (this.data.accounts.length === before) return false;
     this._save();
     return true;
+  }
+
+  removeBanned() {
+    const removed = [];
+    const kept = [];
+    for (const a of this.data.accounts) {
+      if (isAgyTosBanned(a)) removed.push(a.id);
+      else kept.push(a);
+    }
+    if (!removed.length) return [];
+    this.data.accounts = kept;
+    if (this.data.pinned && removed.includes(this.data.pinned)) this.data.pinned = null;
+    this._save();
+    return removed;
+  }
+
+  tierRouting() {
+    return normalizeAgyTierRouting(this.data?.tierRouting) || this.defaultTierRouting;
+  }
+
+  setTierRouting(mode) {
+    const normalized = normalizeAgyTierRouting(mode);
+    if (!normalized) return null;
+    this.data.tierRouting = normalized;
+    this._save();
+    return normalized;
   }
 
   setEnabled(id, enabled) {
@@ -1185,7 +1308,7 @@ export class AgyAccountStore {
     return Math.max(1, Math.ceil((Math.min(...waits, this.now() + 3600000) - this.now()) / 1000));
   }
 
-  /** Pick for proxy routing: pinned first, then the free account whose model resets soonest. */
+  /** Pick for proxy routing: pinned first, then idle sticky preference, then tier-aware/reset order. */
   pick(exclude = new Set(), model = null, busy = () => 0, preferredAccountId = null) {
     this.data = this._load();
     const pinned = this.data.pinned && this._find(this.data.pinned);
@@ -1194,10 +1317,16 @@ export class AgyAccountStore {
     if (preferred && this._available(preferred, model) && !exclude.has(preferred.id) && (busy(preferred.id) || 0) === 0) {
       return preferred;
     }
+    const mode = this.tierRouting();
     return this.data.accounts
-      .map((account, index) => ({ account, index, resetAt: Math.min(...(account.usage?.models || []).map(m => Number(m.resetAt)).filter(Number.isFinite), Infinity) }))
+      .map((account, index) => ({
+        account,
+        index,
+        tierRank: agyTierPriority(account, mode, model),
+        resetAt: Math.min(...(account.usage?.models || []).map(m => Number(m.resetAt)).filter(Number.isFinite), Infinity),
+      }))
       .filter(x => this._available(x.account, model) && !exclude.has(x.account.id))
-      .sort((a, b) => busy(a.account.id) - busy(b.account.id) || a.resetAt - b.resetAt || a.index - b.index)[0]?.account || null;
+      .sort((a, b) => busy(a.account.id) - busy(b.account.id) || a.tierRank - b.tierRank || a.resetAt - b.resetAt || a.index - b.index)[0]?.account || null;
   }
 
   /** Persist aggregate request stats, with disk writes throttled to at most once per 10 seconds. */
@@ -2320,6 +2449,7 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
         available: false,
         visible: false,
         pinned: null,
+        tierRouting: 'list_order',
         accounts: [],
         models: [],
         events: [],
@@ -2340,7 +2470,7 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
     const availabilityFields = availability
       ? { enabled: availability.enabled, available: availability.available, visible: availability.visible }
       : {};
-    sendJson(res, 200, { ok: true, ...availabilityFields, pinned: store.data.pinned, accounts, models, events, queue: pool?.snapshot?.() || [] });
+    sendJson(res, 200, { ok: true, ...availabilityFields, pinned: store.data?.pinned ?? null, tierRouting: typeof store.tierRouting === 'function' ? store.tierRouting() : 'list_order', accounts, models, events, queue: pool?.snapshot?.() || [] });
     return true;
   }
   if (action === 'accounts/export') {
@@ -2402,14 +2532,67 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
         if (body.id !== undefined && (typeof body.id !== 'string' || !store.snapshot(body.id))) {
           sendJson(res, 404, { ok: false, error: 'no such AGY account' }); return true;
         }
+        if (body.verifyLive === true && AGY_LIVE_VERIFY_ACTIVE.has(store)) {
+          sendJson(res, 409, { ok: false, busy: true, error: 'AGY live verification already running' }); return true;
+        }
         const result = await checks.run({ id: body.id || null, force: true, source: 'manual' });
+        let liveVerification = null;
+        if (!result.busy && body.verifyLive === true && typeof testAccount === 'function' && typeof store.list === 'function') {
+          AGY_LIVE_VERIFY_ACTIVE.add(store);
+          try {
+            const allNow = store.list();
+            const candidates = body.id ? allNow.filter(a => a.id === body.id) : allNow;
+            const targets = candidates.filter(isEligibleForLiveVerify);
+            const liveResults = [];
+            let passed = 0;
+            let restricted = 0;
+            let failed = 0;
+            for (const target of targets) {
+              let r;
+              try {
+                r = await testAccount(target.id);
+              } catch (err) {
+                r = { ok: false, error: err?.message || 'live test failed' };
+              }
+              store.recordEvent?.({
+                accountId: target.id,
+                client: 'dashboard-test',
+                model: r.model,
+                outcome: r.ok ? 'success' : 'test_failed',
+                durationMs: r.ms || 0,
+              });
+              if (r.ok) passed += 1;
+              else if (r.restriction) restricted += 1;
+              else failed += 1;
+              liveResults.push({
+                id: target.id,
+                email: target.email,
+                ok: Boolean(r.ok),
+                ...(r.model ? { model: r.model } : {}),
+                ...(r.ms != null ? { ms: r.ms } : {}),
+                ...(r.restriction ? { restriction: r.restriction } : {}),
+                ...(!r.ok && r.error ? { error: r.error } : {}),
+              });
+            }
+            liveVerification = { tested: liveResults.length, passed, restricted, failed, results: liveResults };
+          } finally {
+            AGY_LIVE_VERIFY_ACTIVE.delete(store);
+          }
+        }
         const checkedAccount = (!result.busy && body.id && typeof store.list === 'function')
           ? store.list().find(a => a.id === body.id)
           : null;
-        const diagnosticsStatus = checkedAccount?.diagnostics?.routingStatus || checkedAccount?.diagnostics?.status || null;
+        const diagnosticsStatus = checkedAccount?.health?.reason === 'tos_violation'
+          ? 'tos_violation'
+          : (checkedAccount?.diagnostics?.routingStatus || checkedAccount?.diagnostics?.status || null);
+        const totalRestricted = (Number(result.restricted) || 0) + (liveVerification?.restricted || 0);
+        const totalFailed = (Number(result.failed) || 0) + (liveVerification?.failed || 0);
         sendJson(res, result.busy ? 409 : 200, {
           ok: !result.busy,
           ...result,
+          restricted: totalRestricted,
+          failed: totalFailed,
+          ...(liveVerification ? { liveVerification } : {}),
           ...(diagnosticsStatus ? { diagnosticsStatus } : {}),
           ...(result.busy ? { error: 'AGY check already running' } : {}),
         });
@@ -2423,7 +2606,49 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       case 'login/submit': {
         const account = await logins.submit(body.loginId, body.code);
         console.log(`[AgentLB] AGY account ${account.email} logged in (web control)`);
-        sendJson(res, 200, { ok: true, account });
+        let liveVerification = null;
+        if (body.verifyLive === true && typeof testAccount === 'function') {
+          try { await checks?.run?.({ id: account.id, force: true, source: 'login' }); } catch { /* best-effort pre-check */ }
+          const preAccount = typeof store.list === 'function' ? store.list().find(a => a.id === account.id) : account;
+          if (!isEligibleForLiveVerify(preAccount)) {
+            const diagStatus = preAccount?.diagnostics?.routingStatus || preAccount?.diagnostics?.status || preAccount?.health?.reason || null;
+            liveVerification = {
+              ok: false,
+              skipped: true,
+              ...(diagStatus ? { restriction: diagStatus } : {}),
+              error: diagStatus ? `account restricted (${diagStatus})` : 'account not eligible for live test',
+            };
+          } else {
+            let live;
+            try {
+              live = await testAccount(account.id);
+            } catch (err) {
+              live = { ok: false, error: err?.message || 'live test failed' };
+            }
+            store.recordEvent?.({
+              accountId: account.id,
+              client: 'dashboard-test',
+              model: live.model,
+              outcome: live.ok ? 'success' : 'test_failed',
+              durationMs: live.ms || 0,
+            });
+            const appealUrl = safeAgyLink(live.appealUrl, true);
+            const validationUrl = safeAgyLink(live.validationUrl, false);
+            liveVerification = {
+              ok: Boolean(live.ok),
+              ...(live.ms != null ? { ms: live.ms } : {}),
+              ...(live.model ? { model: live.model } : {}),
+              ...(!live.ok && live.error ? { error: live.error } : {}),
+              ...(live.restriction ? { restriction: live.restriction } : {}),
+              ...(appealUrl ? { appealUrl } : {}),
+              ...(validationUrl ? { validationUrl } : {}),
+            };
+          }
+        }
+        const finalAccount = (liveVerification && typeof store.list === 'function')
+          ? (store.list({ includeCliQuota: true }).find(a => a.id === account.id) || account)
+          : account;
+        sendJson(res, 200, { ok: true, account: finalAccount, ...(liveVerification ? { liveVerification } : {}) });
         return true;
       }
       case 'login/cancel':
@@ -2432,6 +2657,22 @@ export async function handleAgyRoute(req, res, { normApiPath, auth, isAdmin = fa
       case 'accounts/remove':
         { const done = store.remove(body.id); sendJson(res, done ? 200 : 404, done ? { ok: true } : { ok: false, error: 'no such AGY account' }); }
         return true;
+      case 'accounts/remove-banned':
+        { const removed = typeof store.removeBanned === 'function' ? store.removeBanned() : []; sendJson(res, 200, { ok: true, removed, count: removed.length }); }
+        return true;
+      case 'policy/tier-routing': {
+        if (typeof store.setTierRouting !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'AGY tier routing is not supported by this store' });
+          return true;
+        }
+        const mode = store.setTierRouting(body.mode);
+        if (!mode) {
+          sendJson(res, 400, { ok: false, error: `mode must be one of: ${AGY_TIER_ROUTING_MODES.join(', ')}` });
+          return true;
+        }
+        sendJson(res, 200, { ok: true, tierRouting: mode });
+        return true;
+      }
       case 'accounts/enable':
         { const done = store.setEnabled(body.id, body.enabled); sendJson(res, done ? 200 : 404, done ? { ok: true } : { ok: false, error: 'no such AGY account' }); }
         return true;

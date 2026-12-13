@@ -452,6 +452,19 @@
               </div>
             </div>
           </details>
+          <div class="agy-pool-toolbar" id="agyPoolToolbar">
+            <label class="agy-tier-select-wrap" for="selAgyTierRouting">
+              <span class="agy-tier-select-lbl" data-i18n="agyTierRoutingLabel">Routing tierów</span>
+              <select id="selAgyTierRouting" class="v23-select agy-tier-select" aria-label="Routing tierów AGY" data-i18n-aria-label="agyTierRoutingAria">
+                <option value="list_order" data-i18n="agyTierModeList">Kolejność listy</option>
+                <option value="preserve_ultra" data-i18n="agyTierModePreserveUltra">Chroń Ultra (lekkie → Plus/Pro)</option>
+              </select>
+            </label>
+            <div class="agy-pool-toolbar-actions">
+              <button class="btn btn-xs" id="btnAgyLiveVerifyPool" type="button" title="Uruchom test generacji (-low) na całej puli, aby wykryć ciche bany ToS" data-i18n-title="agyLiveVerifyPoolTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-flask"></use></svg><span class="btn-label" data-i18n="agyLiveVerifyPoolBtn">Test puli (ToS)</span></button>
+              <button class="btn btn-xs btn-bad is-hidden" id="btnAgyRemoveBanned" type="button" title="Usuń wszystkie konta z blokadą regulaminową Google (ToS)" data-i18n-title="agyRemoveBannedTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trash"></use></svg><span class="btn-label" id="btnAgyRemoveBannedLabel" data-i18n="agyRemoveBannedBtn">Usuń zbanowane</span></button>
+            </div>
+          </div>
           <div class="account-list" id="listAgy" data-provider="agy"></div>
         </div>
       </div>
@@ -965,7 +978,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           </div>
           <div class="v23-field">
             <label for="inspFilterAccount" data-i18n="inspectorFilterAccount">Konto</label>
-            <input id="inspFilterAccount" type="text" autocomplete="off">
+            <select class="v23-select" id="inspFilterAccount"></select>
           </div>
           <div class="v23-field">
             <label for="inspFilterStatus" data-i18n="inspectorFilterStatus">Status</label>
@@ -1221,12 +1234,18 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                 <input id="inKeyAllowedProviders" type="text" placeholder="anthropic, codex" autocomplete="off">
               </div>
               <div class="v23-field">
-                <label for="inKeyAccountPool" data-i18n="routingKeyAccountPool">Pula kont</label>
-                <input id="inKeyAccountPool" type="text" autocomplete="off">
+                <label for="selKeyAccountPool" data-i18n="routingKeyAccountPool">Pula kont</label>
+                <div class="acct-picker" id="keyAccountPoolPicker">
+                  <div class="acct-picker-chips" id="keyAccountPoolChips"></div>
+                  <select class="v23-select acct-picker-select" id="selKeyAccountPool"></select>
+                </div>
               </div>
               <div class="v23-field">
-                <label for="inKeyPreferredAccounts" data-i18n="routingKeyPreferred">Preferowane konta</label>
-                <input id="inKeyPreferredAccounts" type="text" autocomplete="off">
+                <label for="selKeyPreferredAccounts" data-i18n="routingKeyPreferred">Preferowane konta</label>
+                <div class="acct-picker" id="keyPreferredAccountsPicker">
+                  <div class="acct-picker-chips" id="keyPreferredAccountsChips"></div>
+                  <select class="v23-select acct-picker-select" id="selKeyPreferredAccounts"></select>
+                </div>
               </div>
               <div class="v23-field">
                 <label for="inKeyLatencyWeight" data-i18n="routingRuleLatencyWeight">Waga opóźnień (0–5)</label>
@@ -1262,8 +1281,11 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                 <input id="inTraceSession" type="text" autocomplete="off">
               </div>
               <div class="v23-field">
-                <label for="inTraceExclude" data-i18n="routingTraceExclude">Wykluczone konta</label>
-                <input id="inTraceExclude" type="text" autocomplete="off">
+                <label for="selTraceExclude" data-i18n="routingTraceExclude">Wykluczone konta</label>
+                <div class="acct-picker" id="traceExcludePicker">
+                  <div class="acct-picker-chips" id="traceExcludeChips"></div>
+                  <select class="v23-select acct-picker-select" id="selTraceExclude"></select>
+                </div>
               </div>
             </div>
             <div class="v23-trace-result" id="routeTraceResult"></div>
@@ -1598,6 +1620,9 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           <label class="quick-check-label">
             <input type="radio" name="addAccountProvider" value="mwapi" id="radioProvMwapi"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</span>
           </label>
+          <label class="quick-check-label" for="radioProvGrok">
+            <input type="radio" name="addAccountProvider" value="grok" id="radioProvGrok"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span>Grok (xAI)</span>
+          </label>
         </div>
       </div>
       <div class="tabs-bar">
@@ -1619,7 +1644,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
             </div>
           </div>
           <div>
-            <label id="lblApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
+            <label id="lblApiKey" for="inApiKey" data-i18n="lblApiKeyAnthropic">Klucz API Anthropic Console (sk-ant-...) *</label>
             <input id="inApiKey" type="password" placeholder="sk-ant-api03-..." autocomplete="off">
           </div>
           <div class="form-row">
@@ -1922,6 +1947,12 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
               <button class="btn btn-accent" id="btnAgySubmitCode" type="button" data-i18n="agySubmit">Zaloguj</button>
             </div></li>
         </ol>
+        <div class="agy-verify-live-wrap">
+          <label class="quick-check-label" for="chkAgyVerifyLive">
+            <input id="chkAgyVerifyLive" type="checkbox" checked>
+            <span data-i18n="agyVerifyLiveOpt">Sprawdź generację (-low) po zalogowaniu (wykrywa ciche bany ToS)</span>
+          </label>
+        </div>
         <div class="agy-countdown"><span data-i18n="agyTimeLeft">Pozostało:</span> <b id="agyLoginCountdown">60</b> s</div>
       </div>
       <div id="agyLoginResult" class="mt-3" role="status" aria-live="polite" style="display:none;"></div>

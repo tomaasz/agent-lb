@@ -1,5 +1,5 @@
 import { refreshAccessToken, isTokenExpiringSoon, isTokenExpired, formatMoney } from './oauth.js';
-import { providerOf, DEFAULT_PROVIDER, isSubscriptionAccount } from './provider.js';
+import { providerOf, DEFAULT_PROVIDER, isGrokAccount, isGrokModel, isSubscriptionAccount } from './provider.js';
 import { hasBackendQuota } from './backend-quota.js';
 import { refreshCodexToken } from './codex-auth.js';
 import { parseCodexQuota, parseCodexPlanType } from './codex-quota.js';
@@ -117,6 +117,7 @@ function makeAccount(acct, index) {
     autoResetCredits: acct.autoResetCredits ?? null,
 
     maxUsage: acct.maxUsage ?? null,
+    preset: acct.preset || null,
     upstream: acct.upstream || null,
     upstreamLabel: acct.upstreamLabel || null,
     authMode: acct.authMode || null,
@@ -163,10 +164,19 @@ function makeAccount(acct, index) {
     // The refresh token upstream last rejected as invalid, if it is still the
     // one we hold — see the dead-token guard in ensureTokenFresh.
     _deadRefreshToken: null,
+    refreshRejected: false,
     lastSuccess: acct.lastSuccess || null,
     lastError: acct.lastError || null,
     lastTest: acct.lastTest || null,
   };
+  // A refresh token the provider already rejected is rejected again after every
+  // restart. Remembering that skips the request and the repeated journal line.
+  // A different refresh token (a new login) arrives without this flag.
+  if (acct.refreshRejected && account.refreshToken) {
+    account.refreshRejected = true;
+    account._deadRefreshToken = account.refreshToken;
+    account.status = 'error';
+  }
   account.usage = makeUsageObject(account);
   return account;
 }
@@ -1054,7 +1064,7 @@ export class AccountManager {
         : null;
       const primaryAllowed = !allowedProviders || allowedProviders.includes(provider);
       if (primaryAllowed) {
-        account = this._pickActiveAccount(this._excludeOtherProviders(exclude, provider), model, advisorModel, sessionId);
+        account = this._pickActiveAccount(this._excludeOtherProviders(exclude, provider, model), model, advisorModel, sessionId);
       }
 
       if (!account && !isAgyModelName(model) && !decision?.isFallbackAttempt) {
@@ -1072,7 +1082,7 @@ export class AccountManager {
               preferredAccounts: [],
             };
             this._selectingProvider = poolProvider;
-            const poolExclude = this._excludeOtherProviders(exclude, poolProvider);
+            const poolExclude = this._excludeOtherProviders(exclude, poolProvider, sameProvider ? model : null);
             account = this._pickActiveAccount(
               poolExclude,
               sameProvider ? model : null,
@@ -1100,7 +1110,7 @@ export class AccountManager {
           const altProvider = provider === 'anthropic' ? 'codex' : 'anthropic';
           const altAllowed = altProvider !== 'agy' && (!allowedProviders || allowedProviders.includes(altProvider));
           if (altAllowed) {
-            const altExclude = this._excludeOtherProviders(exclude, altProvider);
+            const altExclude = this._excludeOtherProviders(exclude, altProvider, null);
             this._activeRoutingPolicy = policy ? { ...policy, accountPool: null, preferredAccounts: [] } : null;
             this._selectingProvider = altProvider;
             account = this._pickActiveAccount(altExclude, null, null, sessionId);
@@ -1148,7 +1158,7 @@ export class AccountManager {
     const prevPolicy = this._activeRoutingPolicy;
     this._activeRoutingPolicy = policy || null;
     try {
-      return this._pickBestAvailable(this._excludeOtherProviders(exclude, provider), model, advisorModel);
+      return this._pickBestAvailable(this._excludeOtherProviders(exclude, provider, model), model, advisorModel);
     } finally {
       this._activeRoutingPolicy = prevPolicy;
     }
@@ -1168,14 +1178,14 @@ export class AccountManager {
    * Returns the caller's own set untouched when nothing needs excluding, so
    * the common single-provider case allocates nothing.
    */
-  _excludeOtherProviders(exclude, provider) {
-    // Only SUBSCRIPTION accounts are partitioned. A Claude Max token is issued
-    // to Claude and a ChatGPT token to Codex; neither plan can be spent by the
-    // other's client, so crossing them is never right. An API key carries no
-    // such tie — it is metered capacity, not a seat — so it stays eligible for
-    // whichever app is asking, which is what keeps a third-party backend usable
-    // from both.
-    const foreign = this.accounts.filter(a => providerOf(a) !== provider && isSubscriptionAccount(a));
+  _excludeOtherProviders(exclude, provider, model) {
+    // Subscription tokens belong to their provider's protocol. The Grok
+    // preset shares the Codex protocol but serves only Grok inference.
+    const restrictGrok = model !== undefined && (provider !== 'codex' || !isGrokModel(model));
+    const foreign = this.accounts.filter(a =>
+      (providerOf(a) !== provider && isSubscriptionAccount(a)) ||
+      (restrictGrok && isGrokAccount(a)),
+    );
     if (foreign.length === 0) return exclude;
     const combined = new Set(exclude || []);
     for (const account of foreign) combined.add(account.index);
@@ -3060,6 +3070,9 @@ export class AccountManager {
    * route — or a route that lists no accounts — it falls back to the per-account
    * `models` ownership claim (deprecated — use `routes` instead). */
   _routeAllows(account, model) {
+    const grokAccount = isGrokAccount(account);
+    const grokModel = isGrokModel(model);
+    if (grokAccount && !grokModel) return false;
     const route = this._routeForModel(model);
     if (route && route.accounts.length) {
       return route.accounts.includes(account.name) || route.accounts.includes(String(account.index));
@@ -3068,7 +3081,7 @@ export class AccountManager {
   }
 
   /** @deprecated Use `routes` with an `accounts` list instead.
-   *  Returns true if no account claims model ownership, or this account does. */
+   *  Unclaimed Grok models prefer the xAI preset. Other unclaimed models are available to any account. */
   _accountOwnsModel(account, model) {
     for (const a of this.accounts) {
       if (a.models && a.models.some(m => modelMatches(m, model))) {
@@ -3076,7 +3089,9 @@ export class AccountManager {
         return !!(account.models && account.models.some(m => modelMatches(m, model)));
       }
     }
-    return true; // no one claims ownership → any account is fine
+    // Use the xAI preset for unclaimed Grok models.
+    if (isGrokModel(model) && this.accounts.some(isGrokAccount)) return isGrokAccount(account);
+    return true;
   }
 
   /**
@@ -4028,6 +4043,8 @@ export class AccountManager {
       // drop the dead-token guard too — otherwise the account would come back
       // active but never attempt a refresh (see ensureTokenFresh).
       account._deadRefreshToken = null;
+      account.refreshRejected = false;
+      this._onRefreshRejected?.(accountIndex);
       console.log(`[AgentLB] Account "${account.name}" re-enabled — clearing error state`);
     }
     this._emitStateChange();
@@ -4395,6 +4412,7 @@ export class AccountManager {
         account.expiresAt = newTokens.expiresAt;
         account._lastRefreshAt = Date.now();
         account._deadRefreshToken = null; // this token works; clear any stale guard
+        account.refreshRejected = false;
         if (account.lastError?.reason === 'auth' || account.lastError?.reason === 'unauthorized') {
           account.lastError = null;
         }
@@ -4426,6 +4444,8 @@ export class AccountManager {
             return;
           }
           account.status = 'error';
+          account.refreshRejected = true;
+          this._onRefreshRejected?.(accountIndex);
           console.error(`[AgentLB] Account "${account.name}" needs re-login (refresh token rejected) — run: agentlb login`);
         }
       } finally {
@@ -4444,6 +4464,13 @@ export class AccountManager {
   }
 
   /**
+   * Set a callback to persist or clear a rejected refresh token flag in config.
+   */
+  onRefreshRejected(callback) {
+    this._onRefreshRejected = callback;
+  }
+
+  /**
    * Update a specific account's OAuth tokens (e.g. after intercepting a token refresh).
    */
   updateAccountTokens(accountIndex, { accessToken, refreshToken, expiresAt }) {
@@ -4454,6 +4481,9 @@ export class AccountManager {
     if (refreshToken) {
       account.refreshToken = refreshToken;
       account._deadRefreshToken = null;
+      account.refreshRejected = false;
+    } else if (accessToken) {
+      account.refreshRejected = false;
     }
     account.expiresAt = expiresAt;
     if (account.status === 'error') account.status = 'active';

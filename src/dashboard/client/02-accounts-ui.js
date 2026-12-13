@@ -1,5 +1,5 @@
 /* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly */
-/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note */
+/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker */
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -1484,6 +1484,7 @@
     if (foot) {
       foot.textContent = t('summaryRefreshes', { sec: (POLL_MS / 1000), time: new Date().toLocaleTimeString() });
     }
+    if (typeof emitDashboardHook === 'function') emitDashboardHook('accountsUpdated', s);
   }
 
   function renderFleetPolicy(s) {
@@ -1680,4 +1681,213 @@
     n.className = kind;
     n.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' · ' + text;
     n.style.display = 'block';
+  }
+
+  function getAddedAccountEntries(opts) {
+    var cfg = opts && typeof opts === 'object' ? opts : {};
+    var includeAgy = Boolean(cfg.includeAgy);
+    var providerFilter = typeof cfg.provider === 'string' ? cfg.provider.trim().toLowerCase() : '';
+    var useAgyId = Boolean(cfg.useAgyId);
+    var entries = [];
+    var seenValues = Object.create(null);
+
+    var poolAccounts = (lastStatus && Array.isArray(lastStatus.accounts)) ? lastStatus.accounts : [];
+    for (var i = 0; i < poolAccounts.length; i++) {
+      var a = poolAccounts[i];
+      if (!a || !a.name) continue;
+      var prov = String(a.provider || 'anthropic').toLowerCase();
+      if (providerFilter && prov !== providerFilter) continue;
+      var val = String(a.name);
+      if (seenValues[val]) continue;
+      seenValues[val] = true;
+      var provLabel = prov === 'codex' ? 'Codex' : (prov === 'anthropic' ? 'Claude' : (prov === 'grok' ? 'Grok' : prov));
+      var statusNote = a.disabled ? (currentLang === 'pl' ? 'wyłączone' : 'disabled') : '';
+      entries.push({
+        value: val,
+        id: a.id ? String(a.id) : val,
+        name: val,
+        provider: prov,
+        providerLabel: provLabel,
+        label: val + ' (' + provLabel + (statusNote ? ', ' + statusNote : '') + ')',
+        disabled: Boolean(a.disabled),
+        statusNote: statusNote,
+      });
+    }
+
+    var agyVisible = typeof agyData !== 'undefined' && agyData && agyData.visible !== false && agyData.enabled !== false;
+    if (includeAgy && agyVisible && (!providerFilter || providerFilter === 'agy') && Array.isArray(agyData.accounts)) {
+      for (var j = 0; j < agyData.accounts.length; j++) {
+        var ga = agyData.accounts[j];
+        if (!ga) continue;
+        var displayName = String(ga.name || ga.email || ga.id || '').trim();
+        if (!displayName) continue;
+        var gaVal = useAgyId ? String(ga.id || displayName) : displayName;
+        if (seenValues[gaVal]) continue;
+        seenValues[gaVal] = true;
+        var gaNote = ga.enabled === false ? (currentLang === 'pl' ? 'wyłączone' : 'disabled') : '';
+        entries.push({
+          value: gaVal,
+          id: ga.id ? String(ga.id) : displayName,
+          name: displayName,
+          provider: 'agy',
+          providerLabel: 'AGY',
+          label: displayName + ' (AGY' + (gaNote ? ', ' + gaNote : '') + ')',
+          disabled: ga.enabled === false,
+          statusNote: gaNote,
+        });
+      }
+    }
+
+    return entries;
+  }
+
+  function populateAccountSelect(selectEl, opts) {
+    if (!selectEl) return;
+    var cfg = opts && typeof opts === 'object' ? opts : {};
+    var currentVal = cfg.currentValue !== undefined ? String(cfg.currentValue || '') : String(selectEl.value || '');
+    var entries = getAddedAccountEntries(cfg);
+    var placeholderText = cfg.placeholder !== undefined
+      ? String(cfg.placeholder)
+      : (entries.length === 0 ? t('acctPickerEmpty') : t('acctSelectPlaceholder'));
+
+    selectEl.textContent = '';
+    var emptyOpt = el('option', '', placeholderText);
+    emptyOpt.value = '';
+    selectEl.appendChild(emptyOpt);
+
+    var matchedValue = '';
+    for (var i = 0; i < entries.length; i++) {
+      var entry = entries[i];
+      var optVal = entry.value;
+      if (cfg.matchById && currentVal && (currentVal === entry.id || currentVal === entry.value)) {
+        optVal = currentVal;
+        matchedValue = currentVal;
+      } else if (currentVal && currentVal === entry.value) {
+        matchedValue = currentVal;
+      }
+      var opt = el('option', '', entry.label);
+      opt.value = optVal;
+      selectEl.appendChild(opt);
+    }
+
+    if (currentVal && !matchedValue) {
+      var fallbackOpt = el('option', '', currentVal + ' (' + t('acctUnknownTag') + ')');
+      fallbackOpt.value = currentVal;
+      selectEl.appendChild(fallbackOpt);
+      matchedValue = currentVal;
+    }
+
+    selectEl.value = matchedValue;
+  }
+
+  function createAccountMultiPicker(opts) {
+    var cfg = opts && typeof opts === 'object' ? opts : {};
+    var root = cfg.containerEl || el('div', 'acct-picker');
+    var chipsBox = cfg.chipsEl || el('div', 'acct-picker-chips');
+    var sel = cfg.selectEl || el('select', 'v23-select acct-picker-select');
+    if (!cfg.chipsEl && chipsBox.parentNode !== root) root.appendChild(chipsBox);
+    if (!cfg.selectEl && sel.parentNode !== root) root.appendChild(sel);
+
+    function readList() {
+      var raw = typeof cfg.getSelected === 'function' ? cfg.getSelected() : [];
+      if (!Array.isArray(raw)) return [];
+      var out = [];
+      var seen = Object.create(null);
+      for (var i = 0; i < raw.length; i++) {
+        var item = String(raw[i] || '').trim();
+        if (!item || seen[item]) continue;
+        seen[item] = true;
+        out.push(item);
+      }
+      return out;
+    }
+
+    function writeList(next) {
+      if (typeof cfg.setSelected === 'function') cfg.setSelected(next);
+      refresh();
+      if (typeof cfg.onChange === 'function') cfg.onChange(next);
+    }
+
+    function refresh() {
+      var selected = readList();
+      var selectedMap = Object.create(null);
+      for (var i = 0; i < selected.length; i++) {
+        selectedMap[selected[i]] = true;
+      }
+
+      var prov = typeof cfg.getProviderFilter === 'function' ? cfg.getProviderFilter() : (cfg.provider || '');
+      var allEntries = getAddedAccountEntries({ includeAgy: Boolean(cfg.includeAgy) });
+      var entryByKey = Object.create(null);
+      for (var k = 0; k < allEntries.length; k++) {
+        entryByKey[allEntries[k].value] = allEntries[k];
+        if (allEntries[k].id) entryByKey[allEntries[k].id] = allEntries[k];
+      }
+
+      chipsBox.textContent = '';
+      selected.forEach(function (val) {
+        var matched = entryByKey[val] || null;
+        var chipCls = matched ? 'acct-chip' : 'acct-chip acct-chip-unknown';
+        var chip = el('span', chipCls);
+        var labelText = matched ? matched.name : (val + ' (' + t('acctUnknownTag') + ')');
+        chip.appendChild(el('span', '', labelText));
+
+        var removeBtn = el('button', 'acct-chip-remove', '\u00d7');
+        removeBtn.type = 'button';
+        var removeLabel = t('acctPickerRemove', { name: matched ? matched.name : val });
+        removeBtn.title = removeLabel;
+        removeBtn.setAttribute('aria-label', removeLabel);
+        removeBtn.addEventListener('click', function () {
+          var next = readList().filter(function (item) { return item !== val; });
+          writeList(next);
+        });
+        chip.appendChild(removeBtn);
+        chipsBox.appendChild(chip);
+      });
+
+      var filteredEntries = getAddedAccountEntries({
+        includeAgy: Boolean(cfg.includeAgy),
+        provider: prov,
+      });
+      var available = filteredEntries.filter(function (entry) {
+        return !selectedMap[entry.value] && !selectedMap[entry.id];
+      });
+
+      sel.textContent = '';
+      var placeholderKey = 'acctPickerPlaceholder';
+      if (filteredEntries.length === 0) {
+        placeholderKey = 'acctPickerEmpty';
+      } else if (available.length === 0) {
+        placeholderKey = 'acctPickerAllSelected';
+      }
+      var placeholderOpt = el('option', '', t(placeholderKey));
+      placeholderOpt.value = '';
+      sel.appendChild(placeholderOpt);
+
+      for (var j = 0; j < available.length; j++) {
+        var opt = el('option', '', available[j].label);
+        opt.value = available[j].value;
+        sel.appendChild(opt);
+      }
+      sel.value = '';
+      sel.disabled = available.length === 0;
+    }
+
+    sel.addEventListener('change', function () {
+      var val = String(sel.value || '').trim();
+      if (!val) return;
+      var current = readList();
+      if (current.indexOf(val) === -1) {
+        current.push(val);
+        writeList(current);
+      } else {
+        sel.value = '';
+      }
+    });
+
+    refresh();
+    return {
+      el: root,
+      selectEl: sel,
+      refresh: refresh,
+    };
   }

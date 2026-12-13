@@ -1,4 +1,4 @@
-/* global apiCall:readonly, dashboardAuthed:readonly, detectRouteConflicts:readonly, el:readonly, fmtNum:readonly, isAgyModelPattern:readonly, lastStatus:readonly, note:readonly, poll:readonly, pollGeneration:readonly, registerDashboardHook:readonly, reorderArrayItem:readonly, t:readonly, validateFallbackPolicyDraft:readonly, validateKeyPolicyDraft:readonly, validateRouteDraft:readonly */
+/* global apiCall:readonly, createAccountMultiPicker:readonly, dashboardAuthed:readonly, detectRouteConflicts:readonly, el:readonly, fmtNum:readonly, isAgyModelPattern:readonly, note:readonly, poll:readonly, pollGeneration:readonly, populateAccountSelect:readonly, registerDashboardHook:readonly, reorderArrayItem:readonly, t:readonly, validateFallbackPolicyDraft:readonly, validateKeyPolicyDraft:readonly, validateRouteDraft:readonly */
 /* exported loadRoutingEditor, resetRoutingEditorState */
   var routingEditorModule = (function () {
   var ALLOWED_KEY_PROVIDERS = { anthropic: true, codex: true, agy: true };
@@ -20,6 +20,14 @@
   var loadedClientKeys = [];
   var lastTraceResult = null;
   var lastKeyPolicyErrors = [];
+  var draftKeyAccountPool = [];
+  var draftKeyPreferredAccounts = [];
+  var draftTraceExclude = [];
+  var keyAccountPoolPicker = null;
+  var keyPreferredAccountsPicker = null;
+  var traceExcludePicker = null;
+  var routePickers = [];
+  var modelMapSelectRefs = [];
 
   function byId(id) {
     return document.getElementById(id);
@@ -419,6 +427,7 @@
     var container = byId('routingRulesList');
     if (!container) return;
     container.textContent = '';
+    routePickers = [];
 
     if (draftRoutes.length === 0) {
       container.appendChild(el('div', 'v23-empty-state', t('routingBtnAddRule')));
@@ -492,25 +501,21 @@
       });
       grid.appendChild(makeField(t('routingRuleMatch'), inMatch));
 
-      var inAccts = el('input');
-      inAccts.type = 'text';
-      inAccts.autocomplete = 'off';
-      inAccts.value = formatCsvList(route.accounts);
-      inAccts.addEventListener('input', function () {
-        route.accounts = parseCsvList(inAccts.value);
-        validateAllRoutingDrafts();
+      var acctsPicker = createAccountMultiPicker({
+        getSelected: function () { return route.accounts; },
+        setSelected: function (next) { route.accounts = next; },
+        onChange: validateAllRoutingDrafts,
       });
-      grid.appendChild(makeField(t('routingRuleAccounts'), inAccts));
+      routePickers.push(acctsPicker);
+      grid.appendChild(makeField(t('routingRuleAccounts'), acctsPicker.el));
 
-      var inPref = el('input');
-      inPref.type = 'text';
-      inPref.autocomplete = 'off';
-      inPref.value = formatCsvList(route.preferredAccounts);
-      inPref.addEventListener('input', function () {
-        route.preferredAccounts = parseCsvList(inPref.value);
-        validateAllRoutingDrafts();
+      var prefPicker = createAccountMultiPicker({
+        getSelected: function () { return route.preferredAccounts; },
+        setSelected: function (next) { route.preferredAccounts = next; },
+        onChange: validateAllRoutingDrafts,
       });
-      grid.appendChild(makeField(t('routingRulePreferred'), inPref));
+      routePickers.push(prefPicker);
+      grid.appendChild(makeField(t('routingRulePreferred'), prefPicker.el));
 
       var inLw = el('input');
       inLw.type = 'number';
@@ -554,22 +559,23 @@
             opt.value = pv;
             selProv.appendChild(opt);
           });
+          var poolPicker = createAccountMultiPicker({
+            getSelected: function () { return pool.accounts; },
+            setSelected: function (next) { pool.accounts = next; },
+            getProviderFilter: function () { return pool.provider || ''; },
+            onChange: validateAllRoutingDrafts,
+          });
+          routePickers.push(poolPicker);
+
           selProv.value = pool.provider || '';
           selProv.addEventListener('change', function () {
             pool.provider = selProv.value;
+            poolPicker.refresh();
             validateAllRoutingDrafts();
           });
           pRow.appendChild(makeField(t('routingFallbackToProvider'), selProv));
 
-          var inPoolAccts = el('input');
-          inPoolAccts.type = 'text';
-          inPoolAccts.autocomplete = 'off';
-          inPoolAccts.value = formatCsvList(pool.accounts);
-          inPoolAccts.addEventListener('input', function () {
-            pool.accounts = parseCsvList(inPoolAccts.value);
-            validateAllRoutingDrafts();
-          });
-          pRow.appendChild(makeField(t('routingRuleAccounts'), inPoolAccts));
+          pRow.appendChild(makeField(t('routingRuleAccounts'), poolPicker.el));
 
           var poolBtns = el('div', 'v23-toolbar');
           var btnPoolUp = el('button', 'btn btn-xs', '↑');
@@ -685,38 +691,32 @@
     });
   }
 
-  function getKnownAccountPlaceholder() {
-    if (lastStatus && Array.isArray(lastStatus.accounts) && lastStatus.accounts.length > 0) {
-      return lastStatus.accounts[0].name || lastStatus.accounts[0].id || 'account-1';
-    }
-    return 'account-1';
-  }
-
   function renderModelMapsList() {
     var container = byId('routingModelMapsList');
     if (!container) return;
     container.textContent = '';
+    modelMapSelectRefs = [];
 
     if (draftAccountModelMaps.length === 0) {
       container.appendChild(el('div', 'v23-empty-state', t('routingBtnAddModelMap')));
       return;
     }
 
-    var acctPlaceholder = getKnownAccountPlaceholder();
     draftAccountModelMaps.forEach(function (row, idx) {
       var card = el('div', 'routing-rule-card');
       var grid = el('div', 'v23-filter-grid');
 
-      var inAcct = el('input');
-      inAcct.type = 'text';
-      inAcct.autocomplete = 'off';
-      inAcct.placeholder = acctPlaceholder;
-      inAcct.value = row.account || '';
-      inAcct.addEventListener('input', function () {
-        row.account = inAcct.value;
+      var selAcct = el('select', 'v23-select');
+      populateAccountSelect(selAcct, {
+        currentValue: row.account || '',
+        matchById: true,
+      });
+      selAcct.addEventListener('change', function () {
+        row.account = selAcct.value;
         validateAllRoutingDrafts();
       });
-      grid.appendChild(makeField(t('routingModelMapAccount'), inAcct));
+      modelMapSelectRefs.push({ selectEl: selAcct, row: row });
+      grid.appendChild(makeField(t('routingModelMapAccount'), selAcct));
 
       var inFrom = el('input');
       inFrom.type = 'text';
@@ -782,8 +782,10 @@
     setVal('inKeyMaxMonthlyTokens', entry && entry.maxMonthlyTokens != null ? String(entry.maxMonthlyTokens) : '');
     setVal('inKeyAllowedModels', entry && Array.isArray(entry.allowedModels) ? formatCsvList(entry.allowedModels) : '');
     setVal('inKeyAllowedProviders', entry && Array.isArray(entry.allowedProviders) ? formatCsvList(entry.allowedProviders) : '');
-    setVal('inKeyAccountPool', Array.isArray(rp.accountPool) ? formatCsvList(rp.accountPool) : '');
-    setVal('inKeyPreferredAccounts', Array.isArray(rp.preferredAccounts) ? formatCsvList(rp.preferredAccounts) : '');
+    draftKeyAccountPool = Array.isArray(rp.accountPool) ? rp.accountPool.slice() : [];
+    draftKeyPreferredAccounts = Array.isArray(rp.preferredAccounts) ? rp.preferredAccounts.slice() : [];
+    if (keyAccountPoolPicker) keyAccountPoolPicker.refresh();
+    if (keyPreferredAccountsPicker) keyPreferredAccountsPicker.refresh();
     setVal('inKeyLatencyWeight', rp.latencyWeight != null ? String(rp.latencyWeight) : '');
     lastKeyPolicyErrors = [];
     renderAlertList(byId('keyPolicyErrors'), 'routingValidationErrors', []);
@@ -962,8 +964,8 @@
     var maxMonthly = readOptionalNumber('inKeyMaxMonthlyTokens');
     var allowedModels = parseCsvList(byId('inKeyAllowedModels') ? byId('inKeyAllowedModels').value : '');
     var allowedProviders = parseCsvList(byId('inKeyAllowedProviders') ? byId('inKeyAllowedProviders').value : '');
-    var accountPool = parseCsvList(byId('inKeyAccountPool') ? byId('inKeyAccountPool').value : '');
-    var preferredAccounts = parseCsvList(byId('inKeyPreferredAccounts') ? byId('inKeyPreferredAccounts').value : '');
+    var accountPool = draftKeyAccountPool.slice();
+    var preferredAccounts = draftKeyPreferredAccounts.slice();
     var latencyWeight = readOptionalNumber('inKeyLatencyWeight');
 
     var rpObj = {};
@@ -1219,7 +1221,7 @@
     var provVal = byId('selTraceProvider') ? String(byId('selTraceProvider').value || '').trim() : '';
     var clientVal = byId('selTraceClient') ? String(byId('selTraceClient').value || '').trim() : '';
     var sessionVal = byId('inTraceSession') ? String(byId('inTraceSession').value || '').trim() : '';
-    var excludeArr = parseCsvList(byId('inTraceExclude') ? byId('inTraceExclude').value : '');
+    var excludeArr = draftTraceExclude.slice();
 
     var payload = { model: modelVal || null };
     if (provVal) payload.provider = provVal;
@@ -1341,6 +1343,11 @@
     loadedClientKeys = [];
     lastTraceResult = null;
     lastKeyPolicyErrors = [];
+    draftKeyAccountPool = [];
+    draftKeyPreferredAccounts = [];
+    draftTraceExclude = [];
+    routePickers = [];
+    modelMapSelectRefs = [];
 
     [
       'routingAutoDrainMargin',
@@ -1352,16 +1359,17 @@
       'inKeyMaxMonthlyTokens',
       'inKeyAllowedModels',
       'inKeyAllowedProviders',
-      'inKeyAccountPool',
-      'inKeyPreferredAccounts',
       'inKeyLatencyWeight',
       'inTraceModel',
       'inTraceSession',
-      'inTraceExclude',
     ].forEach(function (id) {
       var node = byId(id);
       if (node) node.value = '';
     });
+
+    if (keyAccountPoolPicker) keyAccountPoolPicker.refresh();
+    if (keyPreferredAccountsPicker) keyPreferredAccountsPicker.refresh();
+    if (traceExcludePicker) traceExcludePicker.refresh();
 
     ['selKeyPolicyTarget', 'selTraceClient'].forEach(function (id) {
       var sel = byId(id);
@@ -1491,6 +1499,58 @@
         runRouteTrace(btnTrace);
       });
     }
+
+    var poolWrap = byId('keyAccountPoolPicker');
+    var poolSel = byId('selKeyAccountPool');
+    if (poolWrap && poolSel) {
+      keyAccountPoolPicker = createAccountMultiPicker({
+        containerEl: poolWrap,
+        chipsEl: byId('keyAccountPoolChips'),
+        selectEl: poolSel,
+        getSelected: function () { return draftKeyAccountPool; },
+        setSelected: function (next) { draftKeyAccountPool = next; },
+      });
+    }
+
+    var prefWrap = byId('keyPreferredAccountsPicker');
+    var prefSel = byId('selKeyPreferredAccounts');
+    if (prefWrap && prefSel) {
+      keyPreferredAccountsPicker = createAccountMultiPicker({
+        containerEl: prefWrap,
+        chipsEl: byId('keyPreferredAccountsChips'),
+        selectEl: prefSel,
+        getSelected: function () { return draftKeyPreferredAccounts; },
+        setSelected: function (next) { draftKeyPreferredAccounts = next; },
+      });
+    }
+
+    var excWrap = byId('traceExcludePicker');
+    var excSel = byId('selTraceExclude');
+    if (excWrap && excSel) {
+      traceExcludePicker = createAccountMultiPicker({
+        containerEl: excWrap,
+        chipsEl: byId('traceExcludeChips'),
+        selectEl: excSel,
+        getSelected: function () { return draftTraceExclude; },
+        setSelected: function (next) { draftTraceExclude = next; },
+      });
+    }
+  }
+
+  function refreshAccountPickers() {
+    for (var i = 0; i < routePickers.length; i++) {
+      routePickers[i].refresh();
+    }
+    for (var j = 0; j < modelMapSelectRefs.length; j++) {
+      var ref = modelMapSelectRefs[j];
+      populateAccountSelect(ref.selectEl, {
+        currentValue: ref.row.account || '',
+        matchById: true,
+      });
+    }
+    if (keyAccountPoolPicker) keyAccountPoolPicker.refresh();
+    if (keyPreferredAccountsPicker) keyPreferredAccountsPicker.refresh();
+    if (traceExcludePicker) traceExcludePicker.refresh();
   }
 
   bindRoutingEditorEvents();
@@ -1513,10 +1573,14 @@
         loadRoutingEditor();
       }
     });
+    registerDashboardHook('accountsUpdated', function () {
+      refreshAccountPickers();
+    });
     registerDashboardHook('langChange', function () {
       renderRoutingRulesList();
       renderFallbackRulesList();
       renderModelMapsList();
+      refreshAccountPickers();
       validateAllRoutingDrafts();
       if (lastKeyPolicyErrors.length > 0) {
         renderAlertList(byId('keyPolicyErrors'), 'routingValidationErrors', lastKeyPolicyErrors.map(localizeRoutingMessage));
