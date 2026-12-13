@@ -118,7 +118,12 @@ export function findUpsertTarget(accounts, incoming) {
  * one day it carries them.
  */
 export function updateAccountEntry(prev, incoming) {
-  return { ...prev, ...incoming, name: prev.name, id: prev.id };
+  const next = { ...prev, ...incoming, name: prev.name, id: prev.id || incoming?.id };
+  // Fresh credentials from a re-login or re-import supersede any prior rejected-refresh flag.
+  if (!incoming?.refreshRejected && (incoming?.accessToken || incoming?.refreshToken)) {
+    delete next.refreshRejected;
+  }
+  return next;
 }
 
 /** The email portion of a display name, stripping any " (org)" suffix. */

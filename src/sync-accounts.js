@@ -124,6 +124,11 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // Pick up enable/disable toggles; re-enabling clears a stuck error state.
     const wantDisabled = !!diskAcct.disabled;
     if (mgr.disabled !== wantDisabled) accountManager.setDisabled(mgr.index, wantDisabled);
+    if (!diskAcct.refreshRejected && mgr.refreshRejected) {
+      mgr.refreshRejected = false;
+      mgr._deadRefreshToken = null;
+      if (mgr.status === 'error') mgr.status = 'active';
+    }
 
     // Existing account — resolve fresh credentials from disk
     let freshCred = null;

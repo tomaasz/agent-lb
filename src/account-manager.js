@@ -164,10 +164,19 @@ function makeAccount(acct, index) {
     // The refresh token upstream last rejected as invalid, if it is still the
     // one we hold — see the dead-token guard in ensureTokenFresh.
     _deadRefreshToken: null,
+    refreshRejected: false,
     lastSuccess: acct.lastSuccess || null,
     lastError: acct.lastError || null,
     lastTest: acct.lastTest || null,
   };
+  // A refresh token the provider already rejected is rejected again after every
+  // restart. Remembering that skips the request and the repeated journal line.
+  // A different refresh token (a new login) arrives without this flag.
+  if (acct.refreshRejected && account.refreshToken) {
+    account.refreshRejected = true;
+    account._deadRefreshToken = account.refreshToken;
+    account.status = 'error';
+  }
   account.usage = makeUsageObject(account);
   return account;
 }
@@ -4034,6 +4043,8 @@ export class AccountManager {
       // drop the dead-token guard too — otherwise the account would come back
       // active but never attempt a refresh (see ensureTokenFresh).
       account._deadRefreshToken = null;
+      account.refreshRejected = false;
+      this._onRefreshRejected?.(accountIndex);
       console.log(`[AgentLB] Account "${account.name}" re-enabled — clearing error state`);
     }
     this._emitStateChange();
@@ -4401,6 +4412,7 @@ export class AccountManager {
         account.expiresAt = newTokens.expiresAt;
         account._lastRefreshAt = Date.now();
         account._deadRefreshToken = null; // this token works; clear any stale guard
+        account.refreshRejected = false;
         if (account.lastError?.reason === 'auth' || account.lastError?.reason === 'unauthorized') {
           account.lastError = null;
         }
@@ -4432,6 +4444,8 @@ export class AccountManager {
             return;
           }
           account.status = 'error';
+          account.refreshRejected = true;
+          this._onRefreshRejected?.(accountIndex);
           console.error(`[AgentLB] Account "${account.name}" needs re-login (refresh token rejected) — run: agentlb login`);
         }
       } finally {
@@ -4450,6 +4464,13 @@ export class AccountManager {
   }
 
   /**
+   * Set a callback to persist or clear a rejected refresh token flag in config.
+   */
+  onRefreshRejected(callback) {
+    this._onRefreshRejected = callback;
+  }
+
+  /**
    * Update a specific account's OAuth tokens (e.g. after intercepting a token refresh).
    */
   updateAccountTokens(accountIndex, { accessToken, refreshToken, expiresAt }) {
@@ -4460,6 +4481,9 @@ export class AccountManager {
     if (refreshToken) {
       account.refreshToken = refreshToken;
       account._deadRefreshToken = null;
+      account.refreshRejected = false;
+    } else if (accessToken) {
+      account.refreshRejected = false;
     }
     account.expiresAt = expiresAt;
     if (account.status === 'error') account.status = 'active';

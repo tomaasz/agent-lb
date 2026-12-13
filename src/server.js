@@ -266,7 +266,7 @@ import {
 } from "./provider-translator.js";
 import { FairShareController } from "./fair-share.js";
 import { ToolCallDedupeCache } from "./tool-call-dedupe.js";
-import { sameIdentity, findUpsertTarget } from "./identity.js";
+import { sameIdentity, findUpsertTarget, updateAccountEntry } from "./identity.js";
 import { mintAccountId, stableAccountKey } from "./account-id.js";
 import { FleetHealthChecker } from "./health-checker.js";
 import { buildRedactedBackup } from "./backup-export.js";
@@ -5208,12 +5208,7 @@ export function createProxyServer(
             }
             if (idx >= 0) {
               const prev = disk.accounts[idx];
-              disk.accounts[idx] = {
-                ...prev,
-                ...newAccount,
-                id: prev.id || newAccount.id,
-                name: prev.name,
-              };
+              disk.accounts[idx] = updateAccountEntry(prev, newAccount);
               name = prev.name;
             } else {
               disk.accounts.push(newAccount);
@@ -5480,12 +5475,7 @@ export function createProxyServer(
             const idx = findUpsertTarget(disk.accounts, newAccount);
             if (idx >= 0) {
               const prev = disk.accounts[idx];
-              disk.accounts[idx] = {
-                ...prev,
-                ...newAccount,
-                id: prev.id || newAccount.id,
-                name: prev.name,
-              };
+              disk.accounts[idx] = updateAccountEntry(prev, newAccount);
               name = prev.name;
             } else {
               disk.accounts.push(newAccount);
@@ -5628,12 +5618,7 @@ export function createProxyServer(
             }
             if (idx >= 0) {
               const prev = disk.accounts[idx];
-              disk.accounts[idx] = {
-                ...prev,
-                ...newAccount,
-                id: prev.id || newAccount.id,
-                name: prev.name,
-              };
+              disk.accounts[idx] = updateAccountEntry(prev, newAccount);
               name = prev.name;
             } else {
               disk.accounts.push(newAccount);
@@ -5750,12 +5735,7 @@ export function createProxyServer(
           }
           if (idx >= 0) {
             const prev = disk.accounts[idx];
-            disk.accounts[idx] = {
-              ...prev,
-              ...newAccount,
-              id: prev.id || newAccount.id,
-              name: prev.name,
-            };
+            disk.accounts[idx] = updateAccountEntry(prev, newAccount);
             name = prev.name;
           } else {
             disk.accounts.push(newAccount);

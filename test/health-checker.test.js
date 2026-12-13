@@ -2,6 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { AccountManager } from '../src/account-manager.js';
+import { mergeAccountsForSave } from '../src/account-pairing.js';
+import { updateAccountEntry } from '../src/identity.js';
 import { FleetHealthChecker } from '../src/health-checker.js';
 import { createProxyServer } from '../src/server.js';
 
@@ -479,6 +481,81 @@ describe('FleetHealthChecker Intelligent Auto Diagnostics', () => {
     await am.ensureTokenFresh(0, true);
     assert.equal(am.accounts[0].lastError, null);
     assert.equal(am.accounts[0].status, 'active');
+  });
+
+  it('remembers rejected refresh tokens across restarts and clears the flag on re-enable or re-login', async () => {
+    let calls = 0;
+    const remembered = new AccountManager([
+      {
+        id: 'dead-codex',
+        name: 'codex-dead',
+        provider: 'codex',
+        type: 'oauth',
+        accessToken: 'old-access',
+        refreshToken: 'dead-refresh',
+        expiresAt: Date.now() - 1000,
+        refreshRejected: true,
+      },
+    ], 0.98, {
+      codexRefreshFn: async () => {
+        calls += 1;
+        throw Object.assign(new Error('nope'), { status: 401 });
+      },
+    });
+    assert.equal(remembered.accounts[0].status, 'error');
+    assert.equal(remembered.accounts[0]._deadRefreshToken, 'dead-refresh');
+    await remembered.ensureTokenFresh(0, true);
+    assert.equal(calls, 0);
+
+    const notes = [];
+    const fresh = new AccountManager([
+      {
+        id: 'soon-dead',
+        name: 'codex-soon',
+        provider: 'codex',
+        type: 'oauth',
+        accessToken: 'access',
+        refreshToken: 'refresh',
+        expiresAt: Date.now() - 1000,
+      },
+    ], 0.98, {
+      codexRefreshFn: async () => {
+        throw Object.assign(new Error('invalid'), { status: 401 });
+      },
+    });
+    fresh.onRefreshRejected((idx) => notes.push(idx));
+    await fresh.ensureTokenFresh(0);
+    await fresh.ensureTokenFresh(0, true);
+    assert.deepEqual(notes, [0]);
+    assert.equal(fresh.accounts[0].refreshRejected, true);
+    assert.equal(fresh.accounts[0].status, 'error');
+
+    fresh.setDisabled(0, false);
+    assert.equal(fresh.accounts[0].refreshRejected, false);
+    assert.equal(fresh.accounts[0]._deadRefreshToken, null);
+    assert.equal(notes.length, 2);
+
+    // Re-login upsert clears refreshRejected so the account is not locked out on restart
+    const updatedEntry = updateAccountEntry(
+      { id: 'dead-codex', name: 'codex-dead', provider: 'codex', type: 'oauth', refreshToken: 'dead-refresh', refreshRejected: true },
+      { provider: 'codex', type: 'oauth', accessToken: 'fresh-access', refreshToken: 'fresh-refresh', expiresAt: Date.now() + 3600_000 },
+    );
+    assert.equal('refreshRejected' in updatedEntry, false);
+
+    // updateAccountTokens clears refreshRejected and mergeAccountsForSave propagates the cleared flag over stale disk state
+    remembered.updateAccountTokens(0, {
+      accessToken: 'relogin-access',
+      refreshToken: 'dead-refresh',
+      expiresAt: Date.now() + 3600_000,
+    });
+    assert.equal(remembered.accounts[0].refreshRejected, false);
+    assert.equal(remembered.accounts[0]._deadRefreshToken, null);
+    const saved = mergeAccountsForSave(
+      [{ id: 'dead-codex', name: 'codex-dead', provider: 'codex', type: 'oauth', accessToken: 'old-access', refreshToken: 'dead-refresh', refreshRejected: true }],
+      remembered.accounts,
+      [{ id: 'dead-codex', name: 'codex-dead', provider: 'codex', type: 'oauth', accessToken: 'old-access', refreshToken: 'dead-refresh', refreshRejected: true }],
+    );
+    assert.equal('refreshRejected' in saved[0], false);
   });
 
   it('retries 401 when a concurrent refresh rotated the token mid-flight and backs off on unhandled 4xx', async () => {
