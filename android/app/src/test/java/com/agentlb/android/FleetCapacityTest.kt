@@ -3,6 +3,7 @@ package com.agentlb.android
 import com.agentlb.android.core.CapacitySeverity
 import com.agentlb.android.core.WidgetSnapshot
 import com.agentlb.android.core.capacityLine
+import com.agentlb.android.core.capacityPills
 import com.agentlb.android.core.capacitySeverity
 import com.agentlb.android.core.mergeCapacity
 import com.agentlb.android.core.parseFleetCapacity
@@ -99,6 +100,38 @@ class FleetCapacityTest {
             "Cache 24h: brak danych — odśwież flotę",
             promptCacheLine(cacheHitPct = Double.NaN, estimatedSavingsUsd = 1.2, cacheBreaks = 3),
         )
+    }
+
+    @Test
+    fun pillOrderIsOverallThenVisibleTiersAndLongLabelsEllipsize() {
+        val longLabel = "A".repeat(25)
+        val parsed = parseFleetCapacity(
+            """
+            {
+              "overall": {"remaining5hPct": 72, "remaining24hPct": 61, "enabledAccounts": 4},
+              "tiers": {
+                "byok": {"label": "BYOK", "enabled": 1, "healthy": 0, "remaining5hPct": 5},
+                "agy_plus": {"enabled": 1, "healthy": 1, "remaining5hPct": 15},
+                "agy_ultra": {"label": "AGY Ultra", "enabled": 0, "healthy": 0, "remaining5hPct": 10},
+                "codex": {"label": "Codex", "enabled": 1, "healthy": 1, "remaining5hPct": 40},
+                "claude": {"label": "$longLabel", "enabled": 2, "healthy": 2, "remaining5hPct": 80}
+              }
+            }
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            listOf(
+                "5h: 72%",
+                "24h: 61%",
+                "${"A".repeat(23)}… 80% (2/2)",
+                "Codex 40% (1/1)",
+                "AGY Plus 15% (1/1)",
+                "BYOK 5% (0/1)",
+            ),
+            capacityPills(parsed),
+        )
+        assertFalse(parsed.tiers.any { it.key == "agy_ultra" })
     }
 
     @Test

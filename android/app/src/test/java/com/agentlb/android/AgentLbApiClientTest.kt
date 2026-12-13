@@ -413,4 +413,38 @@ class AgentLbApiClientTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun fetchPromptCacheSummaryRequestsAnalyticsRangeAndDecodesPromptCache() = runBlocking {
+        val seenPath = AtomicReference<String>()
+        val seenQuery = AtomicReference<String>()
+        val seenKey = AtomicReference<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/analytics") { exchange ->
+            seenPath.set(exchange.requestURI.path)
+            seenQuery.set(exchange.requestURI.rawQuery)
+            seenKey.set(exchange.requestHeaders.getFirst("x-api-key"))
+            val body = """
+                {"ok":true,"promptCache":{"cacheHitPct":90.5,"estimatedSavingsUsd":1.2,"cacheBreaks":3},
+                 "byAccount":[{"id":"ignored"}],"series":[1,2,3]}
+            """.trimIndent()
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val profile = ServerProfile("test", "Test", "http://127.0.0.1:${server.address.port}", "test-key")
+            val config = ServerConfig(profiles = listOf(profile), activeProfileId = profile.id)
+            val summary = AgentLbApiClient().fetchPromptCacheSummary(config)
+            assertEquals("/api/analytics", seenPath.get())
+            assertEquals("range=24h", seenQuery.get())
+            assertEquals("test-key", seenKey.get())
+            assertEquals(90.5, summary.cacheHitPct!!, 0.001)
+            assertEquals(1.2, summary.estimatedSavingsUsd!!, 0.001)
+            assertEquals(3, summary.cacheBreaks)
+        } finally {
+            server.stop(0)
+        }
+    }
 }
