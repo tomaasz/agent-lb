@@ -16,6 +16,8 @@ export const DEFAULT_ALERT_THRESHOLDS = Object.freeze({
   agyQueueSaturation: 0.75,
   oauthExpiryWarnSeconds: 3600,
   clientKeyExpiryWarnSeconds: 604_800,
+  prepaidBalanceWarnUsd: 1.0,
+  minHealthyAccountsPerProvider: 1,
 });
 
 const NO_REFRESH_WARN_MS = 24 * 3600_000;
@@ -37,6 +39,7 @@ export class AlertEngine {
     getAgyReadOnly = null,
     getAgyQueueStats = null,
     getClientUsage = null,
+    includeExtendedRules = undefined,
     thresholds = {},
     now = () => Date.now(),
   } = {}) {
@@ -47,6 +50,7 @@ export class AlertEngine {
     this._getAgyReadOnly = getAgyReadOnly;
     this._getAgyQueueStats = getAgyQueueStats;
     this._getClientUsage = getClientUsage;
+    this._includeExtendedRules = includeExtendedRules === true;
     this._now = now;
     this._since = new Map();
     this._thresholds = { ...DEFAULT_ALERT_THRESHOLDS };
@@ -76,6 +80,12 @@ export class AlertEngine {
       }
       if (finitePositive(nextThresholds.clientKeyExpiryWarnSeconds)) {
         merged.clientKeyExpiryWarnSeconds = nextThresholds.clientKeyExpiryWarnSeconds;
+      }
+      if (typeof nextThresholds.prepaidBalanceWarnUsd === 'number' && Number.isFinite(nextThresholds.prepaidBalanceWarnUsd) && nextThresholds.prepaidBalanceWarnUsd >= 0) {
+        merged.prepaidBalanceWarnUsd = nextThresholds.prepaidBalanceWarnUsd;
+      }
+      if (Number.isInteger(nextThresholds.minHealthyAccountsPerProvider) && nextThresholds.minHealthyAccountsPerProvider >= 0) {
+        merged.minHealthyAccountsPerProvider = nextThresholds.minHealthyAccountsPerProvider;
       }
     }
     this._thresholds = merged;
@@ -600,6 +610,276 @@ export class AlertEngine {
     };
   }
 
+  _extractPrepaidBalance(acct) {
+    if (!acct || typeof acct !== 'object') return null;
+    if (typeof acct.balanceUsd === 'number' && Number.isFinite(acct.balanceUsd)) {
+      return {
+        balance: acct.balanceUsd,
+        currency: 'USD',
+        isUsd: true,
+        balanceUsd: acct.balanceUsd,
+        exhausted: acct.balanceUsd <= 0,
+      };
+    }
+    const bq = acct.backendQuota;
+    if (!bq || typeof bq !== 'object') return null;
+    const currency = typeof bq.currency === 'string' ? bq.currency.trim().toUpperCase() : '';
+    const isExhaustedText = typeof bq.text === 'string' && /\((?:exhausted|invalid|unavailable)\)/i.test(bq.text);
+    if (typeof bq.balance === 'number' && Number.isFinite(bq.balance)) {
+      const isUsd = !currency || currency === 'USD';
+      return {
+        balance: bq.balance,
+        currency: currency || 'USD',
+        isUsd,
+        balanceUsd: isUsd ? bq.balance : null,
+        exhausted: bq.balance <= 0 || isExhaustedText,
+      };
+    }
+    if (typeof bq.text === 'string') {
+      const m = bq.text.match(/(?:\$\s*(-?\d+(?:\.\d+)?)|(-?\d+(?:\.\d+)?)\s*USD\b)/i);
+      if (m) {
+        const parsed = Number(m[1] ?? m[2]);
+        if (Number.isFinite(parsed)) {
+          return {
+            balance: parsed,
+            currency: 'USD',
+            isUsd: true,
+            balanceUsd: parsed,
+            exhausted: parsed <= 0 || isExhaustedText,
+          };
+        }
+      }
+      if (isExhaustedText) {
+        return {
+          balance: null,
+          currency: currency || 'UNKNOWN',
+          isUsd: false,
+          balanceUsd: null,
+          exhausted: true,
+        };
+      }
+    }
+    return null;
+  }
+
+  _isAccountAuthBlocked(acct) {
+    if (!acct || typeof acct !== 'object') return false;
+    const deadRefresh = Boolean(
+      acct.deadRefreshToken ||
+      (acct._deadRefreshToken && (!acct.refreshToken || acct._deadRefreshToken === acct.refreshToken)),
+    );
+    const errObj = acct.lastError && typeof acct.lastError === 'object' ? acct.lastError : null;
+    const errReason = errObj ? errObj.reason : null;
+    const errStatus = errObj ? errObj.status : null;
+    return Boolean(
+      deadRefresh ||
+      acct.needsRelogin ||
+      acct.status === 'auth' ||
+      acct.unavailable === 'auth' ||
+      acct.unavailable === 'unauthorized' ||
+      errReason === 'auth' ||
+      errReason === 'unauthorized' ||
+      errStatus === 401,
+    );
+  }
+
+  _evalPrepaidBalanceLow(currentNow) {
+    const { enabled } = this._enabledAccounts();
+    const warnUsd = this._thresholds.prepaidBalanceWarnUsd;
+    const accounts = [];
+    let exhaustedCount = 0;
+    let belowWarnCount = 0;
+
+    for (const acct of enabled) {
+      const reading = this._extractPrepaidBalance(acct);
+      if (!reading) continue;
+      const isBelowWarn = reading.isUsd && typeof reading.balanceUsd === 'number' && reading.balanceUsd < warnUsd;
+      if (reading.exhausted || isBelowWarn) {
+        if (reading.exhausted) exhaustedCount += 1;
+        if (isBelowWarn) belowWarnCount += 1;
+        const key = stableAccountKey(acct);
+        accounts.push({
+          id: key,
+          name: acct.name || key,
+          provider: acct.provider || 'anthropic',
+          currency: reading.currency,
+          balanceUsd: reading.balanceUsd != null ? Math.round(reading.balanceUsd * 100) / 100 : null,
+          balance: reading.balance != null ? Math.round(reading.balance * 100) / 100 : null,
+          exhausted: reading.exhausted,
+        });
+      }
+    }
+
+    const firing = accounts.length > 0;
+    const severity = exhaustedCount > 0 ? 'critical' : 'warning';
+    const summary = firing
+      ? (exhaustedCount > 0
+        ? (belowWarnCount > 0
+          ? `${exhaustedCount} pre-paid account(s) exhausted/unavailable (${belowWarnCount} below $${warnUsd.toFixed(2)})`
+          : `${exhaustedCount} pre-paid account(s) exhausted/unavailable`)
+        : `${belowWarnCount} pre-paid account(s) below $${warnUsd.toFixed(2)} balance`)
+      : `All pre-paid account balances at or above $${warnUsd.toFixed(2)}`;
+
+    return {
+      id: 'prepaid_balance_low',
+      name: 'prepaid_balance_low',
+      severity,
+      firing,
+      summary,
+      i18nKey: 'alert.prepaid_balance_low',
+      since: this._trackSince('prepaid_balance_low', firing, currentNow),
+      details: {
+        count: accounts.length,
+        exhaustedCount,
+        belowWarnCount,
+        thresholdUsd: warnUsd,
+        accounts,
+      },
+    };
+  }
+
+  _readAgyAccountsSafe() {
+    const raw = this._getAgyReadOnly?.();
+    if (Array.isArray(raw)) return raw;
+    if (raw && typeof raw === 'object' && Array.isArray(raw.accounts)) return raw.accounts;
+    return [];
+  }
+
+  _evalProviderPoolDegraded(currentNow) {
+    const { enabled } = this._enabledAccounts();
+    const minHealthy = this._thresholds.minHealthyAccountsPerProvider;
+    const byProvider = new Map();
+
+    const bump = (provider, healthy) => {
+      let s = byProvider.get(provider);
+      if (!s) {
+        s = { provider, enabled: 0, healthy: 0 };
+        byProvider.set(provider, s);
+      }
+      s.enabled += 1;
+      if (healthy) s.healthy += 1;
+    };
+
+    for (const acct of enabled) {
+      const provider = acct.provider || 'anthropic';
+      const deadAuth = this._isAccountAuthBlocked(acct) || acct.status === 'error' || acct.status === 'exhausted';
+      const balance = this._extractPrepaidBalance(acct);
+      const balanceExhausted = Boolean(balance && balance.exhausted);
+      const quotaBlocked = Boolean(
+        (acct.rateLimitedUntil && acct.rateLimitedUntil > currentNow) ||
+        acct.quota?.status === 'rejected',
+      );
+      const healthy = !deadAuth && !balanceExhausted && !quotaBlocked;
+      bump(provider, healthy);
+    }
+
+    const AGY_RESTRICTED = new Set(['auth_invalid', 'forbidden', 'validation_required', 'subscription_required', 'tos_violation']);
+    for (const agy of this._readAgyAccountsSafe()) {
+      if (!agy || agy.enabled === false) continue;
+      const diagStatus = agy.diagnostics?.routingStatus || agy.diagnostics?.status;
+      const quotaSpent = Boolean(agy.quotaUntil && agy.quotaUntil > currentNow);
+      const healthBlocked = Boolean(agy.health?.requiresReview || (agy.health?.until && agy.health.until > currentNow));
+      const healthy = !AGY_RESTRICTED.has(diagStatus) && !quotaSpent && !healthBlocked;
+      bump('agy', healthy);
+    }
+
+    const degraded = [];
+    let emptyCount = 0;
+    for (const stat of byProvider.values()) {
+      const isEmpty = stat.enabled >= 1 && stat.healthy === 0;
+      const isLow = stat.enabled >= 2 && stat.healthy <= minHealthy;
+      if (isEmpty || isLow) {
+        if (isEmpty) emptyCount += 1;
+        degraded.push({ ...stat, empty: isEmpty });
+      }
+    }
+
+    const firing = degraded.length > 0;
+    const severity = emptyCount > 0 ? 'critical' : 'warning';
+
+    return {
+      id: 'provider_pool_degraded',
+      name: 'provider_pool_degraded',
+      severity,
+      firing,
+      summary: firing
+        ? (emptyCount > 0
+          ? `${emptyCount} provider pool(s) have 0 healthy accounts (${degraded.length} degraded)`
+          : `${degraded.length} provider pool(s) dropped to <= ${minHealthy} healthy account(s)`)
+        : 'All configured provider pools have healthy redundancy',
+      i18nKey: 'alert.provider_pool_degraded',
+      since: this._trackSince('provider_pool_degraded', firing, currentNow),
+      details: {
+        minHealthy,
+        emptyCount,
+        providers: degraded,
+      },
+    };
+  }
+
+  _evalAccountAuthOrTosBlocked(currentNow) {
+    const { enabled } = this._enabledAccounts();
+    const blocked = [];
+    let tosCount = 0;
+    let authCount = 0;
+
+    for (const acct of enabled) {
+      if (this._isAccountAuthBlocked(acct)) {
+        authCount += 1;
+        const key = stableAccountKey(acct);
+        const isDeadRefresh = Boolean(
+          acct.deadRefreshToken ||
+          (acct._deadRefreshToken && (!acct.refreshToken || acct._deadRefreshToken === acct.refreshToken)),
+        );
+        blocked.push({
+          id: key,
+          name: acct.name || key,
+          provider: acct.provider || 'anthropic',
+          reason: isDeadRefresh ? 'refresh_token_invalidated' : 'auth_required',
+        });
+      }
+    }
+
+    for (const agy of this._readAgyAccountsSafe()) {
+      if (!agy || agy.enabled === false) continue;
+      const diagStatus = agy.diagnostics?.routingStatus || agy.diagnostics?.status;
+      const healthReason = agy.health?.reason;
+      const isTos = healthReason === 'tos_violation' || diagStatus === 'tos_violation';
+      const isAuth = healthReason === 'auth_required' || diagStatus === 'auth_invalid';
+      if (isTos || isAuth) {
+        if (isTos) tosCount += 1;
+        else authCount += 1;
+        blocked.push({
+          id: agy.id || agy.email || 'agy',
+          name: agy.name || agy.email || agy.id || 'agy',
+          provider: 'agy',
+          reason: isTos ? 'tos_violation' : 'auth_invalid',
+        });
+      }
+    }
+
+    const firing = blocked.length > 0;
+    const severity = (tosCount > 0 || blocked.length >= 2) ? 'critical' : 'warning';
+
+    return {
+      id: 'account_auth_or_tos_blocked',
+      name: 'account_auth_or_tos_blocked',
+      severity,
+      firing,
+      summary: firing
+        ? `${blocked.length} account(s) blocked by auth/ToS (${authCount} auth, ${tosCount} ToS)`
+        : 'No enabled accounts blocked by auth expiry or ToS violation',
+      i18nKey: 'alert.account_auth_or_tos_blocked',
+      since: this._trackSince('account_auth_or_tos_blocked', firing, currentNow),
+      details: {
+        count: blocked.length,
+        authCount,
+        tosCount,
+        accounts: blocked,
+      },
+    };
+  }
+
   evaluate(currentNow = this._now()) {
     const rules = [
       this._evalHighErrorRate(currentNow),
@@ -613,6 +893,13 @@ export class AlertEngine {
     ];
     if (this._getClientUsage) {
       rules.push(this._evalClientBudgets(currentNow));
+    }
+    if (this._includeExtendedRules) {
+      rules.push(
+        this._evalPrepaidBalanceLow(currentNow),
+        this._evalProviderPoolDegraded(currentNow),
+        this._evalAccountAuthOrTosBlocked(currentNow),
+      );
     }
     return rules;
   }

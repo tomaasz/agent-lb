@@ -32,6 +32,7 @@ import { readAgyStorage, writeAgyStorage, readAgyStorageAsync, prepareAgyStorage
 import { missingAgyGeminiQuotaIds, safeAgyLink } from './agy-diagnostics.js';
 import { safeLine } from './safe-text.js';
 import { AccountBurnTracker, sourceBucketKey, MAX_SOURCES_PER_CLIENT } from './account-usage.js';
+import { normalizeQuotaPacingConfig, shouldPaceNewSession } from './quota-forecast.js';
 
 const AGY_REVIEW_REASONS = ['auth_required', 'access_denied', 'tos_violation', 'validation_required'];
 const AGY_HEALTH_REASONS = [...AGY_REVIEW_REASONS, 'transport', 'timeout', 'bridge_auth', 'overloaded'];
@@ -424,12 +425,39 @@ function isAgyTosBanned(account) {
   return diagStatus === 'tos_violation';
 }
 
+function agyQuotaSnapshot(account) {
+  const telemetry = account?.diagnostics?.telemetry;
+  if (!telemetry || typeof telemetry !== 'object') return null;
+  const sources = [telemetry.cliQuota, telemetry.quotaSummary];
+  let u5 = null;
+  let r5 = null;
+  let u7 = null;
+  let r7 = null;
+  for (const src of sources) {
+    if (!src || src.stale || !Array.isArray(src.data) || !src.data.length) continue;
+    for (const b of src.data) {
+      if (!b || typeof b.remainingFraction !== 'number' || !Number.isFinite(b.remainingFraction)) continue;
+      const id = String(b.id || b.modelId || '').toLowerCase();
+      const util = Math.max(0, Math.min(1, 1 - b.remainingFraction));
+      const resetAt = typeof b.resetAt === 'number' && Number.isFinite(b.resetAt) ? b.resetAt : null;
+      if (id.includes('5h')) {
+        if (u5 === null || util > u5) { u5 = util; r5 = resetAt; }
+      } else if (id.includes('week') || id.includes('7d')) {
+        if (u7 === null || util > u7) { u7 = util; r7 = resetAt; }
+      }
+    }
+  }
+  if (u5 === null && u7 === null) return null;
+  return { quota: { unified5h: u5, unified5hReset: r5, unified7d: u7, unified7dReset: r7 } };
+}
+
 export class AgyAccountStore {
-  constructor(path = getAgyAccountsPath(), now = () => Date.now(), { encryptionKeyPath = null, quotaGroups = {}, tierRouting = null, eventFlushMs = 500 } = {}) {
+  constructor(path = getAgyAccountsPath(), now = () => Date.now(), { encryptionKeyPath = null, quotaGroups = {}, tierRouting = null, quotaPacing = null, eventFlushMs = 500 } = {}) {
     this.path = path;
     this.now = now;
     this.encryptionKeyPath = encryptionKeyPath;
     this.defaultTierRouting = normalizeAgyTierRouting(tierRouting) || 'list_order';
+    this.quotaPacing = normalizeQuotaPacingConfig(quotaPacing);
     this.quotaGroups = Object.fromEntries(Object.entries(quotaGroups || {}).filter(([k, v]) => /^[a-zA-Z0-9._:-]{1,100}$/.test(k) && typeof v === 'string' && /^[a-zA-Z0-9._:-]{1,100}$/.test(v)));
     this.stations = new Map(); // client name -> { accountId, at }
     this.burnTracker = new AccountBurnTracker({ now: this.now });
@@ -448,6 +476,11 @@ export class AgyAccountStore {
       const original = this[method].bind(this);
       this[method] = (...args) => this._transaction(() => original(...args));
     }
+  }
+
+  setQuotaPacing(cfg) {
+    this.quotaPacing = normalizeQuotaPacingConfig(cfg);
+    return { ...this.quotaPacing };
   }
 
   _normalizeLoadedData(data, { pendingStats = this.pendingStats, pendingEvents = this.pendingEvents } = {}) {
@@ -1308,7 +1341,7 @@ export class AgyAccountStore {
     return Math.max(1, Math.ceil((Math.min(...waits, this.now() + 3600000) - this.now()) / 1000));
   }
 
-  /** Pick for proxy routing: pinned first, then idle sticky preference, then tier-aware/reset order. */
+  /** Pick for proxy routing: pinned first, then idle sticky preference, then cool unpaced accounts, then tier-aware/reset order. */
   pick(exclude = new Set(), model = null, busy = () => 0, preferredAccountId = null) {
     this.data = this._load();
     const pinned = this.data.pinned && this._find(this.data.pinned);
@@ -1318,15 +1351,27 @@ export class AgyAccountStore {
       return preferred;
     }
     const mode = this.tierRouting();
+    const now = this.now();
+    const pacingEnabled = Boolean(this.quotaPacing?.enabled);
     return this.data.accounts
-      .map((account, index) => ({
-        account,
-        index,
-        tierRank: agyTierPriority(account, mode, model),
-        resetAt: Math.min(...(account.usage?.models || []).map(m => Number(m.resetAt)).filter(Number.isFinite), Infinity),
-      }))
+      .map((account, index) => {
+        let paceRank = 0;
+        if (pacingEnabled) {
+          const snap = agyQuotaSnapshot(account);
+          if (snap && shouldPaceNewSession(snap, { now, ...this.quotaPacing }).pace) {
+            paceRank = 1;
+          }
+        }
+        return {
+          account,
+          index,
+          paceRank,
+          tierRank: agyTierPriority(account, mode, model),
+          resetAt: Math.min(...(account.usage?.models || []).map(m => Number(m.resetAt)).filter(Number.isFinite), Infinity),
+        };
+      })
       .filter(x => this._available(x.account, model) && !exclude.has(x.account.id))
-      .sort((a, b) => busy(a.account.id) - busy(b.account.id) || a.tierRank - b.tierRank || a.resetAt - b.resetAt || a.index - b.index)[0]?.account || null;
+      .sort((a, b) => busy(a.account.id) - busy(b.account.id) || a.paceRank - b.paceRank || a.tierRank - b.tierRank || a.resetAt - b.resetAt || a.index - b.index)[0]?.account || null;
   }
 
   /** Persist aggregate request stats, with disk writes throttled to at most once per 10 seconds. */

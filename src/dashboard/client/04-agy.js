@@ -1,5 +1,5 @@
-/* global accountDetails:readonly, apiCall:readonly, attachCardDragListeners:readonly, attachListDropTarget:readonly, bindAccountDetailsCard:readonly, clearVolatileSecrets:readonly, closeModal:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardAuthed:readonly, dashboardRole:readonly, draggedCard:readonly, el:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtClock:readonly, fmtIn:readonly, fmtNum:readonly, lastStatus:readonly, note:readonly, openModal:readonly, pollGeneration:readonly, registerModalDismissHandler:readonly, renderActiveProviders:readonly, renderRoutes:readonly, showKeybox:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, updateTestModelsAndAccounts:readonly */
-/* exported agyT, agyData, agyNextId, agyRenaming, agyFocusedQuotas, startAgyPolling, stopAgyPolling, loadAgyAccounts, agyReorder, renderAgyAccounts, agyRouteRow */
+/* global accountDetails:readonly, advanceReloginQueue:readonly, apiCall:readonly, attachCardDragListeners:readonly, attachListDropTarget:readonly, bindAccountDetailsCard:readonly, clearReloginQueue:readonly, clearVolatileSecrets:readonly, closeModal:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardAuthed:readonly, dashboardRole:readonly, draggedCard:readonly, el:readonly, emitDashboardHook:readonly, fmtAgo:readonly, fmtClock:readonly, fmtIn:readonly, fmtNum:readonly, getReloginQueueToken:readonly, isReloginQueueAdvancing:readonly, lastStatus:readonly, note:readonly, openModal:readonly, pollGeneration:readonly, registerModalDismissHandler:readonly, renderActiveProviders:readonly, renderRoutes:readonly, showKeybox:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, updateFixAllExpiredButton:readonly, updateTestModelsAndAccounts:readonly */
+/* exported agyT, agyData, agyNextId, agyRenaming, agyFocusedQuotas, agyStartLogin, startAgyPolling, stopAgyPolling, loadAgyAccounts, agyReorder, renderAgyAccounts, agyRouteRow */
   // --- AGY (Google Antigravity) accounts ------------------------------------
   // Tokens never reach the page: the list carries e-mails and quota state only.
   var agyLogin = null;
@@ -163,6 +163,7 @@
             stopAgyPolling(false);
           }
           renderAgyAccounts(agyData.accounts);
+          if (typeof updateFixAllExpiredButton === 'function') updateFixAllExpiredButton();
           if (agyRenaming && typeof renderActiveProviders === 'function') renderActiveProviders();
           if (typeof updateTestModelsAndAccounts === 'function') updateTestModelsAndAccounts();
           if (typeof emitDashboardHook === 'function') emitDashboardHook('accountsUpdated');
@@ -1549,14 +1550,23 @@
     r.textContent = text;
   }
   function agyExpired(text) {
+    var staleLogin = agyLogin;
     agyStopTimer();
+    agyLogin = null;
+    if (staleLogin && staleLogin.loginId) {
+      apiCall('/agent-lb/api/agy/login/cancel', 'POST', { loginId: staleLogin.loginId });
+    }
     agyEl('agyLoginStep').style.display = 'none';
     agyShowResult(false, text);
     agyEl('agyLoginRetry').style.display = 'block';
   }
   function agyStartLogin(targetEmail) {
+    var prevLogin = agyLogin;
     agyStopTimer();
     agyLogin = null;
+    if (prevLogin && prevLogin.loginId) {
+      apiCall('/agent-lb/api/agy/login/cancel', 'POST', { loginId: prevLogin.loginId });
+    }
     agyLoginTargetEmail = typeof targetEmail === 'string' ? targetEmail.trim() : '';
     var hintEl = agyEl('agyLoginHint');
     if (hintEl) {
@@ -1604,10 +1614,12 @@
     if (!code) return;
     var chkLive = document.getElementById('chkAgyVerifyLive');
     var verifyLive = Boolean(chkLive && chkLive.checked);
+    var submitSeq = agyLoginSeq;
+    var queueToken = typeof getReloginQueueToken === 'function' ? getReloginQueueToken() : null;
     agyEl('btnAgySubmitCode').disabled = true;
     apiCall('/agent-lb/api/agy/login/submit', 'POST', { loginId: agyLogin.loginId, code: code, verifyLive: verifyLive }).then(function (d) {
       agyEl('btnAgySubmitCode').disabled = false;
-      if (!d) return;
+      if (!d || submitSeq !== agyLoginSeq) return;
       agyStopTimer();
       agyLogin = null;
       agyEl('agyLoginStep').style.display = 'none';
@@ -1625,6 +1637,7 @@
         }
         agyEl('agyLoginRetry').style.display = 'block';
         loadAgyAccounts();
+        if (queueToken != null && typeof advanceReloginQueue === 'function') advanceReloginQueue(queueToken);
       } else {
         agyExpired((d.error || 'error') + agyT(' — kliknij „Nowy link”, aby spróbować ponownie.', ' — click “New link” to try again.'));
       }
@@ -1637,6 +1650,9 @@
     agyStopTimer();
     agyLogin = null;
     if (activeLogin) apiCall('/agent-lb/api/agy/login/cancel', 'POST', { loginId: activeLogin.loginId });
+    if (typeof clearReloginQueue === 'function' && !(typeof isReloginQueueAdvancing === 'function' && isReloginQueueAdvancing())) {
+      clearReloginQueue(false);
+    }
     closeModal('modalAgyLogin', { skipOnClose: true });
   }
   var bAgyLogin = document.getElementById('btnAgyLogin');

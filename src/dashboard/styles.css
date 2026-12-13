@@ -280,6 +280,7 @@
   .is-operator-mode .agy-tier-select-wrap,
   .is-operator-mode #btnAgyRemoveBanned,
   .is-operator-mode .agy-tos-remove-btn,
+  .is-operator-mode #btnFixAllExpired,
   .is-operator-mode .agy-relogin-btn { display: none !important; }
   .is-viewer-mode .header-group-primary,
   .is-viewer-mode .header-group-ops,
@@ -292,6 +293,7 @@
   .is-viewer-mode #btnAddClaudeCol,
   .is-viewer-mode #btnAddCodexCol,
   .is-viewer-mode #btnAgyLogin,
+  .is-viewer-mode #btnFixAllExpired,
   .is-viewer-mode .agy-pool-check,
   .is-viewer-mode .agy-hint,
   .is-viewer-mode .agy-cli-box,
@@ -879,6 +881,8 @@
   .agy-pool-toolbar-actions { display: flex; align-items: center; gap: var(--space-1); flex-wrap: wrap; }
   .agy-verify-live-wrap { margin: var(--space-2) 0 var(--space-1); font-size: var(--fs-xs); }
   .agy-tos-remove-btn { margin-left: var(--space-1); }
+  .relogin-queue-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; padding: var(--space-2); margin-bottom: var(--space-2); border-radius: var(--radius-sm); border: 1px solid var(--warn-border); background: var(--warn-bg); font-size: var(--fs-xs); }
+  .relogin-queue-text { font-weight: var(--fw-semibold); color: var(--heading); }
   .agy-card .card-meta { flex-wrap: wrap; }
   .agy-card .card-name-text { cursor: default; }
   .agy-card .card-name-text:hover { color: var(--heading); text-decoration: none; }

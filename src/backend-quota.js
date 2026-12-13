@@ -53,6 +53,8 @@ const PROVIDERS = [
         label: 'Balance',
         text: body?.is_available === false ? `${text} (unavailable)` : text,
         utilization: null,
+        balance: amount,
+        currency: currency || 'USD',
       };
     },
   },
@@ -128,6 +130,7 @@ const PROVIDERS = [
         label: limit != null ? 'Quota' : 'Balance',
         text,
         utilization,
+        ...(remaining != null ? { balance: remaining, currency: unit } : {}),
       };
     },
   },

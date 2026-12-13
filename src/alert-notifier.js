@@ -22,6 +22,8 @@ export const DEFAULT_ALERTS_CONFIG = Object.freeze({
     agyQueueSaturation: 0.75,
     oauthExpiryWarnSeconds: 3600,
     clientKeyExpiryWarnSeconds: 604_800,
+    prepaidBalanceWarnUsd: 1.0,
+    minHealthyAccountsPerProvider: 1,
   }),
   smtp: Object.freeze({
     enabled: false,
@@ -41,6 +43,8 @@ const THRESHOLD_KEYS = new Set([
   'agyQueueSaturation',
   'oauthExpiryWarnSeconds',
   'clientKeyExpiryWarnSeconds',
+  'prepaidBalanceWarnUsd',
+  'minHealthyAccountsPerProvider',
 ]);
 const SMTP_KEYS = new Set([
   'enabled',
@@ -242,6 +246,14 @@ export function validateAlertsConfig(alertsCfg, { allowLoopbackForTests = false 
     if (t.agyQueueSaturation !== undefined) assertRatioRange(t.agyQueueSaturation, 'alerts.thresholds.agyQueueSaturation');
     if (t.oauthExpiryWarnSeconds !== undefined) assertIntRange(t.oauthExpiryWarnSeconds, 60, 2_592_000, 'alerts.thresholds.oauthExpiryWarnSeconds');
     if (t.clientKeyExpiryWarnSeconds !== undefined) assertIntRange(t.clientKeyExpiryWarnSeconds, 60, 7_776_000, 'alerts.thresholds.clientKeyExpiryWarnSeconds');
+    if (t.prepaidBalanceWarnUsd !== undefined) {
+      if (typeof t.prepaidBalanceWarnUsd !== 'number' || !Number.isFinite(t.prepaidBalanceWarnUsd) || t.prepaidBalanceWarnUsd < 0 || t.prepaidBalanceWarnUsd > 10_000) {
+        throw new Error('alerts.thresholds.prepaidBalanceWarnUsd must be a finite number in [0, 10000]');
+      }
+    }
+    if (t.minHealthyAccountsPerProvider !== undefined) {
+      assertIntRange(t.minHealthyAccountsPerProvider, 0, 100, 'alerts.thresholds.minHealthyAccountsPerProvider');
+    }
   }
 
   if (alertsCfg.smtp !== undefined) {

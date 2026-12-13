@@ -361,7 +361,10 @@
         <div class="grid-head-accounts">
           <div class="sec-head mb-1">
             <h2 id="accountsHeadingTitle" data-i18n="accountsHeading">Konta Claude, Codex &amp; AGY</h2>
-            <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
+            <div class="row-wrap">
+              <button class="btn btn-xs btn-warn is-hidden" id="btnFixAllExpired" type="button" title="Napraw kolejno wszystkie konta z wygasłą autoryzacją (401)" data-i18n-title="btnFixAllExpiredTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" id="btnFixAllExpiredLabel" data-i18n="btnFixAllExpired">Napraw wygasłe</span></button>
+              <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
+            </div>
           </div>
         </div>
 
@@ -1850,6 +1853,13 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
       <p id="reloginDesc" class="quick-station-meta mb-3" data-i18n="reloginDesc">
         Sesja tego konta wygasła lub token został odrzucony przez serwery Claude. Zaloguj się ponownie w Claude.ai, aby odnowić poświadczenia i natychmiast przywrócić konto do rotacji.
       </p>
+      <div id="reloginQueueBar" class="relogin-queue-bar is-hidden" role="status" aria-live="polite">
+        <span id="reloginQueueText" class="relogin-queue-text"></span>
+        <div class="row-wrap">
+          <button class="btn btn-xs" id="btnReloginQueueSkip" type="button" data-i18n="btnReloginQueueSkip">Pomiń konto</button>
+          <button class="btn btn-xs btn-outline" id="btnReloginQueueStop" type="button" data-i18n="btnReloginQueueStop">Zakończ kolejkę</button>
+        </div>
+      </div>
       <div id="reloginReasonBanner" class="relogin-reason-banner is-hidden" role="status"></div>
 
       <div class="tabs-bar">
@@ -1933,6 +1943,13 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
       <div class="modal-head mb-3">
         <span class="modal-title" id="modalAgyLoginTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg> <span data-i18n="agyModalTitle">Logowanie konta Google do AGY</span></span>
         <button class="btn btn-sm modal-close" id="btnCloseAgyLogin" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div id="agyReloginQueueBar" class="relogin-queue-bar is-hidden" role="status" aria-live="polite">
+        <span id="agyReloginQueueText" class="relogin-queue-text"></span>
+        <div class="row-wrap">
+          <button class="btn btn-xs" id="btnAgyReloginQueueSkip" type="button" data-i18n="btnReloginQueueSkip">Pomiń konto</button>
+          <button class="btn btn-xs btn-outline" id="btnAgyReloginQueueStop" type="button" data-i18n="btnReloginQueueStop">Zakończ kolejkę</button>
+        </div>
       </div>
       <div id="agyLoginHint" class="quick-station-meta mb-2" style="display:none;"></div>
       <div id="agyLoginWait" class="quick-station-meta" data-i18n="agyPreparing">Przygotowuję link logowania…</div>
