@@ -13,6 +13,7 @@ import { upstreamFetch } from './upstream-fetch.js';
 import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, validateByokUpstreamUrl } from './provider.js';
 import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
+import { createConnectLookup } from './vault-1password.js';
 
 export const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 export const DEFAULT_TRAFFIC_GRACE_PERIOD_MS = 15 * 60 * 1000; // 15 minutes
@@ -355,12 +356,18 @@ export class FleetHealthChecker {
 
     try {
       signal.throwIfAborted();
+      let pinnedLookup = null;
       if (account.upstream) {
         const rawUp = String(account.upstream).trim();
         const isLegacyLoopback = !account.preset &&
           /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUp);
-        validateByokUpstreamUrl(rawUp, {
+        const safeBase = validateByokUpstreamUrl(rawUp, {
           allowPrivateUpstream: Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+        });
+        const parsedCustom = new URL(safeBase);
+        pinnedLookup = createConnectLookup({
+          allowPrivateConnect: Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+          protocol: parsedCustom.protocol,
         });
       }
       if (provider === 'anthropic') {
@@ -396,6 +403,7 @@ export class FleetHealthChecker {
           method: 'POST',
           signal,
           redirect: 'manual',
+          ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });
@@ -413,6 +421,8 @@ export class FleetHealthChecker {
             res = await this.fetchFn(upstreamUrl, {
               method: 'POST',
               signal,
+              redirect: 'manual',
+              ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
               headers: reqHeaders,
               body: JSON.stringify(payload)
             });
@@ -600,6 +610,7 @@ export class FleetHealthChecker {
           method: 'POST',
           signal,
           redirect: 'manual',
+          ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });
@@ -617,6 +628,8 @@ export class FleetHealthChecker {
             res = await this.fetchFn(upstreamUrl, {
               method: 'POST',
               signal,
+              redirect: 'manual',
+              ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
               headers: reqHeaders,
               body: JSON.stringify(payload)
             });

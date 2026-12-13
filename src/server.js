@@ -156,7 +156,7 @@ import {
 import { resolveAccountPin, describeConnectError } from "./proxy-helpers.js";
 import { parseRequestModel, parseAdvisorModel } from "./account-manager.js";
 import { TopLevelFieldFinder, modelGlobMatches, modelFamily } from "./model.js";
-import { upstreamFetch, upstreamPoolStatus } from "./upstream-fetch.js";
+import { upstreamFetch, proxyFetch, upstreamPoolStatus } from "./upstream-fetch.js";
 import {
   applyAuthHeaders,
   upstreamFor,
@@ -3866,6 +3866,23 @@ export function createProxyServer(
             let replyText = "";
             let usage = null;
             let responseModel = model;
+            let pinnedTestLookup = null;
+            if (account.upstream) {
+              const rawUp = String(account.upstream).trim();
+              const isLegacyLoopback =
+                !account.preset &&
+                /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUp);
+              const safeBase = validateByokUpstreamUrl(rawUp, {
+                allowPrivateUpstream:
+                  Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+              });
+              const parsedCustom = new URL(safeBase);
+              pinnedTestLookup = createConnectLookup({
+                allowPrivateConnect:
+                  Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+                protocol: parsedCustom.protocol,
+              });
+            }
 
             if (servingProvider === "anthropic") {
               const upstreamUrl = `${upstreamFor(account, upstream)}/v1/messages`;
@@ -3898,10 +3915,11 @@ export function createProxyServer(
               const sentCredential = account.credential;
               applyAuthHeaders(reqHeaders, account);
 
-              upstreamRes = await fetch(upstreamUrl, {
+              upstreamRes = await proxyFetch(upstreamUrl, {
                 method: "POST",
                 headers: reqHeaders,
                 redirect: "manual",
+                ...(pinnedTestLookup ? { lookup: pinnedTestLookup } : {}),
                 body: JSON.stringify(payload),
               });
 
@@ -3919,9 +3937,11 @@ export function createProxyServer(
                 ) {
                   await upstreamRes.body?.cancel?.().catch(() => {});
                   applyAuthHeaders(reqHeaders, account);
-                  upstreamRes = await fetch(upstreamUrl, {
+                  upstreamRes = await proxyFetch(upstreamUrl, {
                     method: "POST",
                     headers: reqHeaders,
+                    redirect: "manual",
+                    ...(pinnedTestLookup ? { lookup: pinnedTestLookup } : {}),
                     body: JSON.stringify(payload),
                   });
                 }
@@ -4199,10 +4219,11 @@ export function createProxyServer(
                     messages: [{ role: "user", content: message }],
                   };
 
-              upstreamRes = await fetch(upstreamUrl, {
+              upstreamRes = await proxyFetch(upstreamUrl, {
                 method: "POST",
                 headers: reqHeaders,
                 redirect: "manual",
+                ...(pinnedTestLookup ? { lookup: pinnedTestLookup } : {}),
                 body: JSON.stringify(payload),
               });
 
@@ -4220,9 +4241,11 @@ export function createProxyServer(
                 ) {
                   await upstreamRes.body?.cancel?.().catch(() => {});
                   applyAuthHeaders(reqHeaders, account);
-                  upstreamRes = await fetch(upstreamUrl, {
+                  upstreamRes = await proxyFetch(upstreamUrl, {
                     method: "POST",
                     headers: reqHeaders,
+                    redirect: "manual",
+                    ...(pinnedTestLookup ? { lookup: pinnedTestLookup } : {}),
                     body: JSON.stringify(payload),
                   });
                 }
