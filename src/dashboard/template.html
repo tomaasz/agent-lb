@@ -688,6 +688,8 @@
               <button class="btn btn-sm" id="btnTestVaultConn" type="button" data-i18n="btnTestVaultConn">Testuj połączenie</button>
               <button class="btn btn-sm" id="btnVaultScanFast" type="button" data-i18n="btnVaultScanFast">Skanuj sejf</button>
               <button class="btn btn-sm btn-accent" id="btnVaultScanProbe" type="button" data-i18n="btnVaultScanProbe">Skanuj i przetestuj konta</button>
+              <button class="btn btn-sm" id="btnVaultExportJson" type="button" data-i18n="btnVaultExportJson">Eksportuj podsumowanie JSON</button>
+              <button class="btn btn-sm" id="btnVaultExportCsv" type="button" data-i18n="btnVaultExportCsv">Eksportuj CSV</button>
             </div>
           </form>
 
@@ -713,6 +715,51 @@
           <div id="vaultConnStatus" class="col-hint mt-2" aria-live="polite"></div>
           <div id="vaultSummaryBar" class="vault-summary-bar mt-2 is-hidden" aria-live="polite"></div>
           <div id="vaultCandidatesList" class="vault-candidates-list mt-2" aria-live="polite"></div>
+
+          <div id="brokerBridgeSection" class="mt-3">
+            <div class="sec-head mb-2">
+              <div>
+                <h4 data-i18n="brokerHeading">Mostek gemini-profile-broker (AGY)</h4>
+                <p class="col-hint" data-i18n="brokerDesc">Odczyt kandydatów Google z brokera (tylko metadane) oraz kontrolowany import 1-klik z obowiązkową weryfikacją ToS przed zapisem.</p>
+              </div>
+              <div class="row-wrap">
+                <span id="brokerStatusBadge" class="badge" data-i18n="brokerStatusUnconfigured">Broker: nieskonfigurowany</span>
+              </div>
+            </div>
+
+            <form id="brokerConfigForm" class="vault-config-form" autocomplete="off">
+              <div class="vault-form-grid">
+                <div class="v23-field">
+                  <label for="inBrokerBaseUrl" data-i18n="brokerBaseUrlLabel">Adres URL brokera</label>
+                  <input id="inBrokerBaseUrl" type="url" placeholder="https://broker.internal:8787" data-i18n-placeholder="brokerBaseUrlPlaceholder">
+                </div>
+                <div class="v23-field">
+                  <label for="inBrokerApiToken" data-i18n="brokerApiTokenLabel">Token API brokera (lub ENV GEMINI_BROKER_API_TOKEN)</label>
+                  <input id="inBrokerApiToken" type="password" autocomplete="off" placeholder="Pozostaw puste, aby zachować zapisany token lub użyć ENV" data-i18n-placeholder="vaultTokenPlaceholder">
+                </div>
+                <div class="v23-field vault-check-field">
+                  <label class="quick-check-label" for="chkBrokerAllowPrivate">
+                    <input id="chkBrokerAllowPrivate" type="checkbox">
+                    <span data-i18n="brokerAllowPrivateLabel">Zezwól na prywatny / lokalny adres brokera (LAN / loopback)</span>
+                  </label>
+                </div>
+                <div class="v23-field vault-check-field">
+                  <label class="quick-check-label" for="chkBrokerAllowBanWriteback">
+                    <input id="chkBrokerAllowBanWriteback" type="checkbox">
+                    <span data-i18n="brokerAllowBanWritebackLabel">Zezwól na zapis zwrotny ag_banned przy wykryciu blokady ToS (opt-in)</span>
+                  </label>
+                </div>
+              </div>
+              <div class="row-wrap mt-2">
+                <button class="btn btn-sm btn-accent" id="btnSaveBrokerConfig" type="submit" data-i18n="btnSaveBrokerConfig">Zapisz konfigurację brokera</button>
+                <button class="btn btn-sm" id="btnBrokerLoadCandidates" type="button" data-i18n="btnBrokerLoadCandidates">Pobierz kandydatów AGY</button>
+              </div>
+            </form>
+
+            <div id="brokerConnStatus" class="col-hint mt-2" aria-live="polite"></div>
+            <div id="brokerSummaryBar" class="vault-summary-bar mt-2 is-hidden" aria-live="polite"></div>
+            <div id="brokerCandidatesList" class="vault-candidates-list mt-2" aria-live="polite"></div>
+          </div>
         </section>
       </div>
     </div>

@@ -73,9 +73,13 @@
         if (node.removeAttribute) node.removeAttribute('data-full-cmd');
       }
     });
-    ['inVaultSaToken', 'inVaultConnectToken', 'inVaultConnectUrl', 'inVaultNames', 'inVaultTag'].forEach(function (id) {
+    ['inVaultSaToken', 'inVaultConnectToken', 'inVaultConnectUrl', 'inVaultNames', 'inVaultTag', 'inBrokerApiToken', 'inBrokerBaseUrl'].forEach(function (id) {
       var inp = document.getElementById(id);
       if (inp) inp.value = '';
+    });
+    ['chkBrokerAllowPrivate', 'chkBrokerAllowBanWriteback'].forEach(function (id) {
+      var chk = document.getElementById(id);
+      if (chk) chk.checked = false;
     });
     var opBinEl = document.getElementById('inVaultOpBin');
     var capBarEl = typeof document !== 'undefined' ? document.getElementById('fleetCapacityBar') : null;
@@ -103,6 +107,20 @@
     if (typeof cachedVaultCli !== 'undefined') cachedVaultCli = null;
     if (typeof cachedVaultReport !== 'undefined') cachedVaultReport = null;
     if (typeof vaultScanBusy !== 'undefined') vaultScanBusy = false;
+    if (typeof cachedBrokerConfig !== 'undefined') cachedBrokerConfig = null;
+    if (typeof cachedBrokerReport !== 'undefined') cachedBrokerReport = null;
+    if (typeof brokerBusy !== 'undefined') brokerBusy = false;
+    ['brokerConnStatus', 'brokerSummaryBar', 'brokerCandidatesList'].forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) node.textContent = '';
+    });
+    var brokerSum = document.getElementById('brokerSummaryBar');
+    if (brokerSum && brokerSum.classList) brokerSum.classList.add('is-hidden');
+    var brokerBadge = document.getElementById('brokerStatusBadge');
+    if (brokerBadge && typeof t === 'function') {
+      brokerBadge.textContent = t('brokerStatusUnconfigured');
+      brokerBadge.className = 'badge';
+    }
   }
   function saveCachedKeys() {
     purgeLegacyStoredKeys();
@@ -3046,6 +3064,9 @@
   var cachedVaultCli = null;
   var cachedVaultReport = null;
   var vaultScanBusy = false;
+  var cachedBrokerConfig = null;
+  var cachedBrokerReport = null;
+  var brokerBusy = false;
 
   function syncVaultModeVisibility() {
     var modeSel = document.getElementById('selVaultMode');
@@ -3421,6 +3442,284 @@
       });
   }
 
+  function renderBrokerConfigState(cfg) {
+    var badge = document.getElementById('brokerStatusBadge');
+    var inUrl = document.getElementById('inBrokerBaseUrl');
+    var chkPrivate = document.getElementById('chkBrokerAllowPrivate');
+    var chkBan = document.getElementById('chkBrokerAllowBanWriteback');
+    if (cfg) {
+      if (inUrl) inUrl.value = cfg.baseUrl || '';
+      if (chkPrivate) chkPrivate.checked = Boolean(cfg.allowPrivate);
+      if (chkBan) chkBan.checked = Boolean(cfg.allowBanWriteback);
+    }
+    if (badge) {
+      if (cfg && cfg.baseUrl) {
+        var tokState = cfg.apiTokenSource === 'env'
+          ? t('vaultTokenSourceEnv')
+          : (cfg.hasApiToken ? t('vaultTokenSourceConfig') : t('vaultTokenSourceNone'));
+        badge.textContent = t('brokerStatusConfigured').replace('{tokenState}', tokState);
+        badge.className = 'badge active';
+      } else {
+        badge.textContent = t('brokerStatusUnconfigured');
+        badge.className = 'badge';
+      }
+    }
+  }
+
+  function collectBrokerFormPayload() {
+    var inUrl = document.getElementById('inBrokerBaseUrl');
+    var inTok = document.getElementById('inBrokerApiToken');
+    var chkPrivate = document.getElementById('chkBrokerAllowPrivate');
+    var chkBan = document.getElementById('chkBrokerAllowBanWriteback');
+    var baseUrl = inUrl ? inUrl.value.trim() : '';
+    var payload = {
+      enabled: Boolean(baseUrl),
+      baseUrl: baseUrl || null,
+      allowPrivate: Boolean(chkPrivate && chkPrivate.checked),
+      allowBanWriteback: Boolean(chkBan && chkBan.checked),
+    };
+    if (inTok && inTok.value.trim()) payload.apiToken = inTok.value.trim();
+    return payload;
+  }
+
+  function loadBrokerConfig() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return Promise.resolve(null);
+    return apiCall('/agent-lb/api/vault/broker/config', 'GET').then(function (d) {
+      if (d && d.ok) {
+        cachedBrokerConfig = d.config || null;
+        renderBrokerConfigState(cachedBrokerConfig);
+      }
+      return d || null;
+    }).catch(function () { return null; });
+  }
+
+  function saveBrokerConfig() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return;
+    var btn = document.getElementById('btnSaveBrokerConfig');
+    var statusEl = document.getElementById('brokerConnStatus');
+    if (btn) btn.disabled = true;
+    var payload = collectBrokerFormPayload();
+    apiCall('/agent-lb/api/vault/broker/config', 'POST', payload)
+      .then(function (d) {
+        if (d && d.ok) {
+          cachedBrokerConfig = d.config || null;
+          var inTok = document.getElementById('inBrokerApiToken');
+          if (inTok) inTok.value = '';
+          renderBrokerConfigState(cachedBrokerConfig);
+          if (statusEl) statusEl.textContent = t('brokerConfigSavedOk');
+          note('ok', t('brokerConfigSavedOk'));
+        } else if (d) {
+          if (statusEl) statusEl.textContent = d.error || 'error';
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
+  function brokerStatusBadgeInfo(status) {
+    if (status === 'available') return { text: t('brokerStatusAvailable'), cls: 'active' };
+    if (status === 'in_pool') return { text: t('brokerStatusInPool'), cls: '' };
+    if (status === 'ag_banned') return { text: t('brokerStatusBanned'), cls: 'bad' };
+    if (status === 'validation_required') return { text: t('brokerStatusValidation'), cls: 'throttled' };
+    return { text: t('brokerStatusUnavailable'), cls: '' };
+  }
+
+  function importBrokerCandidate(item, btn) {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return;
+    var statusEl = document.getElementById('brokerConnStatus');
+    var originalLabel = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = t('brokerImporting');
+    }
+    var allowBan = Boolean(cachedBrokerConfig && cachedBrokerConfig.allowBanWriteback);
+    apiCall('/agent-lb/api/vault/broker/import', 'POST', {
+      candidateId: item.id,
+      reportBanOnTos: allowBan,
+    })
+      .then(function (d) {
+        if (d && d.ok) {
+          var okMsg = t('brokerImportOk').replace('{email}', (d.account && d.account.email) || item.email || item.id);
+          if (statusEl) statusEl.textContent = okMsg;
+          note('ok', okMsg);
+          if (typeof loadAgyAccounts === 'function') loadAgyAccounts();
+          loadBrokerCandidates();
+        } else if (d) {
+          var errMsg = d.reason === 'tos_violation'
+            ? t('brokerImportTosRejected').replace('{email}', item.email || item.id)
+            : t('brokerImportFailed').replace('{error}', d.error || 'error');
+          if (statusEl) statusEl.textContent = errMsg;
+          note('error', errMsg);
+          if (d.reason === 'tos_violation' && d.banWriteback && d.banWriteback.ok) {
+            loadBrokerCandidates();
+          }
+        }
+      })
+      .finally(function () {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = originalLabel || t('btnBrokerVerifiedImport');
+        }
+      });
+  }
+
+  function renderBrokerCandidates(report) {
+    var summaryBar = document.getElementById('brokerSummaryBar');
+    var listEl = document.getElementById('brokerCandidatesList');
+    if (!summaryBar || !listEl) return;
+    summaryBar.textContent = '';
+    listEl.textContent = '';
+    if (!report) {
+      summaryBar.classList.add('is-hidden');
+      return;
+    }
+    var counts = report.counts || {};
+    summaryBar.classList.remove('is-hidden');
+    [
+      { label: t('brokerSummaryTotal').replace('{n}', String(counts.total || 0)), cls: 'badge' },
+      { label: t('brokerSummaryAvailable').replace('{n}', String(counts.available || 0)), cls: 'badge active' },
+      { label: t('brokerSummaryInPool').replace('{n}', String(counts.alreadyInPool || 0)), cls: 'badge' },
+      { label: t('brokerSummaryBanned').replace('{n}', String(counts.agBanned || 0)), cls: 'badge bad' },
+      { label: t('brokerSummaryValidation').replace('{n}', String(counts.validationRequired || 0)), cls: 'badge throttled' },
+    ].forEach(function (chip) {
+      var span = document.createElement('span');
+      span.className = chip.cls;
+      span.textContent = chip.label;
+      summaryBar.appendChild(span);
+    });
+
+    var candidates = Array.isArray(report.candidates) ? report.candidates : [];
+    if (!candidates.length) {
+      var empty = document.createElement('div');
+      empty.className = 'col-hint';
+      empty.textContent = t('brokerEmptyCandidates');
+      listEl.appendChild(empty);
+      return;
+    }
+
+    candidates.forEach(function (item) {
+      var row = document.createElement('div');
+      row.className = 'vault-candidate-row';
+
+      var main = document.createElement('div');
+      main.className = 'vault-candidate-main';
+
+      var head = document.createElement('div');
+      head.className = 'vault-candidate-head';
+
+      var title = document.createElement('span');
+      title.className = 'vault-candidate-title';
+      title.textContent = item.email || item.id;
+      head.appendChild(title);
+
+      if (item.subTier && item.subTier !== 'unknown') {
+        var tierBadge = document.createElement('span');
+        tierBadge.className = 'badge';
+        tierBadge.textContent = item.subTier;
+        head.appendChild(tierBadge);
+      }
+
+      var stInfo = brokerStatusBadgeInfo(item.status);
+      var stBadge = document.createElement('span');
+      stBadge.className = 'badge ' + stInfo.cls;
+      stBadge.textContent = stInfo.text;
+      head.appendChild(stBadge);
+
+      main.appendChild(head);
+
+      var meta = document.createElement('div');
+      meta.className = 'vault-candidate-meta';
+      var parts = [];
+      if (item.poolAccountName) parts.push(t('vaultPoolPrefix') + item.poolAccountName);
+      if (Array.isArray(item.reasons) && item.reasons.length) parts.push(item.reasons.join(', '));
+      meta.textContent = parts.join(' · ');
+      main.appendChild(meta);
+
+      row.appendChild(main);
+
+      var actions = document.createElement('div');
+      actions.className = 'vault-candidate-actions';
+      if (item.canImport) {
+        var btnImp = document.createElement('button');
+        btnImp.type = 'button';
+        btnImp.className = 'btn btn-xs btn-accent';
+        btnImp.textContent = t('btnBrokerVerifiedImport');
+        btnImp.addEventListener('click', function () { importBrokerCandidate(item, btnImp); });
+        actions.appendChild(btnImp);
+      }
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  function loadBrokerCandidates() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function' || brokerBusy) return;
+    brokerBusy = true;
+    var btn = document.getElementById('btnBrokerLoadCandidates');
+    var statusEl = document.getElementById('brokerConnStatus');
+    if (btn) btn.disabled = true;
+    if (statusEl) statusEl.textContent = t('brokerLoading');
+    apiCall('/agent-lb/api/vault/broker/candidates', 'POST', {})
+      .then(function (d) {
+        if (d && d.ok) {
+          cachedBrokerReport = d;
+          renderBrokerCandidates(d);
+          if (statusEl) statusEl.textContent = '';
+        } else if (d) {
+          if (statusEl) statusEl.textContent = d.error || 'error';
+          note('error', d.error || 'error');
+        }
+      })
+      .finally(function () {
+        brokerBusy = false;
+        if (btn) btn.disabled = false;
+      });
+  }
+
+  function exportVaultSummary(format) {
+    if (dashboardRole !== 'admin') return;
+    var fmt = format === 'csv' ? 'csv' : 'json';
+    var btn = document.getElementById(fmt === 'csv' ? 'btnVaultExportCsv' : 'btnVaultExportJson');
+    if (btn) btn.disabled = true;
+    fetch('/agent-lb/api/vault/export', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: fmt, includeVault: true, includeBroker: true }),
+    })
+      .then(function (res) {
+        if (res.status === 401 || res.status === 403) {
+          clearVolatileSecrets();
+          if (typeof showKeybox === 'function') showKeybox();
+          return null;
+        }
+        if (!res.ok) return res.json().catch(function () { return { error: 'HTTP ' + res.status }; }).then(function (e) { throw new Error(e.error || ('HTTP ' + res.status)); });
+        return res.text();
+      })
+      .then(function (text) {
+        if (text === null) return;
+        var mime = fmt === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8';
+        var blob = new Blob([text], { type: mime });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'agentlb-vault-candidates.' + fmt;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        note('ok', t('vaultExportOk').replace('{format}', fmt.toUpperCase()));
+      })
+      .catch(function (err) {
+        note('error', (err && err.message) || 'export error');
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
   function loadViewerUsers() {
     if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return Promise.resolve(null);
     viewerUsersLastFetch = Date.now();
@@ -3428,6 +3727,7 @@
       apiCall('/agent-lb/api/users', 'GET').catch(function () { return null; }),
       loadRbacAudit(),
       loadVaultConfig(),
+      loadBrokerConfig(),
     ]).then(function (results) {
       var d = results[0];
       if (d && d.ok && Array.isArray(d.users)) {
@@ -4258,6 +4558,25 @@
     if (btnVaultProbe) {
       btnVaultProbe.addEventListener('click', function () { runVaultDiscovery(true); });
     }
+    var btnVaultExportJson = document.getElementById('btnVaultExportJson');
+    if (btnVaultExportJson) {
+      btnVaultExportJson.addEventListener('click', function () { exportVaultSummary('json'); });
+    }
+    var btnVaultExportCsv = document.getElementById('btnVaultExportCsv');
+    if (btnVaultExportCsv) {
+      btnVaultExportCsv.addEventListener('click', function () { exportVaultSummary('csv'); });
+    }
+    var brokerForm = document.getElementById('brokerConfigForm');
+    if (brokerForm) {
+      brokerForm.addEventListener('submit', function (e) {
+        e.preventDefault();
+        saveBrokerConfig();
+      });
+    }
+    var btnBrokerLoad = document.getElementById('btnBrokerLoadCandidates');
+    if (btnBrokerLoad) {
+      btnBrokerLoad.addEventListener('click', function () { loadBrokerCandidates(); });
+    }
     if (typeof registerDashboardHook === 'function') {
       registerDashboardHook('langChange', function () {
         if (dashboardRole === 'admin') {
@@ -4268,6 +4587,8 @@
           if (lastBackupDrillReport) renderBackupDrillResult(lastBackupDrillReport);
           renderVaultConfigState(cachedVaultConfig, cachedVaultCli);
           if (cachedVaultReport) renderVaultDiscovery(cachedVaultReport);
+          renderBrokerConfigState(cachedBrokerConfig);
+          if (cachedBrokerReport) renderBrokerCandidates(cachedBrokerReport);
         } else {
           applyDashboardRole(dashboardRole);
         }

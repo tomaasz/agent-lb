@@ -142,7 +142,8 @@ import {
 import http from "node:http";
 import { execFile } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
-import { mkdirSync, writeSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { access } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -3345,6 +3346,63 @@ export function createProxyServer(
           agyFactory: ensureAgyIfEnabled,
           hooks,
           isAdmin,
+          verifyLiveAgyToken: hooks?.vault?.verifyLiveAgyToken || (async ({ token }) => {
+            const tmpDir = mkdtempSync(join(tmpdir(), "agentlb-broker-verify-"));
+            try {
+              try { chmodSync(tmpDir, 0o700); } catch {}
+              const tmpStore = new AgyAccountStore(join(tmpDir, "agy-accounts.json"), () => Date.now());
+              const tmpAccount = tmpStore.upsert(token);
+              const tmpPool = new AgyWorkerPool({
+                store: tmpStore,
+                baseDir: join(tmpDir, "homes"),
+                command: config.agy?.bridgeCommand || "agybridge",
+                agyCommand: resolveAgyCommand(config),
+                persistent: false,
+                maxQueued: 2,
+                maxQueuedPerClient: 2,
+              });
+              const rawTmpCatalog = new AgyAccountModelCatalog({
+                run: createAgyModelsRunner(config),
+                accounts: () => tmpStore.catalogAccounts(),
+                homeFor: (id, opts) => tmpPool.ensureHome(id, opts),
+              });
+              const tmpCatalog = {
+                forAccount: (id) => rawTmpCatalog.forAccount(id),
+                listForAccount: async (id, opts) => {
+                  const list = await rawTmpCatalog.listForAccount(id, opts);
+                  const lowOnly = Array.isArray(list) ? list.filter((m) => /-low$/i.test(String(m?.id || m || ""))) : [];
+                  return lowOnly.length > 0 ? lowOnly : [];
+                },
+              };
+              try {
+                const startedAt = Date.now();
+                const result = await testAgyAccount({
+                  store: tmpStore,
+                  pool: tmpPool,
+                  catalog: tmpCatalog,
+                  id: tmpAccount.id,
+                });
+                const errText = String(result?.error || "");
+                const restriction = result?.restriction || null;
+                return {
+                  ok: Boolean(result?.ok),
+                  model: result?.model || null,
+                  elapsedMs: result?.ms ?? (Date.now() - startedAt),
+                  reason: restriction,
+                  error: errText || null,
+                  tosViolation: Boolean(
+                    restriction === "tos_violation" ||
+                    result?.tosViolation ||
+                    /violation of terms of service|tos_violation|account.*disabled.*terms/i.test(errText)
+                  ),
+                };
+              } finally {
+                tmpPool.stopAll();
+              }
+            } finally {
+              rmSync(tmpDir, { recursive: true, force: true });
+            }
+          }),
           invalidateStatusCache,
           recordAudit: async (action, target, details = null) => {
             const actor = req.sessionAuth?.username || auth?.client || "admin";

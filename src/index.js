@@ -522,6 +522,8 @@ async function serverCommand() {
     config.autoDrainMargin = diskConfig.autoDrainMargin;
     config.circuitBreaker = diskConfig.circuitBreaker;
     config.alerts = diskConfig.alerts;
+    config.vault = diskConfig.vault;
+    config.brokerBridge = diskConfig.brokerBridge;
     server?.applyAlertsConfig?.(config.alerts);
     accountManager.setRoutes(config.routes);
     accountManager.setAutoDrainMargin(diskConfig.autoDrainMargin ?? 0.08);

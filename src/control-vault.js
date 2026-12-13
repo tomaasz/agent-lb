@@ -25,6 +25,16 @@ import {
   secretFingerprint,
   validateVaultConfig,
 } from './vault-provider.js';
+import {
+  buildSecretFreeCandidateSummary,
+  formatCandidateSummaryCsv,
+  importBrokerAgyAccount,
+  listBrokerCandidates,
+  mergeBrokerBridgeSecrets,
+  redactBrokerBridgeConfig,
+  sanitizeBrokerError,
+  validateBrokerBridgeConfig,
+} from './broker-bridge.js';
 
 const NO_STORE_HEADERS = {
   'Content-Type': 'application/json',
@@ -85,6 +95,7 @@ function replaceObjectContents(target, source) {
 
 const DEFAULT_DISCOVER_KEY = {};
 const discoverInFlightSet = new WeakSet();
+const brokerImportInFlightSet = new WeakSet();
 
 /**
  * Merge disk/config accounts (which carry `vaultRef`, `email`, `apiKey`,
@@ -183,6 +194,7 @@ function parseDiscoverOverrides(body) {
  *   agyFactory?: (() => any) | null,
  *   hooks?: any,
  *   isAdmin: boolean,
+ *   verifyLiveAgyToken?: ((args: { email: string | null, token: any }) => Promise<any>) | null,
  *   invalidateStatusCache?: (() => void) | null,
  *   recordAudit?: ((action: string, target: string, details?: any) => Promise<void>) | null,
  * }} ctx
@@ -197,6 +209,7 @@ export async function handleVaultControl({
   agyFactory = null,
   hooks = {},
   isAdmin,
+  verifyLiveAgyToken = null,
   invalidateStatusCache = null,
   recordAudit = null,
 }) {
@@ -208,7 +221,15 @@ export async function handleVaultControl({
     normApiPath === '/api/vault/discover' ||
     normApiPath === '/vault/discover' ||
     normApiPath === '/api/vault/import' ||
-    normApiPath === '/vault/import';
+    normApiPath === '/vault/import' ||
+    normApiPath === '/api/vault/export' ||
+    normApiPath === '/vault/export' ||
+    normApiPath === '/api/vault/broker/config' ||
+    normApiPath === '/vault/broker/config' ||
+    normApiPath === '/api/vault/broker/candidates' ||
+    normApiPath === '/vault/broker/candidates' ||
+    normApiPath === '/api/vault/broker/import' ||
+    normApiPath === '/vault/broker/import';
 
   if (!isVaultRoute) return false;
 
@@ -495,6 +516,271 @@ export async function handleVaultControl({
         type: built.account.type,
       },
     });
+    return true;
+  }
+
+  // ── GET /api/vault/broker/config ─────────────────────────────
+  if (req.method === 'GET' && (normApiPath === '/api/vault/broker/config' || normApiPath === '/vault/broker/config')) {
+    const redacted = redactBrokerBridgeConfig(config?.brokerBridge, { env: vaultHooks.env || process.env });
+    sendJson(res, 200, { ok: true, config: redacted });
+    return true;
+  }
+
+  // ── POST /api/vault/broker/config ────────────────────────────
+  if (req.method === 'POST' && (normApiPath === '/api/vault/broker/config' || normApiPath === '/vault/broker/config')) {
+    const parsed = await readJsonObject(req, res);
+    if (!parsed.ok) return true;
+
+    let updated;
+    try {
+      updated = await atomicUpdate((disk) => {
+        const candidate = structuredClone(disk);
+        candidate.brokerBridge = mergeBrokerBridgeSecrets(parsed.body, disk.brokerBridge);
+        validateConfigCandidate(candidate);
+        replaceObjectContents(disk, candidate);
+      });
+    } catch (err) {
+      if (err?.code === AGENTLB_INVALID_CONFIG || err instanceof Error) {
+        const status = err?.code === AGENTLB_INVALID_CONFIG || /brokerBridge/i.test(err.message) ? 400 : 500;
+        sendJson(res, status, { ok: false, error: err.message });
+        return true;
+      }
+      throw err;
+    }
+
+    if (config && typeof config === 'object') {
+      config.brokerBridge = updated?.brokerBridge !== undefined ? structuredClone(updated.brokerBridge) : undefined;
+    }
+    invalidateStatusCache?.();
+    await recordAudit?.('broker.config.update', 'gemini-profile-broker', {
+      enabled: Boolean(config?.brokerBridge?.enabled),
+      allowPrivate: Boolean(config?.brokerBridge?.allowPrivate),
+      allowBanWriteback: Boolean(config?.brokerBridge?.allowBanWriteback),
+    });
+
+    const redacted = redactBrokerBridgeConfig(config?.brokerBridge, { env: vaultHooks.env || process.env });
+    sendJson(res, 200, { ok: true, config: redacted });
+    return true;
+  }
+
+  // ── POST /api/vault/broker/candidates ────────────────────────
+  if (req.method === 'POST' && (normApiPath === '/api/vault/broker/candidates' || normApiPath === '/vault/broker/candidates')) {
+    const parsed = await readJsonObject(req, res);
+    if (!parsed.ok) return true;
+
+    let effectiveBrokerCfg;
+    try {
+      effectiveBrokerCfg = Object.keys(parsed.body).length > 0
+        ? mergeBrokerBridgeSecrets(parsed.body, config?.brokerBridge)
+        : (config?.brokerBridge || {});
+      if (Object.keys(effectiveBrokerCfg).length > 0) {
+        validateBrokerBridgeConfig(effectiveBrokerCfg);
+      }
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'invalid broker configuration' });
+      return true;
+    }
+
+    try {
+      const poolAccounts = buildMergedPoolAccounts(config?.accounts, accountManager?.accounts);
+      const resolvedAgyStore = agyStore || (typeof agyFactory === 'function' ? agyFactory()?.store : null);
+      const agyAccounts = typeof resolvedAgyStore?.list === 'function' ? resolvedAgyStore.list() : [];
+
+      const report = await listBrokerCandidates(effectiveBrokerCfg, {
+        agyAccounts,
+        poolAccounts,
+        hooks: {
+          env: vaultHooks.env || process.env,
+          lookup: vaultHooks.brokerLookup,
+          fetchFn: vaultHooks.brokerFetchFn,
+        },
+      });
+
+      await recordAudit?.('broker.candidates.list', 'gemini-profile-broker', {
+        total: report.counts.total,
+        available: report.counts.available,
+        agBanned: report.counts.agBanned,
+      });
+      sendJson(res, 200, { ok: true, ...report });
+    } catch (err) {
+      sendJson(res, 502, { ok: false, error: err?.message || 'failed to fetch broker candidates' });
+    }
+    return true;
+  }
+
+  // ── POST /api/vault/broker/import ────────────────────────────
+  if (req.method === 'POST' && (normApiPath === '/api/vault/broker/import' || normApiPath === '/vault/broker/import')) {
+    const importLockKey = config && typeof config === 'object' ? config : DEFAULT_DISCOVER_KEY;
+    if (brokerImportInFlightSet.has(importLockKey)) {
+      sendJson(res, 409, { ok: false, error: 'broker import is already running' });
+      return true;
+    }
+    brokerImportInFlightSet.add(importLockKey);
+    try {
+      const parsed = await readJsonObject(req, res);
+      if (!parsed.ok) return true;
+
+      const candidateId = typeof parsed.body.candidateId === 'string' ? parsed.body.candidateId.trim() : '';
+      const reportBanOnTos = parsed.body.reportBanOnTos === true;
+      if (!candidateId) {
+        sendJson(res, 400, { ok: false, error: 'candidateId is required' });
+        return true;
+      }
+
+      const resolvedAgyStore = agyStore || (typeof agyFactory === 'function' ? agyFactory()?.store : null);
+      if (!resolvedAgyStore) {
+        sendJson(res, 503, { ok: false, error: 'AGY account store is disabled or unavailable' });
+        return true;
+      }
+
+      const verifier = vaultHooks.verifyLiveAgyToken || verifyLiveAgyToken;
+      if (typeof verifier !== 'function') {
+        sendJson(res, 503, { ok: false, error: 'live AGY ToS verification is unavailable' });
+        return true;
+      }
+
+      let result;
+      try {
+        result = await importBrokerAgyAccount({
+          brokerConfig: config?.brokerBridge || {},
+          candidateId,
+          reportBanOnTos,
+          agyStore: resolvedAgyStore,
+          verifyLiveAgyToken: verifier,
+          hooks: {
+            env: vaultHooks.env || process.env,
+            lookup: vaultHooks.brokerLookup,
+            fetchFn: vaultHooks.brokerFetchFn,
+            oauthFetchFn: vaultHooks.oauthFetchFn,
+            fetchBrokerOAuth: vaultHooks.fetchBrokerOAuth,
+            refreshOAuthToken: vaultHooks.refreshOAuthToken,
+          },
+        });
+      } catch (err) {
+        const msg = sanitizeBrokerError(err?.message || 'broker import failed', config?.brokerBridge?.apiToken ? [config.brokerBridge.apiToken] : []);
+        const isClientErr = /Invalid broker candidate|not configured|is disabled|missing access_token/i.test(msg);
+        sendJson(res, isClientErr ? 400 : 502, { ok: false, error: msg });
+        return true;
+      }
+
+      if (!result.ok) {
+        await recordAudit?.('broker.import.rejected', candidateId, {
+          reason: result.reason,
+          banWritebackAttempted: Boolean(result.banWriteback?.attempted),
+          banWritebackOk: Boolean(result.banWriteback?.ok),
+        });
+        sendJson(res, result.status || 422, result);
+        return true;
+      }
+
+      invalidateStatusCache?.();
+      await recordAudit?.('broker.import.ok', result.account?.email || candidateId, {
+        accountId: result.account?.id || null,
+        subTier: result.account?.subTier || null,
+        model: result.verification?.model || null,
+      });
+      sendJson(res, 200, result);
+    } finally {
+      brokerImportInFlightSet.delete(importLockKey);
+    }
+    return true;
+  }
+
+  // ── POST /api/vault/export ───────────────────────────────────
+  if (req.method === 'POST' && (normApiPath === '/api/vault/export' || normApiPath === '/vault/export')) {
+    const parsed = await readJsonObject(req, res);
+    if (!parsed.ok) return true;
+
+    const format = parsed.body.format === 'csv' ? 'csv' : 'json';
+    const includeVault = parsed.body.includeVault !== false;
+    const includeBroker = parsed.body.includeBroker !== false;
+    const probe = Boolean(parsed.body.probe);
+
+    let overrides;
+    try {
+      overrides = parseDiscoverOverrides(parsed.body);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err?.message || 'invalid export options' });
+      return true;
+    }
+
+    const poolAccounts = buildMergedPoolAccounts(config?.accounts, accountManager?.accounts);
+    const resolvedAgyStore = agyStore || (typeof agyFactory === 'function' ? agyFactory()?.store : null);
+    const agyAccounts = typeof resolvedAgyStore?.list === 'function' ? resolvedAgyStore.list() : [];
+
+    let vaultReport = null;
+    let brokerReport = null;
+    /** @type {string[]} */
+    const warnings = [];
+
+    if (includeVault) {
+      const redactedVault = redactVaultConfig(config?.vault, { env: vaultHooks.env || process.env });
+      const hasVaultAuth = redactedVault.mode === 'connect'
+        ? Boolean(redactedVault.connectUrl && redactedVault.hasConnectToken)
+        : Boolean(redactedVault.hasServiceAccountToken);
+      if (hasVaultAuth) {
+        try {
+          vaultReport = await discoverVaultCandidates({
+            vaultConfig: config?.vault || { provider: '1password', mode: 'cli', enabled: false },
+            poolAccounts,
+            agyAccounts,
+            probe,
+            vaults: overrides.vaults,
+            tag: overrides.tag,
+            hooks: vaultHooks,
+          });
+        } catch (err) {
+          warnings.push(`vault: ${err?.message || 'discovery failed'}`);
+        }
+      }
+    }
+
+    if (includeBroker) {
+      const redactedBroker = redactBrokerBridgeConfig(config?.brokerBridge, { env: vaultHooks.env || process.env });
+      const brokerAllowed = Boolean(redactedBroker.baseUrl && config?.brokerBridge?.enabled !== false);
+      if (brokerAllowed) {
+        try {
+          brokerReport = await listBrokerCandidates(config?.brokerBridge || {}, {
+            agyAccounts,
+            poolAccounts,
+            hooks: {
+              env: vaultHooks.env || process.env,
+              lookup: vaultHooks.brokerLookup,
+              fetchFn: vaultHooks.brokerFetchFn,
+            },
+          });
+        } catch (err) {
+          warnings.push(`broker: ${sanitizeBrokerError(err?.message || 'candidate fetch failed', config?.brokerBridge?.apiToken ? [config.brokerBridge.apiToken] : [])}`);
+        }
+      }
+    }
+
+    const summary = buildSecretFreeCandidateSummary({
+      vaultReport,
+      brokerReport,
+      poolAccounts,
+      agyAccounts,
+    });
+
+    await recordAudit?.('vault.export', format, {
+      total: summary.counts.total,
+      fromVault: summary.counts.fromVault,
+      fromBroker: summary.counts.fromBroker,
+    });
+
+    if (format === 'csv') {
+      const csv = formatCandidateSummaryCsv(summary);
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="agentlb-vault-candidates.csv"',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(csv);
+      return true;
+    }
+
+    sendJson(res, 200, { ok: true, warnings, ...summary });
     return true;
   }
 

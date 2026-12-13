@@ -263,6 +263,15 @@ export function buildRedactedBackup({
             hasConnectToken: Boolean(config.vault.connectToken),
           }
         : null,
+      brokerBridge: config.brokerBridge
+        ? {
+            enabled: Boolean(config.brokerBridge.enabled),
+            baseUrl: config.brokerBridge.baseUrl ? redactUrl(config.brokerBridge.baseUrl) : null,
+            allowPrivate: Boolean(config.brokerBridge.allowPrivate),
+            allowBanWriteback: Boolean(config.brokerBridge.allowBanWriteback),
+            hasApiToken: Boolean(config.brokerBridge.apiToken),
+          }
+        : null,
     },
     accounts: poolAccounts,
     agy: {
