@@ -15,7 +15,7 @@ internal enum class CapacitySeverity(val colorHex: String) {
     BAD("#F85149"),
 }
 
-internal data class CapacityTier(
+data class CapacityTier(
     val key: String,
     val label: String,
     val enabled: Int,
@@ -23,13 +23,13 @@ internal data class CapacityTier(
     val remaining5hPct: Int?,
 )
 
-internal data class PromptCacheSummary(
+data class PromptCacheSummary(
     val cacheHitPct: Double?,
     val estimatedSavingsUsd: Double?,
     val cacheBreaks: Int?,
 )
 
-internal data class FleetCapacity(
+data class FleetCapacity(
     val remaining5hPct: Int?,
     val remaining24hPct: Int?,
     val enabledAccounts: Int,
