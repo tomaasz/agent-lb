@@ -78,6 +78,12 @@
       if (inp) inp.value = '';
     });
     var opBinEl = document.getElementById('inVaultOpBin');
+    var capBarEl = typeof document !== 'undefined' ? document.getElementById('fleetCapacityBar') : null;
+    if (capBarEl) {
+      capBarEl.textContent = '';
+      if (capBarEl.classList) capBarEl.classList.add('is-hidden');
+    }
+    if (typeof lastFleetCapacity !== 'undefined') lastFleetCapacity = null;
     if (opBinEl) opBinEl.value = 'op';
     var privChk = document.getElementById('chkVaultAllowPrivate');
     if (privChk) privChk.checked = false;
@@ -3418,6 +3424,62 @@
       loadViewerUsers();
     }
   }
+  var lastFleetCapacity = null;
+  function capacitySeverityClass(pct) {
+    if (pct >= 40) return 'is-ok';
+    if (pct >= 15) return 'is-warn';
+    return 'is-bad';
+  }
+  function renderFleetCapacityBar(cap) {
+    var bar = typeof document !== 'undefined' ? document.getElementById('fleetCapacityBar') : null;
+    if (!bar) return;
+    if (!cap || !cap.overall || !cap.overall.enabledAccounts) {
+      bar.textContent = '';
+      if (bar.classList) bar.classList.add('is-hidden');
+      return;
+    }
+    lastFleetCapacity = cap;
+    bar.textContent = '';
+    if (bar.classList) bar.classList.remove('is-hidden');
+    var lbl = el('span', 'fleet-capacity-label', typeof t === 'function' ? t('fleetCapacityLabel') : 'Fleet capacity:');
+    bar.appendChild(lbl);
+
+    var list = el('div', 'fleet-capacity-list');
+    var ov = cap.overall;
+    var p5 = Number.isFinite(ov.remaining5hPct) ? ov.remaining5hPct : 0;
+    var p24 = Number.isFinite(ov.remaining24hPct) ? ov.remaining24hPct : 0;
+    var lbl5h = typeof t === 'function' ? t('fleetCapacity5h') : '5h';
+    var lbl24h = typeof t === 'function' ? t('fleetCapacity24h') : '24h';
+
+    list.appendChild(el('span', 'fleet-capacity-pill ' + capacitySeverityClass(p5), lbl5h + ': ' + p5 + '%'));
+    list.appendChild(el('span', 'fleet-capacity-pill ' + capacitySeverityClass(p24), lbl24h + ': ' + p24 + '%'));
+
+    var tierOrder = ['claude', 'codex', 'agy_ultra', 'agy_plus', 'byok'];
+    var tiers = cap.tiers && typeof cap.tiers === 'object' ? cap.tiers : {};
+    for (var i = 0; i < tierOrder.length; i++) {
+      var info = tiers[tierOrder[i]];
+      if (!info || !info.enabled) continue;
+      var tp5 = Number.isFinite(info.remaining5hPct) ? info.remaining5hPct : 0;
+      var text = String(info.label || tierOrder[i]) + ' ' + tp5 + '% (' + (info.healthy || 0) + '/' + info.enabled + ')';
+      list.appendChild(el('span', 'fleet-capacity-pill ' + capacitySeverityClass(tp5), text));
+    }
+    bar.appendChild(list);
+  }
+  function refreshFleetCapacityBar(gen, signal) {
+    if (typeof fetch !== 'function') return;
+    fetch('/agent-lb/api/fleet/capacity', { credentials: 'same-origin', signal: signal })
+      .then(function (r) { return r && r.ok ? r.json() : null; })
+      .then(function (data) {
+        if (gen !== pollGeneration || !data || !data.ok) return;
+        renderFleetCapacityBar(data);
+      })
+      .catch(function () {});
+  }
+  if (typeof registerDashboardHook === 'function') {
+    registerDashboardHook('langChange', function () {
+      if (lastFleetCapacity) renderFleetCapacityBar(lastFleetCapacity);
+    });
+  }
   function poll(forceRefresh) {
     if (pollPending) return;
     pollPending = true;
@@ -3466,6 +3528,7 @@
         if (s.storageEncryption) renderStorageEncryption(s.storageEncryption);
         dashboardAuthed = true;
         if (typeof startAgyPolling === 'function') startAgyPolling();
+        if (typeof refreshFleetCapacityBar === 'function') refreshFleetCapacityBar(generation, controller.signal);
         if (isViewerNow) return;
         if (!wasAuthed && typeof emitDashboardHook === 'function') emitDashboardHook('authed', s);
         if (dashboardRole !== 'admin') return;

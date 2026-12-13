@@ -174,7 +174,10 @@
         </div>
       </div>
     </div>
-    <div id="activeProvidersBar" class="active-providers-bar" role="region" aria-label="Aktualnie używane konta u każdego dostawcy" data-i18n-aria-label="activeProvidersAriaLabel" style="display:none"></div>
+    <div class="header-strips">
+      <div id="activeProvidersBar" class="active-providers-bar" role="region" aria-label="Aktualnie używane konta u każdego dostawcy" data-i18n-aria-label="activeProvidersAriaLabel" style="display:none"></div>
+      <div id="fleetCapacityBar" class="fleet-capacity-bar is-hidden" role="region" aria-label="Pojemność floty (5h i 24h)" data-i18n-aria-label="fleetCapacityAriaLabel"></div>
+    </div>
     <div id="err" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <div id="problems" role="status" aria-live="polite" aria-atomic="false"></div>
     <div id="note" role="status" aria-live="polite" aria-atomic="true"></div>
@@ -1062,6 +1065,21 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           </div>
         </div>
 
+        <div class="v23-kpi-grid v23-kpi-grid-3">
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsCacheHitRatio">Trafienia Prompt-Cache</div>
+            <div class="v23-kpi-val" id="analyticsKpiCacheHit">0%</div>
+          </div>
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsCacheSavings">Szac. oszczędność USD</div>
+            <div class="v23-kpi-val" id="analyticsKpiCacheSavings">$0.00</div>
+          </div>
+          <div class="v23-kpi-card">
+            <div class="v23-kpi-label" data-i18n="analyticsCacheBreaks">Przerwania cache (rotacje)</div>
+            <div class="v23-kpi-val" id="analyticsKpiCacheBreaks">0</div>
+          </div>
+        </div>
+
         <div class="v23-charts-grid">
           <div class="v23-chart-card">
             <h4 class="v23-section-title" data-i18n="analyticsChartUsageTitle">Tokeny, błędy i przełączenia</h4>
@@ -1086,6 +1104,18 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
             <h4 class="v23-section-title" data-i18n="analyticsBreakdownClients">Podział wg klientów</h4>
             <div class="table-responsive" id="analyticsBreakdownClients"></div>
           </div>
+        </div>
+
+        <div class="v23-subcard">
+          <div class="cache-breakdown-head">
+            <h4 class="v23-section-title" data-i18n="analyticsCacheBreakdownTitle">Efektywność Prompt-Cache</h4>
+            <div class="row-tight" role="group" aria-label="Wymiar podziału Prompt-Cache" data-i18n-aria-label="analyticsCacheBreakdownTitle">
+              <button class="btn btn-xs active btn-accent" id="btnCacheDimClients" type="button" data-i18n="analyticsCacheDimClients">Klienci</button>
+              <button class="btn btn-xs" id="btnCacheDimProjects" type="button" data-i18n="analyticsCacheDimProjects">Projekty</button>
+              <button class="btn btn-xs" id="btnCacheDimAccounts" type="button" data-i18n="analyticsCacheDimAccounts">Konta</button>
+            </div>
+          </div>
+          <div class="table-responsive" id="analyticsCacheTable"></div>
         </div>
       </div>
     </div>

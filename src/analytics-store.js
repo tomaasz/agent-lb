@@ -1,4 +1,5 @@
 import { OVERFLOW_KEY } from './client-usage.js';
+import { computePromptCacheAnalytics } from './fleet-capacity.js';
 
 export const TTFT_HISTOGRAM_BOUNDS_MS = Object.freeze([
   25, 50, 100, 200, 350, 500, 750, 1000,
@@ -17,6 +18,7 @@ export const BUCKET_MS_1H = 60 * 60_000;
 
 export const MAX_ACCOUNTS_PER_BUCKET = 64;
 export const MAX_CLIENTS_PER_BUCKET = 64;
+export const MAX_PROJECTS_PER_BUCKET = 64;
 export const MAX_PROVIDERS_PER_BUCKET = 8;
 export const MAX_MODELS_PER_BUCKET = 64;
 
@@ -127,6 +129,7 @@ function createEmptySimpleEntry() {
     requests: 0,
     errors: 0,
     failovers: 0,
+    cacheBreaks: 0,
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
@@ -161,6 +164,7 @@ function createEmptyBucket(ts = -1) {
     ttftHist: new Uint32Array(HIST_BINS),
     byAccount: Object.create(null),
     byClient: Object.create(null),
+    byProject: Object.create(null),
     byProvider: Object.create(null),
     byModel: Object.create(null),
   };
@@ -171,6 +175,7 @@ function resetBucketInPlace(bucket, ts) {
   bucket.requests = 0;
   bucket.errors = 0;
   bucket.failovers = 0;
+  bucket.cacheBreaks = 0;
   bucket.inputTokens = 0;
   bucket.outputTokens = 0;
   bucket.cacheReadTokens = 0;
@@ -181,6 +186,7 @@ function resetBucketInPlace(bucket, ts) {
   bucket.ttftHist.fill(0);
   bucket.byAccount = Object.create(null);
   bucket.byClient = Object.create(null);
+  bucket.byProject = Object.create(null);
   bucket.byProvider = Object.create(null);
   bucket.byModel = Object.create(null);
 }
@@ -189,6 +195,7 @@ function addCounters(target, counts) {
   target.requests += counts.requests;
   target.errors += counts.errors;
   target.failovers += counts.failovers;
+  target.cacheBreaks += counts.cacheBreaks || 0;
   target.inputTokens += counts.inputTokens;
   target.outputTokens += counts.outputTokens;
   target.cacheReadTokens += counts.cacheReadTokens;
@@ -231,10 +238,12 @@ function restoreQuotaFields(target, raw) {
 }
 
 function extractSanitizedCounts(raw) {
+  const failovers = sanitizeCount(raw.failovers);
   return {
     requests: sanitizeCount(raw.requests),
     errors: sanitizeCount(raw.errors),
-    failovers: sanitizeCount(raw.failovers),
+    failovers,
+    cacheBreaks: Object.hasOwn(raw, 'cacheBreaks') ? sanitizeCount(raw.cacheBreaks) : failovers,
     inputTokens: sanitizeCount(raw.inputTokens),
     outputTokens: sanitizeCount(raw.outputTokens),
     cacheReadTokens: sanitizeCount(raw.cacheReadTokens),
@@ -249,6 +258,7 @@ function serializeSimpleMap(mapObj) {
       requests: entry.requests,
       errors: entry.errors,
       failovers: entry.failovers,
+      cacheBreaks: entry.cacheBreaks || 0,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheReadTokens: entry.cacheReadTokens,
@@ -265,6 +275,7 @@ function serializeProviderMap(mapObj) {
       requests: entry.requests,
       errors: entry.errors,
       failovers: entry.failovers,
+      cacheBreaks: entry.cacheBreaks || 0,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheReadTokens: entry.cacheReadTokens,
@@ -282,6 +293,7 @@ function serializeAccountMap(mapObj) {
       requests: entry.requests,
       errors: entry.errors,
       failovers: entry.failovers,
+      cacheBreaks: entry.cacheBreaks || 0,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheReadTokens: entry.cacheReadTokens,
@@ -302,6 +314,7 @@ function summarizeAccountMap(accMap) {
       requests: entry.requests,
       errors: entry.errors,
       failovers: entry.failovers,
+      cacheBreaks: entry.cacheBreaks || 0,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheReadTokens: entry.cacheReadTokens,
@@ -325,6 +338,7 @@ function summarizeProviderMap(accMap) {
       requests: entry.requests,
       errors: entry.errors,
       failovers: entry.failovers,
+      cacheBreaks: entry.cacheBreaks || 0,
       inputTokens: entry.inputTokens,
       outputTokens: entry.outputTokens,
       cacheReadTokens: entry.cacheReadTokens,
@@ -347,12 +361,14 @@ export class AnalyticsStore {
     now = () => Date.now(),
     maxAccountsPerBucket = MAX_ACCOUNTS_PER_BUCKET,
     maxClientsPerBucket = MAX_CLIENTS_PER_BUCKET,
+    maxProjectsPerBucket = MAX_PROJECTS_PER_BUCKET,
     maxProvidersPerBucket = MAX_PROVIDERS_PER_BUCKET,
     maxModelsPerBucket = MAX_MODELS_PER_BUCKET,
   } = {}) {
     this._now = typeof now === 'function' ? now : () => Date.now();
     this._maxAccountsPerBucket = sanitizePositiveLimit(maxAccountsPerBucket, MAX_ACCOUNTS_PER_BUCKET);
     this._maxClientsPerBucket = sanitizePositiveLimit(maxClientsPerBucket, MAX_CLIENTS_PER_BUCKET);
+    this._maxProjectsPerBucket = sanitizePositiveLimit(maxProjectsPerBucket, MAX_PROJECTS_PER_BUCKET);
     this._maxProvidersPerBucket = sanitizePositiveLimit(maxProvidersPerBucket, MAX_PROVIDERS_PER_BUCKET);
     this._maxModelsPerBucket = sanitizePositiveLimit(maxModelsPerBucket, MAX_MODELS_PER_BUCKET);
     this._r24h = Array.from({ length: BUCKETS_24H }, () => createEmptyBucket(-1));
@@ -375,7 +391,7 @@ export class AnalyticsStore {
     return slot;
   }
 
-  _applyRequestToSlot(slot, counts, ttftMs, account, client, provider, model) {
+  _applyRequestToSlot(slot, counts, ttftMs, account, client, project, provider, model) {
     if (!slot) return false;
     addCounters(slot, counts);
     observeHistogram(slot.ttftHist, ttftMs);
@@ -399,6 +415,16 @@ export class AnalyticsStore {
     );
     if (clientEntry) {
       addCounters(clientEntry, counts);
+    }
+
+    const projectEntry = getOrCreateMapEntry(
+      slot.byProject,
+      project,
+      this._maxProjectsPerBucket,
+      createEmptySimpleEntry,
+    );
+    if (projectEntry) {
+      addCounters(projectEntry, counts);
     }
 
     const providerEntry = getOrCreateMapEntry(
@@ -433,21 +459,26 @@ export class AnalyticsStore {
     const status = Number(sample.status);
     const isError = sample.failed === true || (Number.isFinite(status) && status >= 400);
     const hasFailover = Number(sample.failoverCount) > 0;
+    const cacheBreakCount = typeof sample.cacheBreaks === 'number'
+      ? sanitizeCount(sample.cacheBreaks)
+      : (sample.cacheBreak === true || (sample.cacheBreak !== false && hasFailover) ? 1 : 0);
     const counts = {
       requests: 1,
       errors: isError ? 1 : 0,
       failovers: hasFailover ? 1 : 0,
+      cacheBreaks: cacheBreakCount,
       inputTokens: sanitizeCount(sample.inputTokens),
       outputTokens: sanitizeCount(sample.outputTokens),
       cacheReadTokens: sanitizeCount(sample.cacheReadTokens),
       cacheCreationTokens: sanitizeCount(sample.cacheCreationTokens),
     };
     const modelName = sample.finalModel || sample.requestedModel || sample.model || null;
+    const projectName = sample.project || null;
 
     const s24 = this._slotFor(this._r24h, BUCKETS_24H, BUCKET_MS_5M, ts, currentNow);
     const s7 = this._slotFor(this._r7d, BUCKETS_7D, BUCKET_MS_1H, ts, currentNow);
-    const ok24 = this._applyRequestToSlot(s24, counts, sample.ttftMs, sample.account, sample.client, sample.provider, modelName);
-    const ok7 = this._applyRequestToSlot(s7, counts, sample.ttftMs, sample.account, sample.client, sample.provider, modelName);
+    const ok24 = this._applyRequestToSlot(s24, counts, sample.ttftMs, sample.account, sample.client, projectName, sample.provider, modelName);
+    const ok7 = this._applyRequestToSlot(s7, counts, sample.ttftMs, sample.account, sample.client, projectName, sample.provider, modelName);
     return ok24 || ok7;
   }
 
@@ -487,6 +518,7 @@ export class AnalyticsStore {
     range,
     account = null,
     client = null,
+    project = null,
     provider = null,
     now = this._now(),
   } = {}) {
@@ -506,11 +538,13 @@ export class AnalyticsStore {
 
     const accountFilter = account != null ? safeDimensionKey(account) : null;
     const clientFilter = client != null ? safeDimensionKey(client) : null;
+    const projectFilter = project != null ? safeDimensionKey(project) : null;
     const providerFilter = provider != null ? safeDimensionKey(provider, 32) : null;
 
     const totalAgg = createEmptyAccountEntry();
     const accAccounts = Object.create(null);
     const accClients = Object.create(null);
+    const accProjects = Object.create(null);
     const accProviders = Object.create(null);
     const accModels = Object.create(null);
     const series = new Array(numBuckets);
@@ -527,6 +561,8 @@ export class AnalyticsStore {
           projected = Object.hasOwn(bucket.byAccount, accountFilter) ? bucket.byAccount[accountFilter] : null;
         } else if (clientFilter) {
           projected = Object.hasOwn(bucket.byClient, clientFilter) ? bucket.byClient[clientFilter] : null;
+        } else if (projectFilter) {
+          projected = Object.hasOwn(bucket.byProject || {}, projectFilter) ? bucket.byProject[projectFilter] : null;
         } else if (providerFilter) {
           projected = Object.hasOwn(bucket.byProvider, providerFilter) ? bucket.byProvider[providerFilter] : null;
         }
@@ -540,6 +576,10 @@ export class AnalyticsStore {
         for (const [k, entry] of Object.entries(bucket.byClient)) {
           if (!Object.hasOwn(accClients, k)) accClients[k] = createEmptySimpleEntry();
           addCounters(accClients[k], entry);
+        }
+        for (const [k, entry] of Object.entries(bucket.byProject || {})) {
+          if (!Object.hasOwn(accProjects, k)) accProjects[k] = createEmptySimpleEntry();
+          addCounters(accProjects[k], entry);
         }
         for (const [k, entry] of Object.entries(bucket.byProvider)) {
           if (!Object.hasOwn(accProviders, k)) accProviders[k] = createEmptyProviderEntry();
@@ -569,6 +609,7 @@ export class AnalyticsStore {
         requests: projected ? projected.requests : 0,
         errors: projected ? projected.errors : 0,
         failovers: projected ? projected.failovers : 0,
+        cacheBreaks: projected ? (projected.cacheBreaks || 0) : 0,
         inputTokens: projected ? projected.inputTokens : 0,
         outputTokens: projected ? projected.outputTokens : 0,
         cacheReadTokens: projected ? projected.cacheReadTokens : 0,
@@ -581,6 +622,35 @@ export class AnalyticsStore {
       };
     }
 
+    const totals = {
+      requests: totalAgg.requests,
+      errors: totalAgg.errors,
+      failovers: totalAgg.failovers,
+      cacheBreaks: totalAgg.cacheBreaks || 0,
+      inputTokens: totalAgg.inputTokens,
+      outputTokens: totalAgg.outputTokens,
+      cacheReadTokens: totalAgg.cacheReadTokens,
+      cacheCreationTokens: totalAgg.cacheCreationTokens,
+      ttftP50Ms: histogramQuantile(totalAgg.ttftHist, 0.5),
+      ttftP95Ms: histogramQuantile(totalAgg.ttftHist, 0.95),
+      ttftP99Ms: histogramQuantile(totalAgg.ttftHist, 0.99),
+      avgQuotaUtil: totalAgg.quotaUtilSamples > 0
+        ? roundQuota(totalAgg.quotaUtilSum / totalAgg.quotaUtilSamples)
+        : null,
+      maxQuotaUtil: totalAgg.quotaUtilMax !== null ? roundQuota(totalAgg.quotaUtilMax) : null,
+    };
+    const byAccount = summarizeAccountMap(accAccounts);
+    const byClient = serializeSimpleMap(accClients);
+    const byProject = serializeSimpleMap(accProjects);
+    const byProvider = summarizeProviderMap(accProviders);
+    const byModel = serializeSimpleMap(accModels);
+    const promptCache = computePromptCacheAnalytics({
+      totals,
+      byClient,
+      byProject,
+      byAccount,
+    });
+
     return {
       ok: true,
       range: selected,
@@ -589,27 +659,14 @@ export class AnalyticsStore {
       fromTs,
       toTs,
       histogramBoundsMs: TTFT_HISTOGRAM_BOUNDS_MS.map((b) => (Number.isFinite(b) ? b : null)),
-      totals: {
-        requests: totalAgg.requests,
-        errors: totalAgg.errors,
-        failovers: totalAgg.failovers,
-        inputTokens: totalAgg.inputTokens,
-        outputTokens: totalAgg.outputTokens,
-        cacheReadTokens: totalAgg.cacheReadTokens,
-        cacheCreationTokens: totalAgg.cacheCreationTokens,
-        ttftP50Ms: histogramQuantile(totalAgg.ttftHist, 0.5),
-        ttftP95Ms: histogramQuantile(totalAgg.ttftHist, 0.95),
-        ttftP99Ms: histogramQuantile(totalAgg.ttftHist, 0.99),
-        avgQuotaUtil: totalAgg.quotaUtilSamples > 0
-          ? roundQuota(totalAgg.quotaUtilSum / totalAgg.quotaUtilSamples)
-          : null,
-        maxQuotaUtil: totalAgg.quotaUtilMax !== null ? roundQuota(totalAgg.quotaUtilMax) : null,
-      },
+      totals,
       series,
-      byAccount: summarizeAccountMap(accAccounts),
-      byClient: serializeSimpleMap(accClients),
-      byProvider: summarizeProviderMap(accProviders),
-      byModel: serializeSimpleMap(accModels),
+      byAccount,
+      byClient,
+      byProject,
+      byProvider,
+      byModel,
+      promptCache,
     };
   }
 
@@ -626,6 +683,7 @@ export class AnalyticsStore {
         requests: b.requests,
         errors: b.errors,
         failovers: b.failovers,
+        cacheBreaks: b.cacheBreaks || 0,
         inputTokens: b.inputTokens,
         outputTokens: b.outputTokens,
         cacheReadTokens: b.cacheReadTokens,
@@ -636,6 +694,7 @@ export class AnalyticsStore {
         ttftHist: Array.from(b.ttftHist),
         byAccount: serializeAccountMap(b.byAccount),
         byClient: serializeSimpleMap(b.byClient),
+        byProject: serializeSimpleMap(b.byProject || {}),
         byProvider: serializeProviderMap(b.byProvider),
         byModel: serializeSimpleMap(b.byModel || {}),
       });
@@ -695,6 +754,20 @@ export class AnalyticsStore {
             slot.byClient,
             k,
             this._maxClientsPerBucket,
+            createEmptySimpleEntry,
+          );
+          if (!entry) continue;
+          addCounters(entry, extractSanitizedCounts(rawEntry));
+        }
+      }
+
+      if (raw.byProject && typeof raw.byProject === 'object' && !Array.isArray(raw.byProject)) {
+        for (const [k, rawEntry] of Object.entries(raw.byProject)) {
+          if (!rawEntry || typeof rawEntry !== 'object') continue;
+          const entry = getOrCreateMapEntry(
+            slot.byProject,
+            k,
+            this._maxProjectsPerBucket,
             createEmptySimpleEntry,
           );
           if (!entry) continue;

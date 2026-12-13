@@ -17,6 +17,8 @@ import { handleBulkAccountControl } from "./control-bulk.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
 import { handleVaultControl } from "./control-vault.js";
+import { computeFleetCapacity } from "./fleet-capacity.js";
+import { createMcpHandler, MAX_MCP_BODY_BYTES } from "./mcp-server.js";
 import { buildT3CodeUsageResponse } from "./t3code-usage.js";
 import { RequestInspector } from "./request-inspector.js";
 import { AnalyticsStore } from "./analytics-store.js";
@@ -616,6 +618,57 @@ export function createProxyServer(
     log: (msg) => console.error(msg),
   });
   alertNotifier.start();
+  const readAgyAccountsReadOnly = () => {
+    if (agyDisabled()) return [];
+    const store = agyStore || hooks.agyStore;
+    if (!store || typeof store.list !== "function") return [];
+    return store.list({ includeCliQuota: true });
+  };
+  const getOperationalCounts = (now = Date.now()) => {
+    let openCircuitBreakers = 0;
+    let drainingAccounts = 0;
+    const accountsList = Array.isArray(accountManager?.accounts)
+      ? accountManager.accounts
+      : [];
+    const threshold =
+      typeof accountManager?.thresholdFor === "function"
+        ? accountManager.thresholdFor("unified7d")
+        : 0.98;
+    for (const acct of accountsList) {
+      const acctKey = stableAccountKey(acct);
+      if (accountManager?.circuitBreaker) {
+        const cbStatus = accountManager.circuitBreaker.statusForAccount(
+          acctKey,
+          now,
+        );
+        openCircuitBreakers += cbStatus.openFamilies.length;
+      }
+      if (accountManager?.accountDrain) {
+        const util =
+          typeof accountManager.effectiveQuotaUtilizationReadOnly === "function"
+            ? accountManager.effectiveQuotaUtilizationReadOnly(acct, null, now)
+            : null;
+        if (
+          accountManager.accountDrain.inspect(acct, {
+            threshold,
+            utilization: util,
+            now,
+          }).draining
+        ) {
+          drainingAccounts += 1;
+        }
+      }
+    }
+    return { openCircuitBreakers, drainingAccounts };
+  };
+  const mcpHandler = createMcpHandler({
+    accountManager,
+    getAgyAccounts: readAgyAccountsReadOnly,
+    analyticsStore,
+    alertEngine,
+    getOperationalCounts,
+    version: hooks.version || "2.8.0",
+  });
   const offStateChange = accountManager.onStateChange?.(() => {
     invalidateStatusCache();
     hooks.markStateDirty?.();
@@ -873,6 +926,8 @@ export function createProxyServer(
         req.method === "GET" &&
         (normApiPath === "/api/auth/verify" ||
           normApiPath === "/api/agy/accounts" ||
+          normApiPath === "/api/fleet/capacity" ||
+          normApiPath === "/fleet/capacity" ||
           normApiPath === "/status" ||
           normApiPath === "/api/status");
       const isOperatorAllowed =
@@ -931,9 +986,17 @@ export function createProxyServer(
       // Protect every management alias BEFORE dispatch (including reload,
       // switch and setup/pull). Provider identity endpoints remain data-plane.
       const managementPath =
-        /^\/(?:api\/(?:auth|keys|users|accounts|agy|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
+        /^\/(?:api\/(?:auth|keys|users|accounts|agy|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault|fleet|mcp)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|fleet(?:\/|$)|mcp(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
           normApiPath,
         );
+      const isStationReadOnlyEndpoint =
+        !isAbsoluteForwardProxy &&
+        Boolean(auth.ok) &&
+        ((req.method === "GET" &&
+          (normApiPath === "/api/fleet/capacity" ||
+            normApiPath === "/fleet/capacity")) ||
+          (req.method === "POST" &&
+            (normApiPath === "/api/mcp" || normApiPath === "/mcp")));
       const isAdmin =
         !isSessionViewer &&
         !isSessionOperator &&
@@ -948,15 +1011,27 @@ export function createProxyServer(
         !isPublicAuthAction &&
         !isAdmin &&
         !isOperatorAllowed &&
-        !(isSessionViewer && isViewerAllowedPath)
+        !(isSessionViewer && isViewerAllowedPath) &&
+        !isStationReadOnlyEndpoint
       ) {
-        res.writeHead(403, { "Content-Type": "application/json" });
+        const isMcpUnauth =
+          (normApiPath === "/api/mcp" || normApiPath === "/mcp") &&
+          !clientKey &&
+          !isSessionAdmin &&
+          !isSessionOperator &&
+          !isSessionViewer;
+        res.writeHead(isMcpUnauth ? 401 : 403, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
         res.end(
           JSON.stringify({
             ok: false,
-            error: isSessionOperator
-              ? "administrator role required"
-              : "administrator key required",
+            error: isMcpUnauth
+              ? "authentication required"
+              : isSessionOperator
+                ? "administrator role required"
+                : "administrator key required",
           }),
         );
         return;
@@ -1003,7 +1078,9 @@ export function createProxyServer(
         normApiPath === "/api/alerts/test" ||
         normApiPath === "/alerts/test" ||
         normApiPath === "/api/workstations/sync-manifest" ||
-        normApiPath === "/workstations/sync-manifest";
+        normApiPath === "/workstations/sync-manifest" ||
+        normApiPath === "/api/mcp" ||
+        normApiPath === "/mcp";
       if (
         (managementPath || normApiPath.startsWith("/agy/")) &&
         !isPublicAuthAction &&
@@ -1479,50 +1556,27 @@ export function createProxyServer(
       }
       if (req.method === "GET" && normApiPath === "/metrics") {
         const now = Date.now();
-        let openCircuitBreakers = 0;
-        let drainingAccounts = 0;
-        const accountsList = Array.isArray(accountManager?.accounts)
-          ? accountManager.accounts
-          : [];
-        const threshold =
-          typeof accountManager?.thresholdFor === "function"
-            ? accountManager.thresholdFor("unified7d")
-            : 0.98;
-        for (const acct of accountsList) {
-          const acctKey = stableAccountKey(acct);
-          if (accountManager?.circuitBreaker) {
-            const cbStatus = accountManager.circuitBreaker.statusForAccount(
-              acctKey,
-              now,
-            );
-            openCircuitBreakers += cbStatus.openFamilies.length;
-          }
-          if (accountManager?.accountDrain) {
-            const util =
-              typeof accountManager.effectiveQuotaUtilizationReadOnly ===
-              "function"
-                ? accountManager.effectiveQuotaUtilizationReadOnly(
-                    acct,
-                    null,
-                    now,
-                  )
-                : null;
-            if (
-              accountManager.accountDrain.inspect(acct, {
-                threshold,
-                utilization: util,
-                now,
-              }).draining
-            ) {
-              drainingAccounts += 1;
-            }
-          }
+        const { openCircuitBreakers, drainingAccounts } =
+          getOperationalCounts(now);
+        const fleetCapacity = computeFleetCapacity({
+          accountManager,
+          agyAccounts: readAgyAccountsReadOnly(),
+          now,
+        });
+        let promptCache = null;
+        try {
+          promptCache =
+            analyticsStore.query({ range: "24h", now })?.promptCache || null;
+        } catch {
+          promptCache = null;
         }
         res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4" });
         res.end(
           metricsFor(config).render({
             openCircuitBreakers,
             drainingAccounts,
+            promptCache,
+            fleetCapacity,
             alerts: alertEngine.evaluate(),
           }),
         );
@@ -3201,10 +3255,78 @@ export function createProxyServer(
           analyticsStore,
           alertEngine,
           alertNotifier,
+          accountManager,
+          getAgyAccounts: readAgyAccountsReadOnly,
           config,
           invalidateStatusCache,
         })
       ) {
+        return;
+      }
+
+      if (
+        req.method === "POST" &&
+        (normApiPath === "/api/mcp" || normApiPath === "/mcp")
+      ) {
+        if (config.mcp?.enabled === false) {
+          res.writeHead(404, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          });
+          res.end(JSON.stringify({ ok: false, error: "MCP endpoint disabled" }));
+          return;
+        }
+        let rawBody;
+        try {
+          rawBody = await readControlBody(req, MAX_MCP_BODY_BYTES);
+        } catch (err) {
+          const tooLarge = err?.message === "body too large";
+          res.writeHead(tooLarge ? 413 : 400, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: {
+                code: -32600,
+                message: tooLarge
+                  ? "MCP request body exceeds 64 KiB limit"
+                  : "Invalid MCP request body",
+              },
+            }),
+          );
+          return;
+        }
+        let parsedRpc;
+        try {
+          parsedRpc = JSON.parse(rawBody || "");
+        } catch {
+          res.writeHead(400, {
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+          });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: "Parse error: invalid JSON" },
+            }),
+          );
+          return;
+        }
+        const rpcReply = await mcpHandler(parsedRpc);
+        if (rpcReply === null) {
+          res.writeHead(202, { "Cache-Control": "no-store" });
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify(rpcReply));
         return;
       }
 
@@ -6491,6 +6613,13 @@ export function createProxyRequestListener({
       // internal project and branch names to Anthropic for no benefit, so they
       // are dropped with the other proxy-control headers.
       const stripHeaders = usageDimensionHeaderNames(config.proxy);
+      stripHeaders.add("x-agentlb-project");
+      const projectDim =
+        usageDimensions.find((d) => d.name === "project")?.key ||
+        (typeof req.headers["x-agentlb-project"] === "string"
+          ? req.headers["x-agentlb-project"].trim().slice(0, 96)
+          : null) ||
+        null;
 
       if (isAgyModelName(model)) {
         if (entry?.allowedProviders?.length && !entry.allowedProviders.includes('agy')) {
@@ -6538,6 +6667,7 @@ export function createProxyRequestListener({
                   method: req.method,
                   path: req.url,
                   client,
+                  project: projectDim,
                   sessionIdPrefix: sessionId ? String(sessionId).slice(0, 12) : null,
                   provider: "agy",
                   requestedModel: agyMeta.requestedModel ?? model,
@@ -6554,6 +6684,7 @@ export function createProxyRequestListener({
                   cacheReadTokens: agyMeta.usage?.cachedTokens || 0,
                   cacheCreationTokens: 0,
                   failoverCount: agyMeta.failoverCount || 0,
+                  cacheBreak: Boolean((agyMeta.failoverCount || 0) > 0 || agyMeta.failoverReason),
                   failoverReason: agyMeta.failoverReason || null,
                   routingReason: "agy",
                   attempts: agyMeta.attempts || [],
@@ -6937,6 +7068,7 @@ export function createProxyRequestListener({
             method: req.method,
             path: req.url,
             client,
+            project: projectDim,
             sessionIdPrefix: sessionId ? String(sessionId).slice(0, 12) : null,
             provider: ctx.servingProvider || ctx.provider || targetProvider,
             requestedModel: ctx.requestedModel ?? model,
@@ -6951,6 +7083,10 @@ export function createProxyRequestListener({
             cacheReadTokens: ctx.recordedUsage?.cacheReadTokens || 0,
             cacheCreationTokens: ctx.recordedUsage?.cacheCreationTokens || 0,
             failoverCount: Array.isArray(ctx.attempts) ? ctx.attempts.length : 0,
+            cacheBreak: Boolean(
+              (Array.isArray(ctx.attempts) && ctx.attempts.length > 0) ||
+                ctx.failoverReason,
+            ),
             failoverReason: ctx.failoverReason,
             routingReason: ctx.routingReason,
             attempts: Array.isArray(ctx.attempts) ? ctx.attempts : [],
