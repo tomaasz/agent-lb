@@ -44,6 +44,9 @@ data class WidgetSnapshot(
     val draining: Boolean = false,
     val updatedAtMs: Long = 0L,
     val errorText: String? = null,
+    val remaining5hPct: Int? = null,
+    val remaining24hPct: Int? = null,
+    val enabledAccounts: Int = 0,
 )
 
 @Serializable
@@ -270,6 +273,7 @@ data class AgyAccountsResponse(
     val models: List<String> = emptyList(),
     val events: List<AgyEvent> = emptyList(),
     val queue: List<AgyQueueAccount> = emptyList(),
+    val visible: Boolean = true,
 )
 
 @Serializable
@@ -483,11 +487,25 @@ data class AgyLoginSubmitResponse(
 )
 
 @Serializable
+data class ChatModelCatalog(val data: List<ChatModel>)
+
+@Serializable
+data class ChatModel(
+    val id: String,
+    val provider: String = "",
+    val name: String? = null,
+    val visibility: String? = null,
+) {
+    val displayName: String get() = name?.takeIf { it.isNotBlank() } ?: id
+}
+
+@Serializable
 data class TestChatRequest(
     val provider: String,
     val account: String? = null,
     val model: String? = null,
     val message: String,
+    val effort: String? = null,
 )
 
 @Serializable

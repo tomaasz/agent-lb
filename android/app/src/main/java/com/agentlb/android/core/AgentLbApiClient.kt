@@ -7,6 +7,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
@@ -44,9 +47,32 @@ class AgentLbApiClient(
         return json.decodeFromString(body)
     }
 
+    suspend fun fetchChatModels(config: ServerConfig): List<ChatModel> =
+        json.decodeFromString<ChatModelCatalog>(executeAdminRequest(config, "/v1/models")).data
+
     suspend fun fetchAlerts(config: ServerConfig): AlertsResponse {
         val body = executeGet(config, "/api/alerts")
         return json.decodeFromString(body)
+    }
+
+    suspend fun fetchFleetCapacity(config: ServerConfig): FleetCapacity {
+        val body = executeGet(config, "/api/fleet/capacity")
+        return parseFleetCapacity(body)
+    }
+
+    suspend fun fetchPromptCacheSummary(config: ServerConfig): PromptCacheSummary {
+        val body = executeGet(config, "/api/analytics?range=24h")
+        return parsePromptCacheSummary(body)
+    }
+
+    suspend fun fetchSessionRole(config: ServerConfig): String? = try {
+        val body = executeGet(config, "/api/auth/verify")
+        val role = runCatching {
+            json.parseToJsonElement(body).jsonObject["role"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        role?.takeIf { it == "admin" || it == "operator" }
+    } catch (_: Exception) {
+        null
     }
 
     suspend fun fetchInspectorRequests(

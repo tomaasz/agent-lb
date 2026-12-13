@@ -42,10 +42,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.CapacitySeverity
+import com.agentlb.android.core.FleetCapacity
 import com.agentlb.android.core.PoolAccount
+import com.agentlb.android.core.capacityPillText
+import com.agentlb.android.core.capacitySeverity
+import com.agentlb.android.core.tierPillText
 import com.agentlb.android.ui.theme.AgentLbColors
 import kotlin.math.roundToInt
 
@@ -309,10 +317,66 @@ private fun FleetSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (status?.currentByProvider?.codex != null) AgentLbColors.HealthyGreen else AgentLbColors.ErrorRed,
             )
+            FleetCapacityBlock(state.fleetCapacity)
+            state.promptCacheLine?.let { line ->
+                Text(
+                    text = line,
+                    color = AgentLbColors.TextMuted,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (status?.draining == true) {
                 StatusPill("TRYB OPRÓŻNIANIA (DRAIN)", AgentLbColors.WarningAmber)
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FleetCapacityBlock(capacity: FleetCapacity?) {
+    if (capacity == null || capacity.enabledAccounts <= 0) return
+    Text(
+        text = "Pojemność floty",
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = AgentLbColors.TextPrimary,
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        CapacityPill(capacityPillText("5h", capacity.remaining5hPct), capacitySeverity(capacity.remaining5hPct))
+        CapacityPill(capacityPillText("24h", capacity.remaining24hPct), capacitySeverity(capacity.remaining24hPct))
+        capacity.tiers.forEach { tier ->
+            CapacityPill(tierPillText(tier), capacitySeverity(tier.remaining5hPct))
+        }
+    }
+}
+
+@Composable
+private fun CapacityPill(text: String, severity: CapacitySeverity) {
+    val color = when (severity) {
+        CapacitySeverity.OK -> AgentLbColors.HealthyGreen
+        CapacitySeverity.WARN -> AgentLbColors.WarningAmber
+        CapacitySeverity.BAD -> AgentLbColors.ErrorRed
+    }
+    val borderAlpha = if (severity == CapacitySeverity.BAD) 0.45f else 0.40f
+    Surface(
+        color = color.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, color.copy(alpha = borderAlpha)),
+        shape = RoundedCornerShape(4.dp),
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 

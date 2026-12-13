@@ -57,19 +57,49 @@ class FleetMonitorWorker(
             } catch (_: Exception) {
                 null
             }
+            val capacity = try {
+                api.fetchFleetCapacity(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
             val profileId = config.activeProfileId
             if (!widgetOnly && config.backgroundAlertsEnabled) {
                 val previousKeys = store.loadAlertSnapshot(profileId)
                 val newAlerts = FleetAlertEvaluator.diffNewAlerts(alerts, previousKeys)
-                AlertNotifier.notifyNewAlerts(applicationContext, newAlerts)
+                val role = if (newAlerts.size == 1 && (newAlerts[0].key.startsWith("pool:") || newAlerts[0].key.startsWith("agy:"))) {
+                    try {
+                        api.fetchSessionRole(config)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                AlertNotifier.notifyNewAlerts(applicationContext, newAlerts, role)
                 val nextKeys = alerts.mapTo(mutableSetOf()) { it.key }
                 if (serverAlerts == null) {
                     previousKeys.filterTo(nextKeys) { it.startsWith("server:") }
                 }
                 store.saveAlertSnapshot(nextKeys, profileId)
             }
-            AgentLbWidgetProvider.saveAndUpdate(applicationContext, config.serverName, status, agy, serverAlerts)
+            val previous = if (capacity == null) store.loadWidgetSnapshot() else null
+            val built = AgentLbWidgetProvider.buildSnapshot(
+                config.serverName,
+                status,
+                agy,
+                serverAlerts = serverAlerts,
+                capacity = capacity,
+                previous = previous,
+            ).let { snapshot ->
+                if (capacity == null && previous != null) snapshot.copy(updatedAtMs = previous.updatedAtMs) else snapshot
+            }
+            SecureCredentialStore(applicationContext).saveWidgetSnapshot(built)
+            AgentLbWidgetProvider.updateAllWidgets(applicationContext, built)
             Result.success()
         } catch (e: CancellationException) {
             throw e

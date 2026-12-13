@@ -42,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -297,16 +298,19 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                     )
                     AppTab.INSPECTOR -> InspectorScreen(
                         state = state,
-                        onClearAccountFilter = { vm.setInspectorAccountFilter(null) },
+                        onSelectAccount = vm::setInspectorAccountFilter,
                         onRefresh = {
                             vm.refreshNow()
                             vm.refreshInspector(showSpinner = true)
                         },
                     )
-                    AppTab.CHAT -> TestChatScreen(
-                        state = state,
-                        onSend = vm::sendChat,
-                    )
+                    AppTab.CHAT -> key(state.config.activeProfile) {
+                        TestChatScreen(
+                            state = state,
+                            fetchModels = { vm.api.fetchChatModels(state.config) },
+                            onSend = vm::sendChat,
+                        )
+                    }
                     AppTab.SETTINGS -> when (settingsDestination) {
                         SettingsDestination.HOME -> SettingsScreen(
                             state = state,
