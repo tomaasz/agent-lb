@@ -767,6 +767,45 @@
     return null;
   }
 
+  function formatFailoverChainValue(chain) {
+    if (!Array.isArray(chain) || chain.length === 0) return '';
+    return chain.map(function (hop) {
+      if (!hop || typeof hop !== 'object' || !hop.target) return '';
+      return hop.model ? (String(hop.target) + ':' + String(hop.model)) : String(hop.target);
+    }).filter(Boolean).join(', ');
+  }
+
+  function parseFailoverChainInput(raw, prevChain) {
+    var parts = parseCsvList(raw);
+    var prevList = Array.isArray(prevChain) ? prevChain : [];
+    var usedPrev = Object.create(null);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) {
+      var token = parts[i];
+      var sep = token.indexOf(':');
+      var tgt = sep > 0 ? token.slice(0, sep).trim().toLowerCase() : token.toLowerCase();
+      var mdl = sep > 0 ? token.slice(sep + 1).trim() : '';
+      if (!tgt) continue;
+      var entry = mdl ? { target: tgt, model: mdl } : { target: tgt };
+      for (var p = 0; p < prevList.length; p++) {
+        if (usedPrev[p]) continue;
+        var prev = prevList[p];
+        if (!prev || typeof prev !== 'object') continue;
+        var prevTgt = typeof prev.target === 'string' ? prev.target.trim().toLowerCase() : '';
+        var prevMdl = typeof prev.model === 'string' ? prev.model.trim() : '';
+        if (prevTgt === tgt && prevMdl === mdl) {
+          usedPrev[p] = true;
+          if (typeof prev.name === 'string' && prev.name.trim()) entry.name = prev.name.trim();
+          if (Array.isArray(prev.accounts) && prev.accounts.length > 0) entry.accounts = prev.accounts.slice();
+          if (prev.modelMap && typeof prev.modelMap === 'object') entry.modelMap = Object.assign({}, prev.modelMap);
+          break;
+        }
+      }
+      out.push(entry);
+    }
+    return out;
+  }
+
   function populateKeyPolicyFields(name) {
     var entry = findClientKeyByName(name);
     var rp = entry && entry.routingPolicy && typeof entry.routingPolicy === 'object' ? entry.routingPolicy : {};
@@ -787,6 +826,8 @@
     if (keyAccountPoolPicker) keyAccountPoolPicker.refresh();
     if (keyPreferredAccountsPicker) keyPreferredAccountsPicker.refresh();
     setVal('inKeyLatencyWeight', rp.latencyWeight != null ? String(rp.latencyWeight) : '');
+    setVal('selKeyByokSelection', rp.byokSelection || 'priority');
+    setVal('inKeyFailoverChain', formatFailoverChainValue(rp.failoverChain));
     lastKeyPolicyErrors = [];
     renderAlertList(byId('keyPolicyErrors'), 'routingValidationErrors', []);
   }
@@ -967,11 +1008,16 @@
     var accountPool = draftKeyAccountPool.slice();
     var preferredAccounts = draftKeyPreferredAccounts.slice();
     var latencyWeight = readOptionalNumber('inKeyLatencyWeight');
+    var byokSelNode = byId('selKeyByokSelection');
+    var byokSelection = byokSelNode ? String(byokSelNode.value || 'priority').trim().toLowerCase() : 'priority';
+    var failoverChain = parseFailoverChainInput(byId('inKeyFailoverChain') ? byId('inKeyFailoverChain').value : '', prevRp ? prevRp.failoverChain : null);
 
     var rpObj = {};
     if (accountPool.length > 0) rpObj.accountPool = accountPool;
     if (preferredAccounts.length > 0) rpObj.preferredAccounts = preferredAccounts;
     if (latencyWeight !== null) rpObj.latencyWeight = latencyWeight;
+    if (byokSelection && byokSelection !== 'priority') rpObj.byokSelection = byokSelection;
+    if (failoverChain.length > 0) rpObj.failoverChain = failoverChain;
     if (prevRp && Array.isArray(prevRp.fallbackPools) && prevRp.fallbackPools.length > 0) {
       rpObj.fallbackPools = prevRp.fallbackPools;
     }

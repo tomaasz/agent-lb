@@ -6,16 +6,26 @@ import {
   validateSubstitutionPolicy,
   effectiveSubstitutionPolicy,
 } from './model-substitution.js';
+import {
+  ALLOWED_FAILOVER_TARGETS,
+  BYOK_SELECTION_SET,
+  MAX_FAILOVER_HOPS,
+  validateByokPricing,
+} from './byok-routing.js';
+import { PROVIDER_PRESETS, validateByokUpstreamUrl } from './provider.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FALLBACK_PROVIDERS = new Set(['anthropic', 'codex']);
 const ALLOWED_FALLBACK_POOL_KEYS = new Set(['provider', 'accounts', 'name']);
+const ALLOWED_FAILOVER_HOP_KEYS = new Set(['target', 'model', 'modelMap', 'accounts', 'name']);
 const ALLOWED_ROUTING_POLICY_KEYS = new Set([
   'accountPool',
   'preferredAccounts',
   'fallbackPools',
   'fallbackPolicy',
   'latencyWeight',
+  'byokSelection',
+  'failoverChain',
 ]);
 const ALLOWED_CIRCUIT_BREAKER_KEYS = new Set([
   'failureThreshold',
@@ -132,6 +142,67 @@ function validateFallbackPools(pools, label) {
 function validateLatencyWeight(value, label) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_LATENCY_WEIGHT) {
     throw new Error(`${label} must be a finite number between 0 and ${MAX_LATENCY_WEIGHT}`);
+  }
+}
+
+function validateByokSelection(value, label) {
+  if (typeof value !== 'string' || !BYOK_SELECTION_SET.has(value.trim().toLowerCase())) {
+    throw new Error(`${label} must be one of: priority, cheapest, fastest`);
+  }
+}
+
+export function validateFailoverChain(chain, label = 'failoverChain') {
+  if (!Array.isArray(chain)) {
+    throw new Error(`${label} must be an array`);
+  }
+  if (chain.length > MAX_FAILOVER_HOPS) {
+    throw new Error(`${label} supports at most ${MAX_FAILOVER_HOPS} hops`);
+  }
+  const seenPairs = new Set();
+  for (let i = 0; i < chain.length; i++) {
+    const hop = chain[i];
+    const itemLabel = `${label}[${i}]`;
+    assertPlainObject(hop, itemLabel);
+    assertAllowedKeys(hop, ALLOWED_FAILOVER_HOP_KEYS, itemLabel);
+
+    if (typeof hop.target !== 'string' || !hop.target.trim()) {
+      throw new Error(`${itemLabel}.target must be a non-empty string`);
+    }
+    const target = hop.target.trim().toLowerCase();
+    if (!ALLOWED_FAILOVER_TARGETS.has(target)) {
+      throw new Error(`${itemLabel}.target "${target}" is not a supported failover target`);
+    }
+    if (hop.model !== undefined && hop.model !== null) {
+      if (typeof hop.model !== 'string' || !hop.model.trim() || hop.model.length > MAX_NAME_LENGTH) {
+        throw new Error(`${itemLabel}.model must be a non-empty string (<= ${MAX_NAME_LENGTH} chars)`);
+      }
+      if (target !== 'agy' && isAgyModelName(hop.model.trim())) {
+        throw new Error(`${itemLabel}.model cannot target AGY/Gemini model "${hop.model.trim()}" on non-AGY target "${target}"`);
+      }
+    }
+    if (hop.modelMap !== undefined && hop.modelMap !== null) {
+      validateAccountModelMap(hop.modelMap, `${itemLabel}.modelMap`);
+      if (target !== 'agy') {
+        for (const [from, to] of Object.entries(hop.modelMap)) {
+          if (isAgyModelName(to)) {
+            throw new Error(`${itemLabel}.modelMap["${from}"] cannot target AGY/Gemini model "${to}" on non-AGY target "${target}"`);
+          }
+        }
+      }
+    }
+    if (hop.accounts !== undefined && hop.accounts !== null) {
+      validateStringList(hop.accounts, `${itemLabel}.accounts`, { allowEmpty: false });
+    }
+    if (hop.name !== undefined && hop.name !== null) {
+      if (typeof hop.name !== 'string' || !hop.name.trim() || hop.name.length > MAX_NAME_LENGTH) {
+        throw new Error(`${itemLabel}.name must be a non-empty string (<= ${MAX_NAME_LENGTH} chars)`);
+      }
+    }
+    const dedupKey = `${target}::${typeof hop.model === 'string' ? hop.model.trim() : ''}::${Array.isArray(hop.accounts) ? hop.accounts.join(',') : ''}`;
+    if (seenPairs.has(dedupKey)) {
+      throw new Error(`${itemLabel} duplicates an earlier hop (loop prevented)`);
+    }
+    seenPairs.add(dedupKey);
   }
 }
 
@@ -429,6 +500,12 @@ export function validateClientRoutingPolicy(entry, label = 'clientKey') {
     if (rp.latencyWeight !== undefined && rp.latencyWeight !== null) {
       validateLatencyWeight(rp.latencyWeight, `${rpLabel}.latencyWeight`);
     }
+    if (rp.byokSelection !== undefined && rp.byokSelection !== null) {
+      validateByokSelection(rp.byokSelection, `${rpLabel}.byokSelection`);
+    }
+    if (rp.failoverChain !== undefined && rp.failoverChain !== null) {
+      validateFailoverChain(rp.failoverChain, `${rpLabel}.failoverChain`);
+    }
   }
 }
 
@@ -578,6 +655,25 @@ export function validateRoutingPolicies(candidate) {
         if (acct.modelMap !== undefined && acct.modelMap !== null) {
           validateAccountModelMap(acct.modelMap, `config.accounts[${i}].modelMap`);
         }
+        if (acct.preset !== undefined && acct.preset !== null) {
+          if (typeof acct.preset !== 'string' || !Object.hasOwn(PROVIDER_PRESETS, acct.preset.trim().toLowerCase())) {
+            throw new Error(`config.accounts[${i}].preset is unknown`);
+          }
+        }
+        if (acct.allowPrivateUpstream !== undefined && typeof acct.allowPrivateUpstream !== 'boolean') {
+          throw new Error(`config.accounts[${i}].allowPrivateUpstream must be a boolean`);
+        }
+        if (acct.byokPricing !== undefined && acct.byokPricing !== null) {
+          validateByokPricing(acct.byokPricing, `config.accounts[${i}].byokPricing`);
+        }
+        if (acct.upstream !== undefined && acct.upstream !== null && String(acct.upstream).trim() !== '') {
+          const rawUp = String(acct.upstream).trim();
+          const isLegacyLoopback = !acct.preset && acct.allowPrivateUpstream !== false &&
+            /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUp);
+          validateByokUpstreamUrl(rawUp, {
+            allowPrivateUpstream: Boolean(acct.allowPrivateUpstream) || isLegacyLoopback,
+          });
+        }
       }
     }
   }
@@ -600,6 +696,23 @@ function cloneFallbackPools(pools) {
     if (item.provider || item.accounts) out.push(item);
   }
   return out;
+}
+
+function cloneFailoverChain(chain) {
+  if (!Array.isArray(chain)) return [];
+  const out = [];
+  for (const hop of chain) {
+    if (!hop || typeof hop !== 'object') continue;
+    const target = typeof hop.target === 'string' ? hop.target.trim().toLowerCase() : '';
+    if (!ALLOWED_FAILOVER_TARGETS.has(target)) continue;
+    const item = { target };
+    if (typeof hop.name === 'string' && hop.name.trim()) item.name = hop.name.trim();
+    if (typeof hop.model === 'string' && hop.model.trim()) item.model = hop.model.trim();
+    if (hop.modelMap && typeof hop.modelMap === 'object') item.modelMap = { ...hop.modelMap };
+    if (Array.isArray(hop.accounts) && hop.accounts.length > 0) item.accounts = [...hop.accounts];
+    out.push(item);
+  }
+  return out.slice(0, MAX_FAILOVER_HOPS);
 }
 
 function findMatchingRoute(routes, model) {
@@ -672,6 +785,15 @@ export function resolveEffectivePolicy({
     config?.adaptiveDistribution?.latencyWeight ??
     null;
 
+  const byokSelection =
+    typeof keyPolicy?.byokSelection === 'string' && BYOK_SELECTION_SET.has(keyPolicy.byokSelection.trim().toLowerCase())
+      ? keyPolicy.byokSelection.trim().toLowerCase()
+      : 'priority';
+
+  const failoverChain = agyIsolated
+    ? []
+    : (Array.isArray(keyPolicy?.failoverChain) ? cloneFailoverChain(keyPolicy.failoverChain) : []);
+
   const maxRpm = clientEntry?.maxRpm ?? null;
   const maxConcurrentStreams = clientEntry?.maxConcurrentStreams ?? null;
 
@@ -691,6 +813,8 @@ export function resolveEffectivePolicy({
     fallbackPools,
     fallbackPolicy,
     latencyWeight,
+    byokSelection,
+    failoverChain,
     maxRpm,
     maxConcurrentStreams,
     matchedRule,

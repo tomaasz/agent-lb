@@ -168,8 +168,11 @@ import {
   isKnownProvider,
   PROVIDER_PRESETS,
   resolveMappedModel,
+  validateByokUpstreamUrl,
   DEFAULT_PROVIDER,
 } from "./provider.js";
+import { validateByokPricing, resolveFailoverChainHop, MAX_FAILOVER_HOPS } from "./byok-routing.js";
+import { createConnectLookup } from "./vault-1password.js";
 import { forbiddenForwardReason } from "./forward-target.js";
 import { fetchBackendQuota, hasBackendQuota } from "./backend-quota.js";
 import { createEgressGuard } from "./egress-guard.js";
@@ -3898,6 +3901,7 @@ export function createProxyServer(
               upstreamRes = await fetch(upstreamUrl, {
                 method: "POST",
                 headers: reqHeaders,
+                redirect: "manual",
                 body: JSON.stringify(payload),
               });
 
@@ -4198,6 +4202,7 @@ export function createProxyServer(
               upstreamRes = await fetch(upstreamUrl, {
                 method: "POST",
                 headers: reqHeaders,
+                redirect: "manual",
                 body: JSON.stringify(payload),
               });
 
@@ -4761,21 +4766,8 @@ export function createProxyServer(
           ? body.priority
           : parseInt(body?.priority, 10) || 0;
 
-        // 1. API Key (Anthropic, OpenAI/Codex, MWAPI, or custom compatible upstream)
+        // 1. API Key (Anthropic, OpenAI/Codex, MWAPI, BYOK cloud/local presets, or custom upstream)
         if (type === "api" || type === "apikey") {
-          const apiKey =
-            typeof body?.apiKey === "string" ? body.apiKey.trim() : "";
-          if (!apiKey || /[\r\n]/.test(apiKey)) {
-            res.writeHead(400, { "Content-Type": "application/json" });
-            res.end(
-              JSON.stringify({
-                ok: false,
-                error: !apiKey ? 'missing "apiKey"' : 'invalid "apiKey"',
-              }),
-            );
-            return;
-          }
-
           const rawPreset =
             typeof body?.preset === "string"
               ? body.preset.trim().toLowerCase()
@@ -4789,6 +4781,25 @@ export function createProxyServer(
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(
               JSON.stringify({ ok: false, error: `unknown preset "${rawPreset}"` }),
+            );
+            return;
+          }
+
+          const allowPrivateUpstream = Boolean(body?.allowPrivateUpstream);
+          const rawApiKey =
+            typeof body?.apiKey === "string" ? body.apiKey.trim() : "";
+          const apiKey =
+            rawApiKey ||
+            (presetObj && presetObj.requiresApiKey === false && allowPrivateUpstream
+              ? "local-no-key"
+              : "");
+          if (!apiKey || /[\r\n]/.test(apiKey)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: !apiKey ? 'missing "apiKey"' : 'invalid "apiKey"',
+              }),
             );
             return;
           }
@@ -4821,37 +4832,36 @@ export function createProxyServer(
               : presetObj?.upstream || "";
           let normalizedUpstream = null;
           if (rawUpstream) {
-            if (rawUpstream.length > 512 || /[\r\n]/.test(rawUpstream)) {
-              res.writeHead(400, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ ok: false, error: 'invalid "upstream" URL' }));
-              return;
-            }
-            let parsedUpstream;
             try {
-              parsedUpstream = new URL(rawUpstream);
-            } catch {
-              res.writeHead(400, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ ok: false, error: 'invalid "upstream" URL' }));
-              return;
-            }
-            if (
-              parsedUpstream.protocol !== "https:" ||
-              parsedUpstream.username ||
-              parsedUpstream.password ||
-              parsedUpstream.search ||
-              parsedUpstream.hash ||
-              forbiddenForwardReason(parsedUpstream.hostname)
-            ) {
+              normalizedUpstream = validateByokUpstreamUrl(rawUpstream, {
+                allowPrivateUpstream,
+              });
+            } catch (err) {
               res.writeHead(400, { "Content-Type": "application/json" });
               res.end(
                 JSON.stringify({
                   ok: false,
-                  error: '"upstream" must be a public https:// URL without credentials or query string',
+                  error: err?.message || 'invalid "upstream" URL',
                 }),
               );
               return;
             }
-            normalizedUpstream = `${parsedUpstream.origin}${parsedUpstream.pathname.replace(/\/+$/, "")}`;
+          }
+
+          let normalizedByokPricing = null;
+          if (body?.byokPricing !== undefined && body.byokPricing !== null) {
+            try {
+              normalizedByokPricing = validateByokPricing(body.byokPricing, "byokPricing");
+            } catch (err) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err?.message || 'invalid "byokPricing"',
+                }),
+              );
+              return;
+            }
           }
 
           const rawQuotaUrl =
@@ -4990,6 +5000,9 @@ export function createProxyServer(
             ...(rawDefaultModel ? { defaultModel: rawDefaultModel } : {}),
             ...(normalizedModelMap ? { modelMap: normalizedModelMap } : {}),
             ...(normalizedQuotaUrl ? { quotaUrl: normalizedQuotaUrl } : {}),
+            ...(presetObj ? { preset: presetObj.id } : {}),
+            ...(allowPrivateUpstream ? { allowPrivateUpstream: true } : {}),
+            ...(normalizedByokPricing ? { byokPricing: normalizedByokPricing } : {}),
           };
 
           await atomicConfigUpdate((disk) => {
@@ -6851,6 +6864,7 @@ export function createProxyRequestListener({
         requestedModel: model,
         fallbackPolicy: resolvedFallbackPolicy,
         effectivePolicy,
+        blockedModels: Array.isArray(config?.blockedModels) ? config.blockedModels : [],
         clientEntry: req.tcClientEntry,
         clientUsage,
         metrics: metricsFor(config),
@@ -7126,7 +7140,7 @@ export function createProxyRequestListener({
             sessionIdPrefix: sessionId ? String(sessionId).slice(0, 12) : null,
             provider: ctx.servingProvider || ctx.provider || targetProvider,
             requestedModel: ctx.requestedModel ?? model,
-            finalModel: ctx.model ?? model,
+            finalModel: ctx.finalModel || ctx.model || model,
             account: ctx.account,
             accountId: ctx.accountId,
             status: ctx.status ?? res.statusCode ?? 0,
@@ -7487,11 +7501,15 @@ async function relayRaw(req, res, upstream, sx, maxBodyBytes, budget) {
 
 // Upstream error classification and exhaustion helpers extracted to src/upstream-errors.js.
 
-function recordAttemptHop(ctx, { account, provider, status, reason, startedAt }) {
+function recordAttemptHop(ctx, { account, provider, status, reason, startedAt, target, model, hop }) {
   if (!ctx) return;
   if (!Array.isArray(ctx.attempts)) ctx.attempts = [];
   if (reason) ctx.failoverReason = reason;
   if (ctx.attempts.length >= 8) return;
+  const activeHop = ctx.failoverHop || null;
+  const resolvedTarget = target || activeHop?.target || null;
+  const resolvedModel = model || ctx.activeAttemptModel || ctx.model || null;
+  const resolvedHop = Number.isInteger(hop) ? hop : (Number.isInteger(activeHop?.hopIndex) ? activeHop.hopIndex : null);
   ctx.attempts.push({
     account: account?.name || (typeof account === "string" ? account : null),
     provider:
@@ -7502,6 +7520,9 @@ function recordAttemptHop(ctx, { account, provider, status, reason, startedAt })
     durationMs: Number.isFinite(startedAt)
       ? Math.max(0, Math.round(performance.now() - startedAt))
       : null,
+    ...(resolvedTarget ? { target: resolvedTarget } : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedHop != null ? { hop: resolvedHop } : {}),
   });
 }
 
@@ -7562,7 +7583,14 @@ export async function forwardRequest(
   // What this attempt's selection decided beyond which account it returned.
   // Carried on ctx rather than read straight back, because the failover hops
   // below run after an upstream round trip.
-  const selection = {};
+  const selection = {
+    visitedHops: (ctx.visitedFailoverHops ??= new Set()),
+    blockedModels: Array.isArray(ctx.blockedModels) ? ctx.blockedModels : [],
+  };
+  if (hopTo != null && ctx.pendingFailoverHop) {
+    selection.failoverHop = ctx.pendingFailoverHop;
+    ctx.pendingFailoverHop = null;
+  }
   // A pin bypasses selection entirely, so the provider partition has to be
   // enforced here too — otherwise TC_ACCT aimed at a Claude subscription would
   // serve a Codex request from it, sending an OpenAI-shaped body to
@@ -7601,6 +7629,12 @@ export async function forwardRequest(
   if (selection.rolledOff) {
     ctx.rolledOff ??= new Set();
     for (const i of selection.rolledOff) ctx.rolledOff.add(i);
+  }
+  if (selection.failoverHop) {
+    ctx.failoverHop = selection.failoverHop;
+    if (!ctx.failoverReason) ctx.failoverReason = `chain:${selection.failoverHop.target}`;
+  } else {
+    ctx.failoverHop = null;
   }
   if ((pinnedWrongProvider || pinnedWrongGrokModel) && !res.headersSent && !clientGone(res)) {
     // Named plainly: a pin that cannot serve is a configuration mistake, and the
@@ -8036,18 +8070,43 @@ export async function forwardRequest(
     sendBody === body
       ? baseEnvelope
       : createBodyEnvelope(sendBody, effectiveContentType || "application/json");
+  const chainTargetModel =
+    selection.failoverHop?.targetModel && selection.failoverHop.targetModel !== ctx.requestedModel
+      ? selection.failoverHop.targetModel
+      : null;
   const rewritten = rewriteEnvelopeForAccount(
     attemptEnvelope,
     account,
     effectiveUrl,
     effectiveContentType,
-    { capacityFallbackModel: ctx.capacityFallbackModel },
+    { capacityFallbackModel: ctx.capacityFallbackModel || chainTargetModel },
   );
   sendBody = rewritten.body;
 
   const rewrittenModel = rewritten.model || parseRequestModel(sendBody);
+  ctx.activeAttemptModel = rewrittenModel || ctx.model || null;
+  if (rewrittenModel) ctx.finalModel = rewrittenModel;
   if (rewrittenModel) {
     if (
+      Array.isArray(ctx.blockedModels) &&
+      ctx.blockedModels.some((pat) => typeof pat === "string" && pat && modelGlobMatches(pat, rewrittenModel))
+    ) {
+      ctx.status = 403;
+      denyClientPolicy(res, {
+        error: `mapped model "${rewrittenModel}" is blocked by blockedModels policy`,
+      });
+      return;
+    }
+    const effectiveChainModel = chainTargetModel
+      ? resolveMappedModel(chainTargetModel, account.modelMap)
+      : null;
+    const approvedByChain = Boolean(
+      selection.failoverHop &&
+      !isAgyModelName(rewrittenModel) &&
+      (rewrittenModel === chainTargetModel || rewrittenModel === effectiveChainModel),
+    );
+    if (
+      !approvedByChain &&
       !substitutionAllowed(
         ctx.fallbackPolicy,
         ctx.requestedModel,
@@ -8248,6 +8307,27 @@ export async function forwardRequest(
         ctx.isCodexResponsesToOpenAI ||
         ctx.isCodexResponsesToAnthropic ||
         ctx.clientStream !== false;
+      let pinnedUpstreamLookup;
+      if (account.upstream) {
+        const parsedCustomUpstream = new URL(upstreamUrl);
+        const rawHost = parsedCustomUpstream.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        const isLiteralLoopback = rawHost === "127.0.0.1" || rawHost === "::1";
+        try {
+          validateByokUpstreamUrl(account.upstream, {
+            allowPrivateUpstream: Boolean(account.allowPrivateUpstream) || isLiteralLoopback,
+          });
+        } catch (err) {
+          ctx.status = 403;
+          denyClientPolicy(res, {
+            error: err?.message || "forbidden custom upstream URL",
+          });
+          return;
+        }
+        pinnedUpstreamLookup = createConnectLookup({
+          allowPrivateConnect: Boolean(account.allowPrivateUpstream) || isLiteralLoopback,
+          protocol: parsedCustomUpstream.protocol,
+        });
+      }
       upstreamRes = await upstreamFetch(
         upstreamUrl,
         {
@@ -8261,6 +8341,7 @@ export async function forwardRequest(
           signal: ctx.signal,
           body: ["GET", "HEAD"].includes(method) ? undefined : sendBody,
           redirect: "manual",
+          ...(pinnedUpstreamLookup ? { lookup: pinnedUpstreamLookup } : {}),
         },
         sx,
         route,
@@ -8571,19 +8652,48 @@ export async function forwardRequest(
       // hop ctx.rateLimitHopped is set, this branch does not run again for this
       // request, and the sx fresh-IP retry and the inline wait take over —
       // which is the right response to an IP-scoped limit.
-      if (!ctx.rateLimitHopped && retryCount < maxRetries) {
+      const hasRemaining429Chain = Boolean(
+        Array.isArray(ctx.effectivePolicy?.failoverChain) &&
+        ctx.effectivePolicy.failoverChain.length > 0 &&
+        (ctx.visitedFailoverHops?.size || 0) < Math.min(ctx.effectivePolicy.failoverChain.length, MAX_FAILOVER_HOPS),
+      );
+      if ((!ctx.rateLimitHopped || hasRemaining429Chain) && retryCount < maxRetries + MAX_FAILOVER_HOPS) {
         // ctx.rolledOff as well as tried: an account a rollover moved this
         // request off was never sent a request, so it is not in `tried`, and
         // hopping back onto it would reverse that decision one step later.
         // pickAlternate, not getActiveAccount: the hop detours THIS request and
         // must leave the fleet cursor where it is (#286).
-        const alt = accountManager.pickAlternate(
-          new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]),
-          ctx.model,
-          ctx.advisorModel,
-          ctx.provider,
-          ctx.effectivePolicy || null,
-        );
+        const excludeFor429 = new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]);
+        let alt = !ctx.rateLimitHopped
+          ? accountManager.pickAlternate(
+              excludeFor429,
+              ctx.model,
+              ctx.advisorModel,
+              ctx.provider,
+              ctx.effectivePolicy || null,
+            )
+          : null;
+        if (!alt && Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0) {
+          const hopRes = resolveFailoverChainHop({
+            chain: ctx.effectivePolicy.failoverChain,
+            accountManager,
+            policy: ctx.effectivePolicy,
+            exclude: excludeFor429,
+            model: ctx.requestedModel || ctx.model,
+            visitedHops: (ctx.visitedFailoverHops ??= new Set()),
+            blockedModels: Array.isArray(ctx.blockedModels) ? ctx.blockedModels : [],
+          });
+          if (hopRes.matched && !hopRes.agyHop && hopRes.account) {
+            ctx.visitedFailoverHops.add(hopRes.hopIndex);
+            ctx.pendingFailoverHop = {
+              hopIndex: hopRes.hopIndex,
+              target: hopRes.target,
+              targetModel: hopRes.targetModel,
+              hopName: hopRes.hopName,
+            };
+            alt = hopRes.account;
+          }
+        }
         if (alt && !accountManager.isPaused(alt.index)) {
           recordAttemptHop(ctx, {
             account,
@@ -8797,20 +8907,49 @@ export async function forwardRequest(
     // overloaded, not the account, and walking the fleet would just spend every
     // account'"'"'s cache discovering that. After the hop the response goes to the
     // client as it does today, with its own retry-after intact.
+    const hasRemaining5xxChain = Boolean(
+      Array.isArray(ctx.effectivePolicy?.failoverChain) &&
+      ctx.effectivePolicy.failoverChain.length > 0 &&
+      (ctx.visitedFailoverHops?.size || 0) < Math.min(ctx.effectivePolicy.failoverChain.length, MAX_FAILOVER_HOPS),
+    );
     if (
       upstreamRes.status >= 500 &&
       !res.headersSent &&
-      !ctx.serverErrorHopped &&
-      retryCount < maxRetries
+      (!ctx.serverErrorHopped || hasRemaining5xxChain) &&
+      retryCount < maxRetries + MAX_FAILOVER_HOPS
     ) {
       // Same exclusion as the 429 hop, and the same cursor-preserving pick.
-      const alt = accountManager.pickAlternate(
-        new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]),
-        ctx.model,
-        ctx.advisorModel,
-        ctx.provider,
-        ctx.effectivePolicy || null,
-      );
+      const excludeFor5xx = new Set([...ctx.tried, ...(ctx.rolledOff || []), account.index]);
+      let alt = !ctx.serverErrorHopped
+        ? accountManager.pickAlternate(
+            excludeFor5xx,
+            ctx.model,
+            ctx.advisorModel,
+            ctx.provider,
+            ctx.effectivePolicy || null,
+          )
+        : null;
+      if (!alt && Array.isArray(ctx.effectivePolicy?.failoverChain) && ctx.effectivePolicy.failoverChain.length > 0) {
+        const hopRes = resolveFailoverChainHop({
+          chain: ctx.effectivePolicy.failoverChain,
+          accountManager,
+          policy: ctx.effectivePolicy,
+          exclude: excludeFor5xx,
+          model: ctx.requestedModel || ctx.model,
+          visitedHops: (ctx.visitedFailoverHops ??= new Set()),
+          blockedModels: Array.isArray(ctx.blockedModels) ? ctx.blockedModels : [],
+        });
+        if (hopRes.matched && !hopRes.agyHop && hopRes.account) {
+          ctx.visitedFailoverHops.add(hopRes.hopIndex);
+          ctx.pendingFailoverHop = {
+            hopIndex: hopRes.hopIndex,
+            target: hopRes.target,
+            targetModel: hopRes.targetModel,
+            hopName: hopRes.hopName,
+          };
+          alt = hopRes.account;
+        }
+      }
       if (alt && !accountManager.isPaused(alt.index)) {
         bodyHandedOff = true;
         await upstreamRes.body?.cancel();

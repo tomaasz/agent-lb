@@ -1013,6 +1013,51 @@
     if (protoEl) protoEl.value = 'anthropic';
     var mapAllEl = document.getElementById('chkApiKeyMapAll');
     if (mapAllEl) mapAllEl.checked = false;
+    var presetSel = document.getElementById('selApiKeyPreset');
+    if (presetSel) presetSel.value = '';
+    var allowPrivEl = document.getElementById('chkApiKeyAllowPrivate');
+    if (allowPrivEl) allowPrivEl.checked = false;
+  }
+
+  var BYOK_UI_PRESETS = {
+    mwapi: { provider: 'anthropic', upstream: 'https://api.mwapi.dev', quotaUrl: 'https://api.mwapi.dev/usage', authMode: 'bearer', defaultModel: 'claude-sonnet-5', isLocal: false },
+    openrouter: { provider: 'codex', upstream: 'https://openrouter.ai/api', quotaUrl: 'https://openrouter.ai/credits', authMode: 'bearer', defaultModel: 'anthropic/claude-sonnet-4', isLocal: false },
+    deepseek: { provider: 'anthropic', upstream: 'https://api.deepseek.com/anthropic', quotaUrl: 'https://platform.deepseek.com/usage', authMode: 'bearer', defaultModel: 'deepseek-chat', isLocal: false },
+    groq: { provider: 'codex', upstream: 'https://api.groq.com/openai', quotaUrl: '', authMode: 'bearer', defaultModel: 'llama-3.3-70b-versatile', isLocal: false },
+    cerebras: { provider: 'codex', upstream: 'https://api.cerebras.ai', quotaUrl: '', authMode: 'bearer', defaultModel: 'llama-3.3-70b', isLocal: false },
+    ollama: { provider: 'codex', upstream: 'http://127.0.0.1:11434', quotaUrl: '', authMode: 'bearer', defaultModel: 'qwen2.5-coder:32b', isLocal: true },
+    vllm: { provider: 'codex', upstream: 'http://127.0.0.1:8000', quotaUrl: '', authMode: 'bearer', defaultModel: 'default', isLocal: true },
+    lmstudio: { provider: 'codex', upstream: 'http://127.0.0.1:1234', quotaUrl: '', authMode: 'bearer', defaultModel: 'local-model', isLocal: true },
+  };
+
+  function applyApiKeyPresetSelection(presetId) {
+    var preset = presetId && Object.prototype.hasOwnProperty.call(BYOK_UI_PRESETS, presetId) ? BYOK_UI_PRESETS[presetId] : null;
+    var upstreamEl = document.getElementById('inApiKeyUpstream');
+    var authModeEl = document.getElementById('selApiKeyAuthMode');
+    var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
+    var quotaUrlEl = document.getElementById('inApiKeyQuotaUrl');
+    var protoEl = document.getElementById('selApiKeyProtocol');
+    var allowPrivEl = document.getElementById('chkApiKeyAllowPrivate');
+    if (!preset) {
+      if (upstreamEl) upstreamEl.value = '';
+      if (defaultModelEl) defaultModelEl.value = '';
+      if (quotaUrlEl) quotaUrlEl.value = '';
+      if (allowPrivEl) allowPrivEl.checked = false;
+      return;
+    }
+    if (upstreamEl) upstreamEl.value = preset.upstream;
+    if (authModeEl) authModeEl.value = preset.authMode;
+    if (defaultModelEl) defaultModelEl.value = preset.defaultModel;
+    if (quotaUrlEl) quotaUrlEl.value = preset.quotaUrl;
+    if (protoEl) protoEl.value = preset.provider;
+    if (allowPrivEl) allowPrivEl.checked = Boolean(preset.isLocal);
+  }
+
+  var selApiKeyPresetEl = document.getElementById('selApiKeyPreset');
+  if (selApiKeyPresetEl) {
+    selApiKeyPresetEl.addEventListener('change', function () {
+      applyApiKeyPresetSelection(selApiKeyPresetEl.value);
+    });
   }
 
   function doAddApiKey(btn) {
@@ -1021,13 +1066,18 @@
     var prio = parseInt(document.getElementById('inApiKeyPrio').value.trim(), 10) || 0;
     var selected = getSelectedAddProvider();
     var isMwapi = selected === 'mwapi';
+    var presetSel = document.getElementById('selApiKeyPreset');
+    var chosenPreset = isMwapi ? 'mwapi' : ((presetSel && presetSel.value) || '');
+    var presetMeta = chosenPreset && Object.prototype.hasOwnProperty.call(BYOK_UI_PRESETS, chosenPreset) ? BYOK_UI_PRESETS[chosenPreset] : null;
     var protoEl = document.getElementById('selApiKeyProtocol');
     var upstreamEl = document.getElementById('inApiKeyUpstream');
     var authModeEl = document.getElementById('selApiKeyAuthMode');
     var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
     var mapAllEl = document.getElementById('chkApiKeyMapAll');
+    var allowPrivEl = document.getElementById('chkApiKeyAllowPrivate');
     var quotaUrlEl = document.getElementById('inApiKeyQuotaUrl');
-    if (!key) {
+    var allowPrivate = Boolean(allowPrivEl && allowPrivEl.checked);
+    if (!key && !(presetMeta && presetMeta.isLocal && allowPrivate)) {
       note('error', currentLang === 'pl' ? 'Klucz API jest wymagany' : 'API key is required');
       return;
     }
@@ -1035,13 +1085,14 @@
     if (selected === 'grok') {
       payload.preset = 'grok';
     } else {
-      payload.provider = isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : selected;
-      if (isMwapi) payload.preset = 'mwapi';
-      if (upstreamEl && (isMwapi || upstreamEl.value.trim())) payload.upstream = upstreamEl.value.trim();
+      payload.provider = isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : (presetMeta ? presetMeta.provider : selected);
+      if (chosenPreset) payload.preset = chosenPreset;
+      if (allowPrivate) payload.allowPrivateUpstream = true;
+      if (upstreamEl && upstreamEl.value.trim()) payload.upstream = upstreamEl.value.trim();
       if (authModeEl && authModeEl.value) payload.authMode = authModeEl.value;
-      if (defaultModelEl && (isMwapi || defaultModelEl.value.trim())) payload.defaultModel = defaultModelEl.value.trim();
+      if (defaultModelEl && defaultModelEl.value.trim()) payload.defaultModel = defaultModelEl.value.trim();
       if (mapAllEl && mapAllEl.checked) payload.mapAllModels = true;
-      if (quotaUrlEl && (isMwapi || quotaUrlEl.value.trim())) payload.quotaUrl = quotaUrlEl.value.trim();
+      if (quotaUrlEl && quotaUrlEl.value.trim()) payload.quotaUrl = quotaUrlEl.value.trim();
     }
     btn.disabled = true;
     apiCall('/agent-lb/api/accounts/add', 'POST', payload)

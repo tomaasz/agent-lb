@@ -13,7 +13,9 @@
 // re-serialising tool calls, streaming events and cache breakpoints, which is
 // exactly the fidelity loss this proxy exists to avoid.
 
+import net from 'node:net';
 import { modelGlobMatches } from './model.js';
+import { classifyConnectIp, isForbiddenConnectHost } from './vault-provider.js';
 
 /** Providers keyed by the value used in an account's `provider` field. */
 export const PROVIDERS = {
@@ -41,7 +43,7 @@ export const PROVIDERS = {
 
 export const DEFAULT_PROVIDER = 'anthropic';
 
-/** Built-in presets for third-party Anthropic/OpenAI-compatible API providers. */
+/** Built-in presets for third-party Anthropic/OpenAI-compatible API & local BYOK providers. */
 export const PROVIDER_PRESETS = Object.freeze({
   mwapi: Object.freeze({
     id: 'mwapi',
@@ -51,6 +53,93 @@ export const PROVIDER_PRESETS = Object.freeze({
     authMode: 'bearer',
     defaultModel: 'claude-sonnet-5',
     provider: 'anthropic',
+    isLocal: false,
+    requiresApiKey: true,
+    pricingHint: Object.freeze({ input: 3.0, output: 15.0 }),
+  }),
+  openrouter: Object.freeze({
+    id: 'openrouter',
+    label: 'OpenRouter',
+    upstream: 'https://openrouter.ai/api',
+    quotaUrl: 'https://openrouter.ai/credits',
+    authMode: 'bearer',
+    defaultModel: 'anthropic/claude-sonnet-4',
+    provider: 'codex',
+    isLocal: false,
+    requiresApiKey: true,
+    pricingHint: Object.freeze({ input: 3.0, output: 15.0 }),
+  }),
+  deepseek: Object.freeze({
+    id: 'deepseek',
+    label: 'DeepSeek',
+    upstream: 'https://api.deepseek.com/anthropic',
+    quotaUrl: 'https://platform.deepseek.com/usage',
+    authMode: 'bearer',
+    defaultModel: 'deepseek-chat',
+    provider: 'anthropic',
+    isLocal: false,
+    requiresApiKey: true,
+    pricingHint: Object.freeze({ input: 0.27, output: 1.1 }),
+  }),
+  groq: Object.freeze({
+    id: 'groq',
+    label: 'Groq',
+    upstream: 'https://api.groq.com/openai',
+    quotaUrl: null,
+    authMode: 'bearer',
+    defaultModel: 'llama-3.3-70b-versatile',
+    provider: 'codex',
+    isLocal: false,
+    requiresApiKey: true,
+    pricingHint: Object.freeze({ input: 0.59, output: 0.79 }),
+  }),
+  cerebras: Object.freeze({
+    id: 'cerebras',
+    label: 'Cerebras',
+    upstream: 'https://api.cerebras.ai',
+    quotaUrl: null,
+    authMode: 'bearer',
+    defaultModel: 'llama-3.3-70b',
+    provider: 'codex',
+    isLocal: false,
+    requiresApiKey: true,
+    pricingHint: Object.freeze({ input: 0.6, output: 0.6 }),
+  }),
+  ollama: Object.freeze({
+    id: 'ollama',
+    label: 'Ollama (Local / LAN)',
+    upstream: 'http://127.0.0.1:11434',
+    quotaUrl: null,
+    authMode: 'bearer',
+    defaultModel: 'qwen2.5-coder:32b',
+    provider: 'codex',
+    isLocal: true,
+    requiresApiKey: false,
+    pricingHint: Object.freeze({ input: 0.0, output: 0.0 }),
+  }),
+  vllm: Object.freeze({
+    id: 'vllm',
+    label: 'vLLM (Local / LAN)',
+    upstream: 'http://127.0.0.1:8000',
+    quotaUrl: null,
+    authMode: 'bearer',
+    defaultModel: 'default',
+    provider: 'codex',
+    isLocal: true,
+    requiresApiKey: false,
+    pricingHint: Object.freeze({ input: 0.0, output: 0.0 }),
+  }),
+  lmstudio: Object.freeze({
+    id: 'lmstudio',
+    label: 'LM Studio (Local / LAN)',
+    upstream: 'http://127.0.0.1:1234',
+    quotaUrl: null,
+    authMode: 'bearer',
+    defaultModel: 'local-model',
+    provider: 'codex',
+    isLocal: true,
+    requiresApiKey: false,
+    pricingHint: Object.freeze({ input: 0.0, output: 0.0 }),
   }),
   grok: Object.freeze({
     id: 'grok',
@@ -61,6 +150,65 @@ export const PROVIDER_PRESETS = Object.freeze({
     provider: 'codex',
   }),
 });
+
+const UPSTREAM_CTRL_RE = /[\u0000-\u001F\u007F]/;
+
+/**
+ * Validate a BYOK / custom upstream URL fail-closed against SSRF:
+ * - Unconditionally blocks cloud metadata, link-local, unspecified, multicast,
+ *   embedded credentials, query strings, fragments, and control characters.
+ * - By default (`allowPrivateUpstream: false`), requires public `https://`.
+ * - With explicit `allowPrivateUpstream: true` (for Ollama/vLLM/LM Studio/LAN),
+ *   permits loopback/RFC1918/Tailnet/ULA/`.local`/`.internal` over `http://` or
+ *   `https://`, while still refusing plaintext `http://` for public hosts.
+ *
+ * @param {string} rawUrl
+ * @param {{ allowPrivateUpstream?: boolean }} [opts]
+ * @returns {string}
+ */
+export function validateByokUpstreamUrl(rawUrl, { allowPrivateUpstream = false } = {}) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new Error('upstream URL is required');
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length > 512 || UPSTREAM_CTRL_RE.test(trimmed)) {
+    throw new Error('invalid "upstream" URL');
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('invalid "upstream" URL');
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('"upstream" must not contain credentials, query string, or fragment');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isForbiddenConnectHost(host, { allowPrivateConnect: Boolean(allowPrivateUpstream) })) {
+    throw new Error(
+      allowPrivateUpstream
+        ? '"upstream" host is forbidden (cloud metadata / link-local / reserved)'
+        : '"upstream" must be a public https:// URL (enable allowPrivateUpstream for local/LAN hosts)',
+    );
+  }
+  const isHttps = parsed.protocol === 'https:';
+  const isHttp = parsed.protocol === 'http:';
+  if (!isHttps && !isHttp) {
+    throw new Error('"upstream" must use https:// (or private http:// with allowPrivateUpstream)');
+  }
+  if (isHttp) {
+    if (!allowPrivateUpstream) {
+      throw new Error('"upstream" must be a public https:// URL without credentials or query string');
+    }
+    const isPrivateNamed =
+      host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal');
+    const isPrivateIp = net.isIP(host) !== 0 && classifyConnectIp(host) === 'private';
+    if (!isPrivateNamed && !isPrivateIp) {
+      throw new Error('"upstream" refuses plaintext http:// for public hosts');
+    }
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
 
 /** Whether an account uses a static API key (supporting both legacy 'apikey' and 'api-key'). */
 export function isApiKeyAccount(account) {

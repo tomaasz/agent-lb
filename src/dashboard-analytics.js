@@ -787,6 +787,55 @@ export function validateKeyPolicyDraft(draft) {
           errors.push(fbRes.errors[j]);
         }
       }
+      if (rp.byokSelection !== undefined && rp.byokSelection !== null && rp.byokSelection !== '') {
+        var bSel = String(rp.byokSelection).trim().toLowerCase();
+        if (bSel !== 'priority' && bSel !== 'cheapest' && bSel !== 'fastest') {
+          errors.push('routingPolicy.byokSelection must be priority, cheapest, or fastest');
+        }
+      }
+      if (rp.failoverChain !== undefined && rp.failoverChain !== null) {
+        var allowedChainTargets = {
+          anthropic: true,
+          codex: true,
+          agy: true,
+          mwapi: true,
+          openrouter: true,
+          deepseek: true,
+          groq: true,
+          cerebras: true,
+          ollama: true,
+          vllm: true,
+          lmstudio: true,
+        };
+        if (!Array.isArray(rp.failoverChain)) {
+          errors.push('routingPolicy.failoverChain must be an array');
+        } else if (rp.failoverChain.length > 8) {
+          errors.push('routingPolicy.failoverChain supports at most 8 hops');
+        } else {
+          var seenHops = Object.create(null);
+          for (var cIdx = 0; cIdx < rp.failoverChain.length; cIdx++) {
+            var hop = rp.failoverChain[cIdx];
+            if (!hop || typeof hop !== 'object' || Array.isArray(hop)) {
+              errors.push('routingPolicy.failoverChain[' + cIdx + '] must be an object');
+              continue;
+            }
+            var hTarget = typeof hop.target === 'string' ? hop.target.trim().toLowerCase() : '';
+            if (!hTarget || !allowedChainTargets[hTarget]) {
+              errors.push('routingPolicy.failoverChain[' + cIdx + '].target is not supported');
+              continue;
+            }
+            var hModel = typeof hop.model === 'string' ? hop.model.trim() : '';
+            if (hTarget !== 'agy' && hModel && isAgyModelPattern(hModel)) {
+              errors.push('routingPolicy.failoverChain[' + cIdx + '].model cannot target AGY/Gemini on non-AGY target');
+            }
+            var dedup = hTarget + '::' + hModel + '::' + (Array.isArray(hop.accounts) ? hop.accounts.join(',') : '');
+            if (seenHops[dedup]) {
+              errors.push('routingPolicy.failoverChain[' + cIdx + '] duplicates an earlier hop');
+            }
+            seenHops[dedup] = true;
+          }
+        }
+      }
     }
   }
 

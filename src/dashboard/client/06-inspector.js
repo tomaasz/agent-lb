@@ -204,6 +204,12 @@
       if (att.provider && att.provider !== 'unknown') {
         topRow.appendChild(el('span', 'badge', String(att.provider)));
       }
+      if (att.target && att.target !== att.provider) {
+        topRow.appendChild(el('span', 'badge throttled mono', String(att.target)));
+      }
+      if (att.model) {
+        topRow.appendChild(el('span', 'badge mono', String(att.model)));
+      }
       var attStatus = att.status != null ? Number(att.status) : null;
       var attBadgeCls = (attStatus === null || attStatus === 0 || attStatus >= 500)
         ? 'badge bad'

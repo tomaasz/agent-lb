@@ -10,7 +10,7 @@
 //    guarantee a one-token generation; its deadline bounds probe duration.
 
 import { upstreamFetch } from './upstream-fetch.js';
-import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel } from './provider.js';
+import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, validateByokUpstreamUrl } from './provider.js';
 import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
 
@@ -355,6 +355,14 @@ export class FleetHealthChecker {
 
     try {
       signal.throwIfAborted();
+      if (account.upstream) {
+        const rawUp = String(account.upstream).trim();
+        const isLegacyLoopback = !account.preset &&
+          /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i.test(rawUp);
+        validateByokUpstreamUrl(rawUp, {
+          allowPrivateUpstream: Boolean(account.allowPrivateUpstream) || isLegacyLoopback,
+        });
+      }
       if (provider === 'anthropic') {
         const upstreamUrl = `${upstreamFor(account, this.configuredUpstream)}/v1/messages`;
         const model = resolveHealthCheckModel(account, 'claude-haiku-4-5-20251001');
@@ -387,6 +395,7 @@ export class FleetHealthChecker {
         let res = await this.fetchFn(upstreamUrl, {
           method: 'POST',
           signal,
+          redirect: 'manual',
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });
@@ -590,6 +599,7 @@ export class FleetHealthChecker {
         let res = await this.fetchFn(upstreamUrl, {
           method: 'POST',
           signal,
+          redirect: 'manual',
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });

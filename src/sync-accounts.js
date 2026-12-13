@@ -105,6 +105,9 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     mgr.defaultModel = diskAcct.defaultModel || null;
     mgr.quotaUrl = diskAcct.quotaUrl || null;
     mgr.modelMap = diskAcct.modelMap || null;
+    mgr.preset = diskAcct.preset || null;
+    mgr.allowPrivateUpstream = Boolean(diskAcct.allowPrivateUpstream);
+    mgr.byokPricing = diskAcct.byokPricing || null;
     // Mirror onto the memConfig entry: the TUI save stencil rebuilds
     // diskConfig.accounts from config.accounts as `{ ...diskAcct, ...live }`,
     // so a stale key there would win the spread and silently overwrite this
@@ -119,6 +122,9 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
       if (diskAcct.defaultModel) cfgAcct.defaultModel = diskAcct.defaultModel; else delete cfgAcct.defaultModel;
       if (diskAcct.quotaUrl) cfgAcct.quotaUrl = diskAcct.quotaUrl; else delete cfgAcct.quotaUrl;
       if (diskAcct.modelMap) cfgAcct.modelMap = diskAcct.modelMap; else delete cfgAcct.modelMap;
+      if (diskAcct.preset) cfgAcct.preset = diskAcct.preset; else delete cfgAcct.preset;
+      if (diskAcct.allowPrivateUpstream) cfgAcct.allowPrivateUpstream = true; else delete cfgAcct.allowPrivateUpstream;
+      if (diskAcct.byokPricing) cfgAcct.byokPricing = diskAcct.byokPricing; else delete cfgAcct.byokPricing;
       if (diskAcct.maxUsage != null) cfgAcct.maxUsage = diskAcct.maxUsage; else delete cfgAcct.maxUsage;
     }
     // Pick up enable/disable toggles; re-enabling clears a stuck error state.
