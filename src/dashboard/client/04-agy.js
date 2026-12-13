@@ -165,6 +165,7 @@
           renderAgyAccounts(agyData.accounts);
           if (agyRenaming && typeof renderActiveProviders === 'function') renderActiveProviders();
           if (typeof updateTestModelsAndAccounts === 'function') updateTestModelsAndAccounts();
+          if (typeof emitDashboardHook === 'function') emitDashboardHook('accountsUpdated');
           if (accountDetails) accountDetails.refresh();
           if (lastStatus) renderRoutes(lastStatus);
         }

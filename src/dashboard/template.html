@@ -978,7 +978,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           </div>
           <div class="v23-field">
             <label for="inspFilterAccount" data-i18n="inspectorFilterAccount">Konto</label>
-            <input id="inspFilterAccount" type="text" autocomplete="off">
+            <select class="v23-select" id="inspFilterAccount"></select>
           </div>
           <div class="v23-field">
             <label for="inspFilterStatus" data-i18n="inspectorFilterStatus">Status</label>
@@ -1234,12 +1234,18 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                 <input id="inKeyAllowedProviders" type="text" placeholder="anthropic, codex" autocomplete="off">
               </div>
               <div class="v23-field">
-                <label for="inKeyAccountPool" data-i18n="routingKeyAccountPool">Pula kont</label>
-                <input id="inKeyAccountPool" type="text" autocomplete="off">
+                <label for="selKeyAccountPool" data-i18n="routingKeyAccountPool">Pula kont</label>
+                <div class="acct-picker" id="keyAccountPoolPicker">
+                  <div class="acct-picker-chips" id="keyAccountPoolChips"></div>
+                  <select class="v23-select acct-picker-select" id="selKeyAccountPool"></select>
+                </div>
               </div>
               <div class="v23-field">
-                <label for="inKeyPreferredAccounts" data-i18n="routingKeyPreferred">Preferowane konta</label>
-                <input id="inKeyPreferredAccounts" type="text" autocomplete="off">
+                <label for="selKeyPreferredAccounts" data-i18n="routingKeyPreferred">Preferowane konta</label>
+                <div class="acct-picker" id="keyPreferredAccountsPicker">
+                  <div class="acct-picker-chips" id="keyPreferredAccountsChips"></div>
+                  <select class="v23-select acct-picker-select" id="selKeyPreferredAccounts"></select>
+                </div>
               </div>
               <div class="v23-field">
                 <label for="inKeyLatencyWeight" data-i18n="routingRuleLatencyWeight">Waga opóźnień (0–5)</label>
@@ -1275,8 +1281,11 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                 <input id="inTraceSession" type="text" autocomplete="off">
               </div>
               <div class="v23-field">
-                <label for="inTraceExclude" data-i18n="routingTraceExclude">Wykluczone konta</label>
-                <input id="inTraceExclude" type="text" autocomplete="off">
+                <label for="selTraceExclude" data-i18n="routingTraceExclude">Wykluczone konta</label>
+                <div class="acct-picker" id="traceExcludePicker">
+                  <div class="acct-picker-chips" id="traceExcludeChips"></div>
+                  <select class="v23-select acct-picker-select" id="selTraceExclude"></select>
+                </div>
               </div>
             </div>
             <div class="v23-trace-result" id="routeTraceResult"></div>

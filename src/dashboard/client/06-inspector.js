@@ -1,4 +1,4 @@
-/* global apiCall:readonly, buildInspectorQueryString:readonly, clearVolatileSecrets:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, matchesClientInspectorFilter:readonly, note:readonly, pollGeneration:readonly, registerDashboardHook:readonly, setBtnIconLabel:readonly, showKeybox:readonly, summarizeInspectorEvent:readonly, switchMainTab:readonly, t:readonly */
+/* global apiCall:readonly, buildInspectorQueryString:readonly, clearVolatileSecrets:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, matchesClientInspectorFilter:readonly, note:readonly, pollGeneration:readonly, populateAccountSelect:readonly, registerDashboardHook:readonly, setBtnIconLabel:readonly, showKeybox:readonly, summarizeInspectorEvent:readonly, switchMainTab:readonly, t:readonly */
 /* exported startInspectorView, stopInspectorStream, openInspectorFiltered */
   var INSPECTOR_MAX_EVENTS = 500;
   var inspectorSource = null;
@@ -84,6 +84,18 @@
       parts.push(t('inspectorPausedBadge') + ': +' + inspectorPendingWhilePaused.length);
     }
     node.textContent = parts.join(' · ');
+  }
+
+  function populateInspectorAccountSelect(preferredVal) {
+    var sel = document.getElementById('inspFilterAccount');
+    if (!sel || typeof populateAccountSelect !== 'function') return;
+    var val = preferredVal !== undefined ? String(preferredVal || '') : String(sel.value || '');
+    populateAccountSelect(sel, {
+      includeAgy: true,
+      placeholder: t('analyticsFilterAll'),
+      currentValue: val,
+      matchById: true,
+    });
   }
 
   function readInspectorFilters() {
@@ -483,6 +495,7 @@
     inspectorAbort = abort;
 
     var filters = readInspectorFilters();
+    populateInspectorAccountSelect(filters.account);
     var queryFilters = Object.assign({}, filters, { limit: 100 });
     var qs = buildInspectorQueryString(queryFilters);
     var url = '/agent-lb/api/inspector/requests' + (qs ? '?' + qs : '');
@@ -530,6 +543,7 @@
 
   function openInspectorFiltered(opts) {
     var filter = opts && typeof opts === 'object' ? opts : {};
+    populateInspectorAccountSelect(filter.account || '');
     var fieldMap = [
       ['inspFilterModel', filter.model || ''],
       ['inspFilterAccount', filter.account || ''],
@@ -606,7 +620,6 @@
 
     var filterInputIds = [
       'inspFilterModel',
-      'inspFilterAccount',
       'inspFilterStatus',
       'inspFilterMinTtft',
       'inspFilterMinLatency',
@@ -623,6 +636,14 @@
           }
         });
       }
+    }
+
+    var selAcct = document.getElementById('inspFilterAccount');
+    if (selAcct) {
+      populateInspectorAccountSelect('');
+      selAcct.addEventListener('change', function () {
+        applyInspectorFilters();
+      });
     }
 
     var chkFailoverOnly = document.getElementById('inspFilterFailoverOnly');
@@ -657,6 +678,7 @@
   if (typeof registerDashboardHook === 'function') {
     registerDashboardHook('logout', function () {
       inspectorActiveTab = false;
+      populateInspectorAccountSelect('');
       stopInspectorStream(true);
     });
 
@@ -673,9 +695,14 @@
     });
 
     registerDashboardHook('authed', function () {
+      populateInspectorAccountSelect();
       if (inspectorActiveTab && !document.hidden) {
         startInspectorView();
       }
+    });
+
+    registerDashboardHook('accountsUpdated', function () {
+      populateInspectorAccountSelect();
     });
 
     registerDashboardHook('visibility', function (payload) {
@@ -687,6 +714,7 @@
     });
 
     registerDashboardHook('langChange', function () {
+      populateInspectorAccountSelect();
       setInspectorConnBadge(inspectorLastConnState);
       updateInspectorPauseButton();
       updateInspectorStatsSummary();

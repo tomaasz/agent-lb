@@ -2097,6 +2097,55 @@
   .v23-field .v23-select {
     width: 100%;
   }
+  .acct-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .acct-picker-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .acct-picker-chips:empty {
+    display: none;
+  }
+  .acct-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 2px var(--space-2);
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--line);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    max-width: 100%;
+  }
+  .acct-chip-unknown {
+    border-color: var(--warn);
+    color: var(--warn);
+  }
+  .acct-chip-remove {
+    appearance: none;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    cursor: pointer;
+    padding: 0 2px;
+    font-size: var(--fs-sm);
+    line-height: 1;
+    border-radius: var(--radius-xs);
+  }
+  .acct-chip-remove:hover {
+    color: var(--bad);
+  }
+  .acct-picker-select {
+    width: 100%;
+  }
   .v23-field input:focus,
   .v23-field textarea:focus,
   .v23-select:focus {

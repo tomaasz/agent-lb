@@ -1,4 +1,4 @@
-/* global apiCall:readonly, buildSvgAreaPath:readonly, buildSvgBarRects:readonly, buildSvgPolylinePoints:readonly, computeAnalyticsBreakdownRows:readonly, computeChartScale:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, formatChartAxisTime:readonly, lastStatus:readonly, note:readonly, pollGeneration:readonly, registerDashboardHook:readonly, t:readonly */
+/* global agyData:readonly, apiCall:readonly, buildSvgAreaPath:readonly, buildSvgBarRects:readonly, buildSvgPolylinePoints:readonly, computeAnalyticsBreakdownRows:readonly, computeChartScale:readonly, dashboardAuthed:readonly, el:readonly, fmtNum:readonly, formatChartAxisTime:readonly, lastStatus:readonly, note:readonly, pollGeneration:readonly, registerDashboardHook:readonly, t:readonly */
 /* exported startAnalyticsView, stopAnalyticsPolling */
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var ANALYTICS_POLL_MS = 30000;
@@ -134,10 +134,17 @@
     var acctKeys = payload && payload.byAccount && typeof payload.byAccount === 'object'
       ? Object.keys(payload.byAccount)
       : [];
-    if (acctKeys.length === 0 && lastStatus && Array.isArray(lastStatus.accounts)) {
+    if (lastStatus && Array.isArray(lastStatus.accounts)) {
       for (var i = 0; i < lastStatus.accounts.length; i++) {
         var a = lastStatus.accounts[i];
         if (a && a.name) acctKeys.push(String(a.name));
+      }
+    }
+    if (typeof agyData !== 'undefined' && agyData && agyData.visible !== false && agyData.enabled !== false && Array.isArray(agyData.accounts)) {
+      for (var j = 0; j < agyData.accounts.length; j++) {
+        var ga = agyData.accounts[j];
+        var gaLabel = ga && (ga.email || ga.id);
+        if (gaLabel) acctKeys.push(String(gaLabel));
       }
     }
     var clientKeys = payload && payload.byClient && typeof payload.byClient === 'object'
@@ -986,6 +993,12 @@
     registerDashboardHook('langChange', function () {
       if (lastAnalyticsPayload) {
         renderAnalyticsPayload(lastAnalyticsPayload);
+      }
+    });
+
+    registerDashboardHook('accountsUpdated', function () {
+      if (analyticsActiveTab && lastAnalyticsPayload) {
+        populateFilterSelects(lastAnalyticsPayload);
       }
     });
   }
