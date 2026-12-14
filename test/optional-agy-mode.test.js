@@ -151,9 +151,9 @@ describe('Phase 17 optional AGY mode (UX-01)', () => {
     assert.equal(fs.existsSync(accountsPath), false, 'disabled AGY must still never create accountsPath');
   });
 
-  it('dashboard CSS and 04-agy.js collapse AGY column to 2-column grid and stop polling when AGY is hidden/disabled', async () => {
+  it('dashboard CSS and 04-agy.js collapse AGY column and keep Claude, Codex and Grok and stop polling when AGY is hidden/disabled', async () => {
     const html = renderDashboardHtml();
-    assert.match(html, /\.dashboard-grid\.dashboard-grid-no-agy\s*\{[\s\S]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+    assert.match(html, /\.dashboard-grid\.dashboard-grid-no-agy\s*\{[\s\S]*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
     assert.match(html, /\.dashboard-grid\.dashboard-grid-no-agy\s+#colAgy\s*\{\s*display:\s*none;\s*\}/);
 
     const agyModule = fs.readFileSync(path.resolve(import.meta.dirname, '../src/dashboard/client/04-agy.js'), 'utf8');

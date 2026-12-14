@@ -39,6 +39,14 @@ export const PROVIDERS = {
     // apply to a Responses API body.
     rewritesBody: false,
   },
+  grok: {
+    id: 'grok',
+    label: 'Grok',
+    // A logged-in Grok seat spends the subscription proxy, not api.x.ai.
+    // api.x.ai stays the API-key platform (the `grok` preset below).
+    upstream: 'https://cli-chat-proxy.grok.com',
+    rewritesBody: false,
+  },
 };
 
 export const DEFAULT_PROVIDER = 'anthropic';
@@ -216,6 +224,7 @@ export function isApiKeyAccount(account) {
 }
 
 export function isGrokAccount(account) {
+  if (account?.provider === 'grok' && account.type === 'oauth') return true;
   return account?.preset === 'grok' && account.provider === 'codex' && isApiKeyAccount(account);
 }
 
@@ -391,6 +400,13 @@ export function providerForPath(url) {
  */
 export function applyAuthHeaders(headers, account) {
   const provider = providerOf(account);
+  if (provider === 'grok') {
+    headers['authorization'] = `Bearer ${account.credential}`;
+    headers['x-grok-client-version'] = '2.0.15';
+    headers['x-grok-client-identifier'] = 'xai-grok-cli';
+    headers['x-xai-token-auth'] = 'xai-grok-cli';
+    return;
+  }
   if (provider === 'codex') {
     if (isApiKeyAccount(account) && account.authMode === 'x-api-key') {
       headers['x-api-key'] = account.credential;
@@ -418,6 +434,7 @@ export function applyAuthHeaders(headers, account) {
  */
 export function upstreamFor(account, configuredUpstream) {
   if (account?.upstream) return String(account.upstream).replace(/\/+$/, '');
+  if (providerOf(account) === 'grok') return PROVIDERS.grok.upstream;
   if (isGrokAccount(account)) return PROVIDER_PRESETS.grok.upstream;
   const provider = providerOf(account);
   if (provider === 'codex') {

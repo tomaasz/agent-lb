@@ -276,7 +276,7 @@ Access the interactive dashboard at:
 http://your-server:3456/dashboard
 ```
 
-**Grok (xAI)**. In the dashboard, choose **Add Account → Grok (xAI)** and enter an xAI API key. Point an OpenAI-compatible client at `http://your-server:3456/v1` and select a `grok-*` model from the AgentLB model list. In Test Chat, Grok models appear under OpenAI.
+**Grok**. In the dashboard, choose **Add account** in the Grok column and sign in. That stores a Grok subscription account, the same idea as Claude, Codex and AGY — not an xAI API key. Point an OpenAI-compatible client at `http://your-server:3456/v1` and select a `grok-*` model. Those models are served only by signed-in Grok accounts.
 
 ### Dashboard Features:
 

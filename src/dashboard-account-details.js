@@ -230,7 +230,13 @@ export function installAccountDetails({ document, getAccounts, getLanguage, getA
       return;
     }
     const agy = selection.provider === 'agy';
-    const provider = agy ? 'Google Gemini' : selection.provider === 'codex' ? 'OpenAI Codex' : 'Anthropic Claude';
+    const provider = agy
+      ? 'Google Gemini'
+      : selection.provider === 'codex'
+        ? 'OpenAI Codex'
+        : selection.provider === 'grok'
+          ? 'Grok'
+          : 'Anthropic Claude';
     const telemetryPlan = agy ? a.diagnostics?.telemetry?.plan : null;
     const subTs = agy ? (stamp(a.subscription?.updatedAt) || 0) : 0;
     const obsTs = agy ? (stamp(telemetryPlan?.observedAt) || 0) : 0;

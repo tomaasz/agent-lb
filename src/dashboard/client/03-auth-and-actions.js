@@ -1,7 +1,7 @@
-/* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
+/* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, selectTab:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
 /* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
-  var dashboardHooks = { logout: [], authed: [], visibility: [], tabChange: [], bulkSelection: [], langChange: [] };
+  var dashboardHooks = { logout: [], authed: [], visibility: [], tabChange: [], bulkSelection: [], langChange: [], accountsUpdated: [] };
   function registerDashboardHook(name, fn) {
     if (!name || typeof fn !== 'function') return;
     if (!Object.prototype.hasOwnProperty.call(dashboardHooks, name)) dashboardHooks[name] = [];
@@ -637,7 +637,7 @@
       btn.appendChild(svgIcon('clock', 'ico-sm'));
       btn.appendChild(document.createTextNode('...'));
     }
-    var model = provider === 'codex' ? 'gpt-5.6-sol' : 'claude-haiku-4-5-20251001';
+    var model = provider === 'grok' ? '' : (provider === 'codex' ? 'gpt-5.6-sol' : 'claude-haiku-4-5-20251001');
     note('ok', currentLang === 'pl' ? ('Odświeżanie sald i testowanie konta "' + name + '"...') : ('Refreshing quotas and testing account "' + name + '"...'));
 
     function callPost(url, body) {
@@ -1195,7 +1195,7 @@
     var isCodex = selected === 'codex';
     var isMwapi = selected === 'mwapi';
     var isGrok = selected === 'grok';
-    var apiKeyOnly = isMwapi || isGrok;
+    var apiKeyOnly = isMwapi;
 
     var titleEl = document.getElementById('modalAddAccountTitle');
     if (titleEl) {
@@ -1268,12 +1268,42 @@
       }
     }
 
-    ['tabBtnOAuth', 'tabBtnImport', 'tabBtnBrowserOAuth'].forEach(function (id) {
+    ['tabBtnOAuth', 'tabBtnImport', 'tabBtnBrowserOAuth', 'tabBtnApiKey'].forEach(function (id) {
       var tabEl = document.getElementById(id);
-      if (tabEl) tabEl.style.display = apiKeyOnly ? 'none' : '';
+      if (!tabEl) return;
+      if (id === 'tabBtnApiKey') tabEl.style.display = '';
+      else tabEl.style.display = (apiKeyOnly || isGrok) ? 'none' : '';
     });
+    var tabsBar = document.getElementById('addAccountTabs');
+    if (tabsBar) tabsBar.style.display = '';
     var dcBtn = document.getElementById('tabBtnDeviceCode');
-    if (dcBtn) dcBtn.style.display = isCodex ? '' : 'none';
+    if (dcBtn) {
+      dcBtn.style.display = (isCodex || isGrok) ? '' : 'none';
+      dcBtn.textContent = isGrok
+        ? (currentLang === 'pl' ? 'Konto z subskrypcją' : 'Subscription Sign-In')
+        : t('tabBtnDeviceCode');
+    }
+    var deviceHelp = document.getElementById('pDeviceCodeHelp');
+    if (deviceHelp) {
+      deviceHelp.textContent = isGrok
+        ? (currentLang === 'pl'
+          ? 'Kliknij niebieski przycisk. Pojawi się link. Otwórz go i zaloguj się. Hasło zostaje u xAI. Strona może napisać Cursor. To normalne.'
+          : 'Click the blue button. A link will appear. Open it and sign in. The password stays with xAI. The page may say Cursor. That is expected.')
+        : (currentLang === 'pl'
+          ? 'Zaloguj się na konto OpenAI Codex / ChatGPT za pomocą kodu urządzenia. Idealne dla serwerów i sesji SSH bez przeglądarki.'
+          : 'Sign in to OpenAI Codex / ChatGPT with a device code. Useful on servers and SSH sessions without a browser.');
+    }
+    var startDc = document.getElementById('btnStartDeviceCode');
+    if (startDc && !startDc.disabled) {
+      startDc.textContent = isGrok
+        ? (currentLang === 'pl' ? 'Pokaż link logowania' : 'Show the sign-in link')
+        : (currentLang === 'pl' ? 'Rozpocznij logowanie kodem' : 'Start Device Code Login');
+    }
+    if (isGrok) {
+      selectTab('DeviceCode');
+    } else if (!isCodex && document.getElementById('tabContentDeviceCode') && document.getElementById('tabContentDeviceCode').style.display === 'block') {
+      selectTab('ApiKey');
+    }
     if (apiKeyOnly) {
       var apiKeyBtn = document.getElementById('tabBtnApiKey');
       if (apiKeyBtn) apiKeyBtn.click();
@@ -1359,19 +1389,36 @@
 
   function doStartDeviceCode(btn) {
     if (btn) btn.disabled = true;
-    note('ok', currentLang === 'pl' ? 'Inicjowanie logowania kodem urządzenia (Codex)...' : 'Starting device code login (Codex)...');
-    apiCall('/agent-lb/oauth/device-start', 'POST', { provider: 'codex' })
+    var loginProvider = getSelectedAddProvider() === 'grok' ? 'grok' : 'codex';
+    var queueToken = getReloginQueueToken();
+    var deviceHelp = document.getElementById('pDeviceCodeHelp');
+    if (loginProvider === 'grok') {
+      if (btn) btn.textContent = currentLang === 'pl' ? 'Szukam linku...' : 'Looking for the link...';
+      if (deviceHelp) deviceHelp.textContent = currentLang === 'pl'
+        ? 'Szukam linku. Za chwilę pokażę go w tym oknie.'
+        : 'Looking for the link. It will show up in this window.';
+    }
+    note('ok', loginProvider === 'grok'
+      ? (currentLang === 'pl' ? 'Przygotowuję link logowania Grok...' : 'Preparing the Grok sign-in link...')
+      : (currentLang === 'pl' ? 'Inicjowanie logowania kodem urządzenia (Codex)...' : 'Starting device code login (Codex)...'));
+    apiCall('/agent-lb/oauth/device-start', 'POST', { provider: loginProvider })
       .then(function (res) {
         if (btn) btn.disabled = false;
+        if (btn && loginProvider === 'grok') btn.textContent = currentLang === 'pl' ? 'Pokaż link logowania' : 'Show the sign-in link';
         if (!res || !res.ok) {
-          note('error', 'Nie można zainicjować logowania: ' + (res ? res.error : 'nieznany błąd'));
+          var errText = 'Nie można zainicjować logowania: ' + (res ? res.error : 'nieznany błąd');
+          if (deviceHelp && loginProvider === 'grok') deviceHelp.textContent = errText;
+          note('error', errText);
           return;
         }
         pendingDeviceAuthId = res.deviceAuthId;
         var urlEl = document.getElementById('deviceCodeUrl');
-        urlEl.href = res.verificationUrl;
-        urlEl.textContent = res.verificationUrl;
-        document.getElementById('deviceCodeValue').textContent = res.userCode;
+        urlEl.href = res.verificationUrl || '#';
+        urlEl.textContent = res.verificationUrl || (currentLang === 'pl' ? 'Czekam na link...' : 'Waiting for the link...');
+        var codeBlock = document.getElementById('deviceCodeCodeBlock');
+        if (codeBlock) codeBlock.style.display = res.userCode ? '' : 'none';
+        var codeValue = document.getElementById('deviceCodeValue');
+        if (codeValue) codeValue.textContent = res.userCode || '';
         document.getElementById('deviceCodeStep1').style.display = 'none';
         document.getElementById('deviceCodeStep2').style.display = 'block';
         var dcStatus = document.getElementById('deviceCodeStatus');
@@ -1380,7 +1427,9 @@
           dcStatus.appendChild(svgIcon('clock', 'ico-sm'));
           dcStatus.appendChild(document.createTextNode(' ' + (currentLang === 'pl' ? 'Oczekiwanie na zatwierdzenie kodu...' : 'Waiting for code approval...')));
         }
-        note('ok', currentLang === 'pl' ? ('Kod urządzenia: ' + res.userCode + '. Otwórz link i wpisz kod.') : ('Device code: ' + res.userCode + '. Open link and enter the code.'));
+        note('ok', res.userCode
+          ? (currentLang === 'pl' ? ('Kod urządzenia: ' + res.userCode + '. Otwórz link i wpisz kod.') : ('Device code: ' + res.userCode + '. Open link and enter the code.'))
+          : (currentLang === 'pl' ? 'Otwórz link i zaloguj konto Grok.' : 'Open the link and sign in to Grok.'));
 
         var interval = (res.interval || 5) * 1000;
         deviceCodePollTimer = setInterval(function () {
@@ -1388,7 +1437,7 @@
           var prio = parseInt(document.getElementById('inDeviceCodePrio').value.trim(), 10) || 0;
           apiCall('/agent-lb/oauth/device-poll', 'POST', {
             deviceAuthId: pendingDeviceAuthId,
-            userCode: res.userCode,
+            userCode: res.userCode || '',
             name: name,
             priority: prio,
           })
@@ -1401,9 +1450,13 @@
                 document.getElementById('deviceCodeStep1').style.display = 'block';
                 document.getElementById('deviceCodeStep2').style.display = 'none';
                 document.getElementById('inDeviceCodeName').value = '';
-                closeModal('modalAddAccount');
                 pendingDeviceAuthId = null;
                 poll();
+                if (queueToken != null && reloginQueue.active) {
+                  advanceReloginQueue(queueToken);
+                } else {
+                  closeModal('modalAddAccount');
+                }
               } else if (!pollRes.ok) {
                 clearInterval(deviceCodePollTimer);
                 deviceCodePollTimer = null;
@@ -1424,7 +1477,10 @@
       })
       .catch(function (e) {
         if (btn) btn.disabled = false;
-        note('error', (currentLang === 'pl' ? 'Błąd logowania kodem urządzenia: ' : 'Device code login error: ') + e.message);
+        if (btn && loginProvider === 'grok') btn.textContent = currentLang === 'pl' ? 'Pokaż link logowania' : 'Show the sign-in link';
+        var errText = (currentLang === 'pl' ? 'Błąd logowania kodem urządzenia: ' : 'Device code login error: ') + e.message;
+        if (deviceHelp && loginProvider === 'grok') deviceHelp.textContent = errText;
+        note('error', errText);
       });
   }
 
@@ -1438,6 +1494,7 @@
     var dc2 = document.getElementById('deviceCodeStep2');
     if (dc1) dc1.style.display = 'block';
     if (dc2) dc2.style.display = 'none';
+    if (!reloginQueue.advancing && reloginQueue.active) clearReloginQueue(false);
     closeModal('modalAddAccount', { skipOnClose: true });
   });
 
@@ -1509,6 +1566,14 @@
     currentReloginAccount = accountName || '';
     currentReloginPriority = priority != null ? priority : 0;
     currentReloginProvider = provider || 'anthropic';
+    if (currentReloginProvider === 'grok') {
+      openAddAccountModal('grok');
+      var dcName = document.getElementById('inDeviceCodeName');
+      if (dcName) dcName.value = accountName || '';
+      var dcPrio = document.getElementById('inDeviceCodePrio');
+      if (dcPrio) dcPrio.value = priority != null ? String(priority) : '0';
+      return;
+    }
     var isCodex = currentReloginProvider === 'codex';
     var isDeadRefresh = !!(opts && opts.deadRefreshToken);
 
@@ -1767,7 +1832,7 @@
     var elAgentPrompt = document.getElementById('cmdAgentPrompt');
     if (elAgentPrompt) {
       elAgentPrompt.textContent = [
-        'Skonfiguruj ten host pod AgentLB (Claude Code, Codex, jcode w piaskownicy, VS Code' + (includeAgylb ? ', AGY przez agylb' : '') + ') dokładnie według instrukcji z ' + hostUrl + '/agent-prompt.md',
+        'Skonfiguruj ten host pod AgentLB (Claude Code, Codex, Grok, jcode w piaskownicy, VS Code' + (includeAgylb ? ', AGY przez agylb' : '') + ') dokładnie według instrukcji z ' + hostUrl + '/agent-prompt.md',
         '(pobierz ją: curl -fsSL ' + hostUrl + '/agent-prompt.md) i wykonaj wszystkie kroki z weryfikacją.',
         'Nazwa stacji w AgentLB: ' + (name && name !== '__primary__' ? name : '<nazwa stacji>') + '.',
         'Klucz stacji jest w zmiennej środowiskowej AGENT_LB_API_KEY — nigdy nie wypisuj jego wartości.',
@@ -4317,9 +4382,17 @@
     if (rGrok) rGrok.checked = isGrok;
 
     updateAddAccountProviderUI();
+    var dcNameInput = document.getElementById('inDeviceCodeName');
+    if (dcNameInput) dcNameInput.value = '';
+    var dcPrioInput = document.getElementById('inDeviceCodePrio');
+    if (dcPrioInput) dcPrioInput.value = '0';
     document.getElementById('oauthStep1').style.display = 'block';
     document.getElementById('oauthStep2').style.display = 'none';
     openModal('modalAddAccount');
+    if (isGrok) {
+      var grokStart = document.getElementById('btnStartDeviceCode');
+      if (grokStart) grokStart.focus();
+    }
   }
 
   // --- Sequential "Fix all expired" re-login queue (OPS-29-03) ---
@@ -4397,7 +4470,7 @@
       if (reloginQueue.active && current) {
         if (bar.classList) bar.classList.remove('is-hidden');
         if (txt) {
-          var provLabel = current.provider === 'codex' ? 'OpenAI Codex' : (current.provider === 'agy' ? 'AGY' : 'Claude');
+          var provLabel = current.provider === 'codex' ? 'OpenAI Codex' : (current.provider === 'agy' ? 'AGY' : (current.provider === 'grok' ? 'Grok' : 'Claude'));
           txt.textContent = typeof t === 'function'
             ? t('reloginQueueProgress', { pos: reloginQueue.index + 1, total: reloginQueue.items.length, provider: provLabel })
             : ('Queue ' + (reloginQueue.index + 1) + '/' + reloginQueue.items.length + ' (' + provLabel + ')');
@@ -4438,6 +4511,7 @@
     if (closeActiveModal) {
       closeModal('modalRelogin');
       closeModal('modalAgyLogin');
+      closeModal('modalAddAccount');
     }
   }
 
@@ -4451,9 +4525,15 @@
     try {
       if (item.kind === 'agy') {
         closeModal('modalRelogin');
+        closeModal('modalAddAccount');
         if (typeof agyStartLogin === 'function') agyStartLogin(item.email || item.name || '');
+      } else if (item.provider === 'grok') {
+        closeModal('modalRelogin');
+        closeModal('modalAgyLogin');
+        startReLogin(item.name, item.priority, item.provider, { deadRefreshToken: Boolean(item.deadRefreshToken) });
       } else {
         closeModal('modalAgyLogin');
+        closeModal('modalAddAccount');
         startReLogin(item.name, item.priority, item.provider, { deadRefreshToken: Boolean(item.deadRefreshToken) });
       }
       renderReloginQueueBars();
@@ -4519,6 +4599,9 @@
     var b = document.getElementById(id);
     if (b) b.addEventListener('click', function () { openAddAccountModal('codex'); });
   });
+
+  var btnAddGrokCol = document.getElementById('btnAddGrokCol');
+  if (btnAddGrokCol) btnAddGrokCol.addEventListener('click', function () { openAddAccountModal('grok'); });
 
   (function wireViewerUsersAdminUI() {
     var btnToggleForm = document.getElementById('btnToggleAddViewerForm');

@@ -96,6 +96,9 @@
     --provider-agy: #58a6ff;
     --provider-agy-bg: rgba(88, 166, 255, 0.10);
     --provider-agy-border: rgba(88, 166, 255, 0.3);
+    --provider-grok: #f0b429;
+    --provider-grok-bg: rgba(240, 180, 41, 0.10);
+    --provider-grok-border: rgba(240, 180, 41, 0.3);
   }
 
   /* Layer 2: Light theme semantic tokens */
@@ -153,6 +156,9 @@
     --provider-agy: #0550ae;
     --provider-agy-bg: rgba(5, 80, 174, 0.10);
     --provider-agy-border: rgba(5, 80, 174, 0.3);
+    --provider-grok: #9a6700;
+    --provider-grok-bg: rgba(154, 103, 0, 0.10);
+    --provider-grok-border: rgba(154, 103, 0, 0.3);
   }
 
   /* Layer 3: Base reset & typography hierarchy */
@@ -838,16 +844,16 @@
     display: block;
   }
 
-  /* 3-column master accounts grid: Claude | Codex | AGY (Google) */
+  /* Claude | Codex | AGY | Grok */
   .dashboard-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-4);
     align-items: start;
     margin-top: var(--space-2);
   }
   .dashboard-grid.dashboard-grid-no-agy {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .dashboard-grid.dashboard-grid-no-agy #colAgy {
     display: none;
@@ -856,8 +862,11 @@
   #colClaude { grid-column: 1 / 2; min-width: 0; }
   #colCodex { grid-column: 2 / 3; min-width: 0; }
   #colAgy { grid-column: 3 / 4; min-width: 0; }
+  #colGrok { grid-column: 4 / 5; min-width: 0; }
+  .dashboard-grid.dashboard-grid-no-agy #colGrok { grid-column: 3 / 4; }
 
   .col-title.agy { color: var(--provider-agy); }
+  .col-title.grok { color: var(--provider-grok); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }
   .agy-cli-box { margin: 0 0 var(--space-2); border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); background: var(--surface-subtle); font-size: var(--fs-xs); }
   .agy-cli-summary { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); cursor: pointer; color: var(--dim); font-weight: var(--fw-semibold); list-style: none; }
@@ -1038,6 +1047,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: var(--space-2);
     margin-bottom: var(--space-1);
   }
@@ -2816,7 +2826,7 @@
     .header-group { flex-wrap: wrap; }
     .policy-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    #colAgy { grid-column: 1 / -1; }
+    #colClaude, #colCodex, #colAgy, #colGrok { grid-column: auto; }
     .v23-charts-grid { grid-template-columns: 1fr; }
   }
 
@@ -2860,7 +2870,7 @@
     .v23-card-grid { grid-template-columns: 1fr; }
     .dashboard-grid,
     .dashboard-grid.dashboard-grid-no-agy { grid-template-columns: 1fr; }
-    .grid-head-accounts, #colClaude, #colCodex, #colAgy { grid-column: 1 / 2; }
+    .grid-head-accounts, #colClaude, #colCodex, #colAgy, #colGrok { grid-column: 1 / 2; }
   }
 
   @media (max-width: 640px) {

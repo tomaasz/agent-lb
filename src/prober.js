@@ -8,7 +8,9 @@
 // probe reads a zero-spend endpoint and never consumes message quota.
 
 import { fetchUsage } from './oauth.js';
+import { providerOf } from './provider.js';
 import { fetchCodexUsage } from './codex-auth.js';
+import { fetchGrokUsage, isCursorGrokSession } from './grok-auth.js';
 import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 
 // Node's timers take a 32-bit signed delay: anything above 2^31-1 ms is
@@ -22,11 +24,12 @@ function clampInterval(ms) {
 }
 
 export class Prober {
-  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, profileFn = null, backendFn = fetchBackendQuota, timeoutMs = 10_000, log = console.log } = {}) {
+  constructor(accountManager, { intervalMs = 0, probeFn = fetchUsage, codexProbeFn = fetchCodexUsage, grokProbeFn = fetchGrokUsage, profileFn = null, backendFn = fetchBackendQuota, timeoutMs = 10_000, log = console.log } = {}) {
     this.am = accountManager;
     this.intervalMs = clampInterval(intervalMs);
     this.probeFn = probeFn;
     this.codexProbeFn = codexProbeFn;
+    this.grokProbeFn = grokProbeFn;
     this.profileFn = profileFn;
     this.backendFn = backendFn;
     this.timeoutMs = timeoutMs;
@@ -77,7 +80,7 @@ export class Prober {
     this.nextRunAt = this.intervalMs > 0 ? this.lastRunStartedAt + this.intervalMs : null;
     try {
       const accounts = this.am.accounts.filter(account =>
-        this._probeable(account) && (this._isProbeTarget(account) || this._isBackendTarget(account)));
+        this._probeable(account) && (this._isProbeTarget(account) || this._isBackendTarget(account) || this._isGrokTarget(account)));
       await Promise.all(accounts.map(account => this.probeAccount(account)));
     } finally {
       this.lastRunFinishedAt = Date.now();
@@ -97,6 +100,9 @@ export class Prober {
    * this line (warmer.js `_isWarmTarget`); the probe did not.
    */
   _isProbeTarget(account) {
+    // A Grok login is not an Anthropic token. Sending it to /api/oauth/usage
+    // gets a 401, and the forced refresh then paints the account as broken.
+    if (providerOf(account) === 'grok') return false;
     return !!account && account.type === 'oauth' && !!account.credential && !account.upstream;
   }
 
@@ -104,6 +110,14 @@ export class Prober {
    * module decides which; nothing in this file knows one by name. */
   _isBackendTarget(account) {
     return !!account?.credential && hasBackendQuota(account);
+  }
+
+  /** A Grok login has its own weekly pool. It is not an Anthropic probe. */
+  _isGrokTarget(account) {
+    return providerOf(account) === 'grok'
+      && account?.type === 'oauth'
+      && !!account.credential
+      && !account.upstream;
   }
 
   // Only accounts in rotation are probed. A probe forces a token refresh and
@@ -121,6 +135,7 @@ export class Prober {
   }
 
   async probeAccount(account) {
+    if (providerOf(account) === 'grok') return this._probeGrok(account, Date.now());
     const startedAt = Date.now();
     this._recordAccount(account, { status: 'running', startedAt });
     // A third-party backend has no Anthropic usage to read; it publishes its own
@@ -175,6 +190,49 @@ export class Prober {
         finishedAt,
         durationMs: finishedAt - startedAt,
       });
+    }
+  }
+
+  /**
+   * Read one Grok login's plan limit. A failure stays on the probe row.
+   * It does not mark the account broken and it does not call Claude or ChatGPT.
+   */
+  async _probeGrok(account, startedAt) {
+    this._recordAccount(account, { status: 'running', startedAt });
+    const finish = (status, error) => {
+      const finishedAt = Date.now();
+      this._recordAccount(account, {
+        status,
+        error,
+        startedAt,
+        finishedAt,
+        durationMs: finishedAt - startedAt,
+      });
+    };
+    try {
+      await this.am.ensureTokenFresh(account.index);
+      const isCursor = isCursorGrokSession(account);
+      if (isCursor && (!account._grokMint || account.credential !== account._grokMint.accessToken)) {
+        finish('error', 'Grok usage is not ready');
+        return;
+      }
+      const session = isCursor ? (account._grokSession || account.refreshToken) : null;
+      let usage = await this._withTimeout(this.grokProbeFn(session, account.credential));
+      if (usage?.status === 401) {
+        await this.am.ensureTokenFresh(account.index, true);
+        if (!(isCursor && (!account._grokMint || account.credential !== account._grokMint.accessToken))) {
+          const sessionNow = isCursor ? (account._grokSession || account.refreshToken) : null;
+          usage = await this._withTimeout(this.grokProbeFn(sessionNow, account.credential));
+        }
+      }
+      if (!usage || usage.error) {
+        finish(usage?.error ? 'error' : 'timeout', usage?.error || 'probe timed out');
+        return;
+      }
+      this.am.applyGrokUsageData(account.index, usage);
+      finish('ok', null);
+    } catch (err) {
+      finish('error', err?.message || String(err));
     }
   }
 
@@ -248,7 +306,7 @@ export class Prober {
         const status = this.accountStatus.get(account.name);
         return {
           name: account.name,
-          status: (this._isProbeTarget(account) || this._isBackendTarget(account))
+          status: (this._isProbeTarget(account) || this._isBackendTarget(account) || this._isGrokTarget(account))
             ? (status?.status || 'never') : 'not-applicable',
           lastProbedAt: iso(status?.finishedAt),
           startedAt: iso(status?.startedAt),

@@ -1,6 +1,7 @@
 // Availability comes from each enabled account, never from compatibility metadata.
 import { createHash } from 'node:crypto';
 import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor, validateByokUpstreamUrl } from './provider.js';
+import { isCursorGrokSession } from './grok-auth.js';
 import { upstreamFetch } from './upstream-fetch.js';
 import { createConnectLookup } from './vault-1password.js';
 
@@ -34,7 +35,13 @@ export class ProviderModelCatalog {
   }
 
   entries(version) {
-    const accounts = this.accounts().filter(a => !a.disabled && a.credential && ['anthropic', 'codex'].includes(providerOf(a)));
+    const accounts = this.accounts().filter(a => {
+      if (a.disabled || !a.credential) return false;
+      if (!['anthropic', 'codex', 'grok'].includes(providerOf(a))) return false;
+      // Never send a long-lived Cursor session token to cli-chat-proxy.grok.com/v1/models
+      if (isCursorGrokSession(a) && (!a._grokMint || a.credential !== a._grokMint.accessToken)) return false;
+      return true;
+    });
     // Remove old credentials and disabled accounts before reserving cache slots.
     for (const [key, entry] of this.cache) {
       if (!accounts.some(a => identity(a, this.config, entry.version) === key)) this.cache.delete(key);
@@ -174,7 +181,7 @@ export class ProviderModelCatalog {
 
   status(version = DEFAULT_CODEX_MODEL_CLIENT_VERSION) {
     const result = {};
-    for (const provider of ['anthropic', 'codex']) {
+    for (const provider of ['anthropic', 'codex', 'grok']) {
       const entries = this.entries(version).filter(e => providerOf(e.account) === provider);
       result[provider] = {
         stale: entries.some(e => e.fetchedAt !== null && this.now() - e.fetchedAt >= this.ttlMs),

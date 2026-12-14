@@ -42,7 +42,7 @@ Ustal i zanotuj:
 printf 'header = "x-api-key: %s"\n' "$AGENT_LB_API_KEY" | curl -s -K - -o /dev/null -w '%{http_code}\n' __AGENT_LB_URL__/v1/models   # oczekiwane 200
 ```
 
-## Krok 2 — Claude Code i Codex
+## Krok 2 — Claude Code, Codex i Grok
 
 ```bash
 curl -fsSL __AGENT_LB_URL__/setup.sh -o /tmp/alb-setup.sh
@@ -57,6 +57,8 @@ stare `[profiles.codexlb]` w config.toml jest usuwane, bo nowy Codex odrzuca je 
 i `CODEX_LB_API_KEY`. Skrypt **nie** ustawia już globalnie `OPENAI_*` ani `ANTHROPIC_*` (przekierowywały
 na proxy każde narzędzie korzystające z tych SDK), nie zabija procesów Codex i nie instaluje pakietów
 systemowych bez `--install-node`. Kopię zapasową każdego pliku robi tylko raz (`<plik>.bak-agent-lb`).
+Gdy na komputerze jest już program Grok, skrypt dopisuje model `agentlb-grok` (adres stacji + `AGENT_LB_API_KEY`, bez `XAI_API_KEY`).
+Bez własnego logowania zwykłe `grok` idzie przez stację. Gdy plik logowania już jest, konto zostaje, a stacja to `grok -m agentlb-grok`.
 
 Potem:
 - zaktualizuj **każdą** instalację z Kroku 0: dla każdej ścieżki z `type -a claude` uruchom `<ścieżka> update`.

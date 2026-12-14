@@ -11,6 +11,7 @@
 
 import { upstreamFetch } from './upstream-fetch.js';
 import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, validateByokUpstreamUrl } from './provider.js';
+import { isCursorGrokSession } from './grok-auth.js';
 import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
 import { createConnectLookup } from './vault-1password.js';
@@ -324,13 +325,66 @@ export class FleetHealthChecker {
     }
   }
 
+  async _probeGrok(account, signal, startTime) {
+    // No short token yet (the mint failed or has not run). Do not send the
+    // Cursor login to the proxy, and do not paint the account broken for that.
+    if (isCursorGrokSession(account) && (!account._grokMint || account.credential !== account._grokMint.accessToken)) {
+      return {
+        ok: false,
+        status: 0,
+        durationMs: Date.now() - startTime,
+        tokensUsed: 0,
+        error: 'Grok access token is not ready',
+      };
+    }
+    const upstreamUrl = `${upstreamFor(account)}/v1/models`;
+    const reqHeaders = { accept: 'application/json' };
+    applyAuthHeaders(reqHeaders, account);
+    const res = await this.fetchFn(upstreamUrl, {
+      method: 'GET',
+      signal,
+      redirect: 'manual',
+      headers: reqHeaders,
+    });
+    const durationMs = Date.now() - startTime;
+    await res.body?.cancel?.().catch(() => {});
+    if (res.ok) {
+      account.lastError = null;
+      if (account.status === 'error' || account.status === 'auth') account.status = 'active';
+      account.lastTest = {
+        ok: true,
+        status: res.status,
+        timestamp: Date.now(),
+        source: 'auto-health-check',
+      };
+      return { ok: true, status: res.status, durationMs, tokensUsed: 0 };
+    }
+    const reason = res.status === 401 || res.status === 403 ? 'auth' : 'error';
+    const errorMsg = `Grok health check failed (${res.status})`;
+    account.lastError = {
+      reason,
+      status: res.status,
+      error: errorMsg,
+      timestamp: Date.now(),
+    };
+    account.lastTest = {
+      ok: false,
+      status: res.status,
+      reason,
+      error: errorMsg,
+      timestamp: Date.now(),
+      source: 'auto-health-check',
+    };
+    return { ok: false, status: res.status, durationMs, tokensUsed: 0, error: errorMsg, reason };
+  }
+
   async _probeAccount(account, signal) {
     const provider = providerOf(account);
     const startTime = Date.now();
     let tokensUsed = 0;
 
     try {
-      if (account.type === 'oauth' && account.refreshToken) {
+      if (account.type === 'oauth' && (account.refreshToken || isCursorGrokSession(account))) {
         await this.am.ensureTokenFresh(account.index);
       }
     } catch (err) {
@@ -370,6 +424,7 @@ export class FleetHealthChecker {
           protocol: parsedCustom.protocol,
         });
       }
+      if (provider === 'grok') return await this._probeGrok(account, signal, startTime);
       if (provider === 'anthropic') {
         const upstreamUrl = `${upstreamFor(account, this.configuredUpstream)}/v1/messages`;
         const model = resolveHealthCheckModel(account, 'claude-haiku-4-5-20251001');

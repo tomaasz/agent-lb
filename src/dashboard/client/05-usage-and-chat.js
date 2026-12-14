@@ -1,5 +1,5 @@
 /* global accountTokens:readonly, agyData:readonly, apiCall:readonly, cachedClientKeys:readonly, closeModal:readonly, copyQuickCmd:readonly, copyToClipboard:readonly, currentLang:readonly, currentTheme:readonly, deviceCodePollTimer:writable, doAddApiKey:readonly, doAddClientKey:readonly, doAddImportPath:readonly, doAddOAuth:readonly, doCompleteOAuth:readonly, doCompleteReloginOAuth:readonly, doExportRedactedBackup:readonly, doPullSetup:readonly, doStartDeviceCode:readonly, doStartOAuth:readonly, doStartReloginOAuth:readonly, doSubmitReloginImport:readonly, doSubmitReloginJson:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, getSelectedAddProvider:readonly, lastStatus:readonly, modalKeyVisible:writable, modalStationKey:writable, note:readonly, openAddAccountModal:readonly, openModal:readonly, openWorkstationSetup:readonly, poll:readonly, pollGeneration:readonly, primaryAdminKey:writable, primaryKeyMasked:readonly, registerModalDismissHandler:readonly, resetFleetRoutingDefaults:readonly, restartServer:readonly, saveCachedKeys:readonly, selectReloginTab:readonly, selectSetupTab:readonly, setBtnIconLabel:readonly, setCurrentQuickKey:readonly, setLang:readonly, setQuickTab:readonly, setQuickTool:readonly, setSetupAgylbUserChoice:readonly, setStationRelayPermission:readonly, setTheme:readonly, setupStationPolicies:readonly, stationCanUseAgylb:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, toggleDrain:readonly, updateAddAccountProviderUI:readonly, updateFleetRouting:readonly, updateI18nDOM:readonly, updateModalCommands:readonly, updateQuickCmd:readonly */
-/* exported openAccountUsageModal, updateTestModelsAndAccounts */
+/* exported openAccountUsageModal, selectTab, updateTestModelsAndAccounts */
   var bGenericAdd = document.getElementById('btnShowAddAccount');
   if (bGenericAdd) {
     bGenericAdd.addEventListener('click', function () { openAddAccountModal(getSelectedAddProvider()); });
@@ -906,6 +906,9 @@
       : null;
 
     var models = testModels.filter(function (m) { return m.provider === prov && m.visibility !== 'hide' && m.visibility !== 'hidden'; });
+    if (prov === 'grok' && !models.length) {
+      models = [{ id: 'grok-4-1-fast-non-reasoning', name: 'grok-4-1-fast-non-reasoning', provider: 'grok' }];
+    }
     if (prov === 'agy') {
       var modelNames = {};
       models.forEach(function (m) { modelNames[m.id] = m.name || m.id; });

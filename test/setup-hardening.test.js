@@ -280,6 +280,62 @@ test('setup hardening', async t => {
           await fs.rm(home, { recursive: true, force: true });
         }
       });
+
+      await t.test(`${installer.name}: wires Grok through the station key and keeps a personal login`, async () => {
+        const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agent-lb-grok-setup-'));
+        // Host PATH may already contain grok. Detection must follow files in this home.
+        const env = { ...childEnv(home), PATH: '/usr/bin:/bin' };
+        const cfg = path.join(home, '.grok', 'config.toml');
+        try {
+          await installer.run(['--url', proxyUrl, '--key', key], env);
+          await assert.rejects(fs.access(cfg), 'Grok config is not created when Grok is absent');
+
+          await fs.mkdir(path.join(home, '.grok'), { recursive: true });
+          await fs.writeFile(cfg, '[cli]\nchannel = "unified"\n');
+          const wired = await installer.run(['--url', proxyUrl, '--key', key], env);
+          let toml = await fs.readFile(cfg, 'utf8');
+          assert.match(toml, /\[cli\]/);
+          assert.match(toml, /channel = "unified"/);
+          assert.match(toml, /# >>> agentlb-grok >>>/);
+          assert.equal((toml.match(/# >>> agentlb-grok >>>/g) || []).length, 1);
+          assert.match(toml, /\[model\."agentlb-grok"\]/);
+          assert.match(toml, /model = "grok-4\.7"/);
+          assert.ok(toml.includes(`base_url = "${proxyUrl}/v1"`));
+          assert.match(toml, /env_key = "AGENT_LB_API_KEY"/);
+          assert.match(toml, /api_backend = "chat_completions"/);
+          assert.match(toml, /default = "agentlb-grok"/);
+          assert.doesNotMatch(toml, new RegExp(key));
+          assert.match(wired.stdout, /klucza stacji/);
+          const envFile = await fs.readFile(path.join(home, '.config', 'agent-lb.env'), 'utf8');
+          assert.doesNotMatch(envFile, /XAI_API_KEY/);
+          assert.equal((await fs.stat(cfg)).mode & 0o777, 0o600);
+          await installer.run(['--url', proxyUrl, '--key', key], env);
+          toml = await fs.readFile(cfg, 'utf8');
+          assert.equal((toml.match(/# >>> agentlb-grok >>>/g) || []).length, 1, 're-run must not duplicate the Grok block');
+          await installer.run(['--uninstall'], env);
+          toml = await fs.readFile(cfg, 'utf8');
+          assert.match(toml, /channel = "unified"/);
+          assert.doesNotMatch(toml, /agentlb-grok/);
+
+          await fs.writeFile(cfg, '[cli]\nchannel = "unified"\n\n[models]\ndefault = "grok-4.7"\n');
+          await fs.writeFile(path.join(home, '.grok', 'auth.json'), '{"cursor::session":{}}\n', { mode: 0o600 });
+          const kept = await installer.run(['--url', proxyUrl, '--key', key], env);
+          toml = await fs.readFile(cfg, 'utf8');
+          assert.match(toml, /default = "grok-4\.7"/);
+          assert.doesNotMatch(toml, /default = "agentlb-grok"/);
+          assert.match(toml, /\[model\."agentlb-grok"\]/);
+          assert.match(toml, /channel = "unified"/);
+          assert.match(kept.stdout, /zalogowany/);
+          await installer.run(['--uninstall'], env);
+          toml = await fs.readFile(cfg, 'utf8');
+          assert.match(toml, /default = "grok-4\.7"/);
+          assert.match(toml, /channel = "unified"/);
+          assert.doesNotMatch(toml, /agentlb-grok/);
+          assert.equal(JSON.parse(await fs.readFile(path.join(home, '.grok', 'auth.json'), 'utf8'))['cursor::session'] != null, true);
+        } finally {
+          await fs.rm(home, { recursive: true, force: true });
+        }
+      });
     }
 
     await t.test('setup.sh does not mass-kill codex or install system packages silently', async () => {

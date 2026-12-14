@@ -262,7 +262,7 @@ Panel zarządzania dostępny jest pod adresem:
 http://twoj-serwer:3456/dashboard
 ```
 
-**Grok (xAI)**. W panelu wybierz **Dodaj konto → Grok (xAI)** i wpisz klucz API xAI. W zgodnym kliencie ustaw adres `http://twoj-serwer:3456/v1` i wybierz model `grok-*` z listy modeli AgentLB. W panelu Test Chat modele Grok znajdziesz pod OpenAI.
+**Grok**. W panelu, w kolumnie Grok, wybierz **Dodaj konto** i zaloguj się. To konto subskrypcji, tak jak Claude, Codex i AGY — nie klucz API xAI. W zgodnym kliencie ustaw adres `http://twoj-serwer:3456/v1` i wybierz model `grok-*`. Takie modele obsługują tylko zalogowane konta Grok.
 
 ### Możliwości panelu:
 

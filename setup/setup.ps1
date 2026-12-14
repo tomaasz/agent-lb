@@ -195,6 +195,77 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
 	[System.IO.File]::WriteAllText($Path, $Content, $enc)
 }
 
+
+function Set-GrokStationConfig([string]$Url) {
+	$grokHome = Join-Path $env:USERPROFILE '.grok'
+	$cfg = Join-Path $grokHome 'config.toml'
+	$auth = Join-Path $grokHome 'auth.json'
+	$binLocal = Join-Path $env:USERPROFILE '.local\bin\grok.exe'
+	$binGrok = Join-Path $grokHome 'bin\grok.exe'
+	$present = (Get-Command grok -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $binLocal) -or (Test-Path -LiteralPath $binGrok) -or (Test-Path -LiteralPath $cfg) -or (Test-Path -LiteralPath $auth)
+	if (-not $present) { return }
+	$base = $Url.TrimEnd('/') + '/v1'
+	if ($base.IndexOf('"') -ge 0 -or $base.IndexOf('\') -ge 0 -or $base.IndexOf("`r") -ge 0 -or $base.IndexOf("`n") -ge 0) {
+		Say '[Ostrzeżenie] Adres stacji zawiera znak, którego nie wpiszę do konfiguracji Grok.'
+		return
+	}
+	$raw = ''
+	if (Test-Path -LiteralPath $cfg) { $raw = [System.IO.File]::ReadAllText($cfg) }
+	$rest = [regex]::Replace($raw, '(?m)^# >>> agentlb-grok >>>[^\r\n]*\r?\n(?:.*\r?\n)*?# <<< agentlb-grok <<<\r?\n?', '')
+	$login = (Test-Path -LiteralPath $auth) -and ((Get-Item -LiteralPath $auth).Length -gt 2)
+	$current = $null
+	$inModels = $false
+	foreach ($line in ($rest -split '\r?\n')) {
+		if ($line.TrimStart().StartsWith('[')) {
+			if ($inModels) { break }
+			$inModels = ($line.Trim() -eq '[models]')
+			continue
+		}
+		if ($inModels -and $line -match '^\s*default\s*=\s*"([^"]*)"\s*$') {
+			$current = $Matches[1]
+			break
+		}
+	}
+	$own = $login -or (($null -ne $current) -and ($current -ne 'agentlb-grok'))
+	$hasModels = [regex]::IsMatch($rest, '(?m)^\s*\[models\]\s*$')
+	$lines = New-Object System.Collections.Generic.List[string]
+	[void]$lines.Add('# >>> agentlb-grok >>> (zarzadzane przez setup)')
+	if ((-not $own) -and (-not $hasModels)) {
+		[void]$lines.Add('[models]')
+		[void]$lines.Add('default = "agentlb-grok"')
+		[void]$lines.Add('')
+	}
+	[void]$lines.Add('[model."agentlb-grok"]')
+	[void]$lines.Add('model = "grok-4.7"')
+	[void]$lines.Add('base_url = "' + $base + '"')
+	[void]$lines.Add('env_key = "AGENT_LB_API_KEY"')
+	[void]$lines.Add('api_backend = "chat_completions"')
+	[void]$lines.Add('name = "AgentLB"')
+	[void]$lines.Add('# <<< agentlb-grok <<<')
+	[void]$lines.Add('')
+	$block = ($lines -join "`n")
+	$trimmed = $rest.Trim()
+	if ($trimmed) { $body = $trimmed + "`n`n" + $block } else { $body = $block }
+	if (-not $body.EndsWith("`n")) { $body += "`n" }
+	if (-not (Test-Path -LiteralPath $grokHome)) { New-Item -ItemType Directory -Path $grokHome -Force | Out-Null }
+	if ($body -ne $raw) { Write-Utf8NoBom $cfg $body }
+	if ($login) { Say '[OK] Grok jest już zalogowany. Zwykłe grok zostaje Twoje. Przez stację wpisz: grok -m agentlb-grok' }
+	elseif ($own) { Say '[OK] Grok ma już własny model. Przez stację wpisz: grok -m agentlb-grok' }
+	else { Say '[OK] Grok będzie korzystał z klucza stacji. Otwórz nowy terminal i wpisz grok.' }
+	$script:extraApps += 'Grok'
+}
+
+function Remove-GrokStationConfig() {
+	$cfg = Join-Path (Join-Path $env:USERPROFILE '.grok') 'config.toml'
+	if (-not (Test-Path -LiteralPath $cfg)) { return }
+	$raw = [System.IO.File]::ReadAllText($cfg)
+	$cleaned = [regex]::Replace($raw, '(?m)^# >>> agentlb-grok >>>[^\r\n]*\r?\n(?:.*\r?\n)*?# <<< agentlb-grok <<<\r?\n?', '')
+	$cleaned = [regex]::Replace($cleaned, '(?m)^default = "agentlb-grok"\r?\n', '')
+	if (-not $cleaned.Trim()) { Remove-Item -LiteralPath $cfg -Force; return }
+	if (-not $cleaned.EndsWith("`n")) { $cleaned += "`n" }
+	if ($cleaned -ne $raw) { Write-Utf8NoBom $cfg $cleaned }
+}
+
 function Strip-JsonComments([string]$Text) {
 	if (-not $Text) { return '' }
 	$sb = [System.Text.StringBuilder]::new($Text.Length)
@@ -436,6 +507,7 @@ if ($Uninstall) {
 		[Environment]::SetEnvironmentVariable('OPENAI_API_KEY', $null, 'User')
 		[Environment]::SetEnvironmentVariable('AGENT_LB_API_KEY', $null, 'User')
 	} catch { Say '[Uwaga] Nie udało się usunąć zmiennych środowiskowych Windows.' }
+	Remove-GrokStationConfig
 	Say 'Usunięto ustawienia Agent-LB. Plik .credentials.json pozostawiono bez zmian.'
 	exit 0
 }
@@ -1029,6 +1101,8 @@ if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
 		Say "[Uwaga] Nie udało się skonfigurować T3 Code: $($_.Exception.Message)"
 	}
 }
+
+Set-GrokStationConfig $Url
 
 # Sprzątanie przestarzałych elementów ze starszych wersji instalatora (claude-lb)
 $cleanedLegacy = @()

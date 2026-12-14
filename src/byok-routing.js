@@ -142,6 +142,9 @@ export function accountMatchesFailoverTarget(account, target) {
   if (t === 'anthropic' || t === 'codex') {
     return providerOf(account) === t;
   }
+  if (t === 'grok' && providerOf(account) === 'grok') {
+    return true;
+  }
   if (Object.hasOwn(PROVIDER_PRESETS, t)) {
     if (typeof account.preset === 'string' && account.preset.trim().toLowerCase() === t) {
       return true;

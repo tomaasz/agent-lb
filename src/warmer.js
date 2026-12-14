@@ -169,6 +169,7 @@ export class Warmer {
    *    quota for nothing.
    */
   _isWarmCandidate(account) {
+    if ((account.provider || 'anthropic') !== 'anthropic') return false;
     if (account.type !== 'oauth' || !account.credential) return false;
     if (account.upstream) return false;
     if (account.disabled) return false;

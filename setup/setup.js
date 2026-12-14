@@ -1291,6 +1291,7 @@ function uninstallClientSettings() {
       );
     }
   }
+  removeGrokSetup();
   console.log(
     "Usunięto ustawienia Agent-LB. Plik .credentials.json pozostawiono bez zmian.",
   );
@@ -1305,6 +1306,131 @@ function uninstallClientSettings() {
 }
 
 // Timestamped copies (<file>.bak-<ms>) written by earlier installer versions.
+
+const GROK_BLOCK_BEGIN = "# >>> agentlb-grok >>> (zarzadzane przez setup)";
+const GROK_BLOCK_END = "# <<< agentlb-grok <<<";
+
+function grokConfigPath() {
+  return path.join(os.homedir(), ".grok", "config.toml");
+}
+
+function grokPresent() {
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, ".local", "bin", "grok"),
+    path.join(home, ".local", "bin", "grok.exe"),
+    path.join(home, ".grok", "bin", "grok"),
+    path.join(home, ".grok", "bin", "grok.exe"),
+    path.join(home, ".grok", "config.toml"),
+    path.join(home, ".grok", "auth.json"),
+  ];
+  const localApp = process.env.LOCALAPPDATA;
+  if (localApp) candidates.push(path.join(localApp, "grok", "bin", "grok.exe"));
+  return hasCommand("grok") || candidates.some((p) => fs.existsSync(p));
+}
+
+function grokHasLogin() {
+  try {
+    return fs.statSync(path.join(os.homedir(), ".grok", "auth.json")).size > 2;
+  } catch {
+    return false;
+  }
+}
+
+function stripGrokBlock(text) {
+  return String(text || "").replace(
+    /^# >>> agentlb-grok >>>[^\r\n]*\r?\n(?:.*\r?\n)*?# <<< agentlb-grok <<<\r?\n?/gm,
+    "",
+  );
+}
+
+function grokModelsDefault(text) {
+  let inModels = false;
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) {
+      if (inModels) return null;
+      inModels = /^\s*\[models\]\s*$/.test(line);
+      continue;
+    }
+    if (!inModels) continue;
+    const match = /^\s*default\s*=\s*"([^"]*)"\s*$/.exec(line);
+    if (match) return match[1];
+  }
+  return null;
+}
+
+function grokBlock(url, withDefault) {
+  const base = `${String(url).replace(/\/+$/, "")}/v1`;
+  if (/["\\\r\n]/.test(base)) {
+    throw new Error("adres stacji zawiera znak, którego nie wpiszę do konfiguracji Grok");
+  }
+  const lines = [GROK_BLOCK_BEGIN];
+  if (withDefault) {
+    lines.push("[models]", 'default = "agentlb-grok"', "");
+  }
+  lines.push(
+    '[model."agentlb-grok"]',
+    'model = "grok-4.7"',
+    `base_url = "${base}"`,
+    'env_key = "AGENT_LB_API_KEY"',
+    'api_backend = "chat_completions"',
+    'name = "AgentLB"',
+    GROK_BLOCK_END,
+    "",
+  );
+  return lines.join("\n");
+}
+
+function buildGrokToml(original, url, login) {
+  let rest = stripGrokBlock(original).replace(/^\n+/, "");
+  rest = rest.replace(/\n{3,}/g, "\n\n");
+  const current = grokModelsDefault(rest);
+  const ownDefault = login || (current != null && current !== "agentlb-grok");
+  const withDefault = !ownDefault && !/^\s*\[models\]\s*$/m.test(rest);
+  const block = grokBlock(url, withDefault);
+  const body = rest.trim() ? `${rest.replace(/\s*$/, "")}\n\n${block}` : block;
+  return { toml: body.endsWith("\n") ? body : `${body}\n`, ownDefault, login };
+}
+
+function configureGrok(urlStr) {
+  if (!grokPresent()) return false;
+  const cfgPath = grokConfigPath();
+  try {
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true, mode: 0o700 });
+    const original = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+    const built = buildGrokToml(original, urlStr, grokHasLogin());
+    if (built.toml !== original) {
+      if (original) backupPath(cfgPath);
+      writeTextAtomic(cfgPath, built.toml, 0o600);
+    }
+    if (built.login) {
+      console.log("[OK] Grok jest już zalogowany. Zwykłe grok zostaje Twoje. Przez stację wpisz: grok -m agentlb-grok");
+    } else if (built.ownDefault) {
+      console.log("[OK] Grok ma już własny model. Przez stację wpisz: grok -m agentlb-grok");
+    } else {
+      console.log("[OK] Grok będzie korzystał z klucza stacji. Otwórz nowy terminal i wpisz grok.");
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[Ostrzeżenie] Nie udało się skonfigurować Grok: ${err.message}`);
+    return false;
+  }
+}
+
+function removeGrokSetup() {
+  const cfgPath = grokConfigPath();
+  if (!fs.existsSync(cfgPath)) return;
+  const original = fs.readFileSync(cfgPath, "utf8");
+  let next = stripGrokBlock(original).replace(/^default = "agentlb-grok"\r?\n/gm, "");
+  next = next.replace(/\n{3,}/g, "\n\n");
+  if (!next.trim()) {
+    try { fs.unlinkSync(cfgPath); } catch {}
+    return;
+  }
+  if (!next.endsWith("\n")) next += "\n";
+  if (next !== original) writeTextAtomic(cfgPath, next, 0o600);
+}
+
 function legacyBackups() {
   const home = os.homedir();
   const managed = [
@@ -1533,7 +1659,7 @@ function installAgylb() {
 
 async function main() {
   console.log(
-    "=== Konfigurator klienta Agent-LB dla Claude Code, Codex i IDE ===\n",
+    "=== Konfigurator klienta Agent-LB dla Claude Code, Codex, Grok i IDE ===\n",
   );
 
   if (isWsl) {
@@ -1991,6 +2117,7 @@ async function main() {
   const configuredOpenClaw = configureOpenClaw(targetUrl, apiKey);
   const configuredHermes = configureHermes(targetUrl, apiKey);
   const configuredT3Code = configureT3Code(targetUrl, apiKey);
+  const configuredGrok = configureGrok(targetUrl);
   const herdrResult = configureHerdr();
 
   // 10. Sprzątanie przestarzałych plików z wcześniejszych wersji (claude-lb)
@@ -2074,6 +2201,7 @@ async function main() {
   if (configuredAider) extraTools.push("Aider (~/.aider.conf.yml)");
   if (configuredOpenClaw) extraTools.push("OpenClaw (provider 'agentlb')");
   if (configuredHermes) extraTools.push("Hermes Agent (provider 'agentlb')");
+  if (configuredGrok) extraTools.push("Grok (klucz stacji)");
   if (extraTools.length) {
     console.log("✔ Wykryte i skonfigurowane aplikacje: " + extraTools.join(", "));
   }

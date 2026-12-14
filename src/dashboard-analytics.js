@@ -798,6 +798,7 @@ export function validateKeyPolicyDraft(draft) {
           anthropic: true,
           codex: true,
           agy: true,
+          grok: true,
           mwapi: true,
           openrouter: true,
           deepseek: true,

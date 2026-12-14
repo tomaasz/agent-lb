@@ -169,7 +169,7 @@ export function mergeAccountsForSave(configAccounts, managerAccounts, diskAccoun
     const am = managerAccountFor(managerAccounts, a);
     const live = am && ownsInlineToken(a) ? {
       ...a,
-      accessToken: am.credential,
+      accessToken: am._grokSession || am.credential,
       refreshToken: am.refreshToken,
       expiresAt: am.expiresAt,
     } : a;

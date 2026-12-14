@@ -1,5 +1,6 @@
 import { refreshAccessToken, isTokenExpiringSoon, isTokenExpired, formatMoney } from './oauth.js';
 import { providerOf, DEFAULT_PROVIDER, isGrokAccount, isGrokModel, isSubscriptionAccount } from './provider.js';
+import { refreshGrokToken, mintGrokAccessToken, isCursorGrokSession } from './grok-auth.js';
 import { hasBackendQuota } from './backend-quota.js';
 import { refreshCodexToken } from './codex-auth.js';
 import { parseCodexQuota, parseCodexPlanType } from './codex-quota.js';
@@ -119,6 +120,8 @@ function makeAccount(acct, index) {
 
     maxUsage: acct.maxUsage ?? null,
     preset: acct.preset || null,
+    oidcClientId: acct.oidcClientId || null,
+    oidcIssuer: acct.oidcIssuer || null,
     upstream: acct.upstream || null,
     upstreamLabel: acct.upstreamLabel || null,
     authMode: acct.authMode || null,
@@ -168,10 +171,17 @@ function makeAccount(acct, index) {
     // one we hold — see the dead-token guard in ensureTokenFresh.
     _deadRefreshToken: null,
     refreshRejected: false,
+    // Short xAI token minted from a Cursor Grok login. Memory only.
+    _grokMint: null,
+    // The long Cursor login. Saves write this, never the short token.
+    _grokSession: null,
     lastSuccess: acct.lastSuccess || null,
     lastError: acct.lastError || null,
     lastTest: acct.lastTest || null,
   };
+  if (isCursorGrokSession(account)) {
+    account._grokSession = account.refreshToken || account.credential || null;
+  }
   // A refresh token the provider already rejected is rejected again after every
   // restart. Remembering that skips the request and the repeated journal line.
   // A different refresh token (a new login) arrives without this flag.
@@ -201,7 +211,7 @@ function sampleModelFor(route) {
 }
 
 export class AccountManager {
-  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin, quotaPacing } = {}) {
+  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, grokRefreshFn = refreshGrokToken, grokMintFn = mintGrokAccessToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin, quotaPacing } = {}) {
     // Cross-provider fallback when all accounts of a primary provider are exhausted
     this.crossProviderFallback = !!crossProviderFallback;
     this.autoResetCredits = autoResetCredits;
@@ -213,6 +223,8 @@ export class AccountManager {
     // OAuth token refresh.
     this._refreshFn = refreshFn;
     this._codexRefreshFn = codexRefreshFn;
+    this._grokRefreshFn = grokRefreshFn;
+    this._grokMintFn = grokMintFn;
     this.accounts = accounts.map((acct, index) => makeAccount(acct, index));
     this.currentIndex = 0;
     // Session awareness (issue #109). The tracker is always on (passive — it just
@@ -1057,6 +1069,9 @@ export class AccountManager {
   }
 
   getActiveAccount(exclude = null, model = null, advisorModel = null, sessionId = null, provider = DEFAULT_PROVIDER, decision = null, policy = null) {
+    if (isGrokModel(model) && this.accounts.some(a => providerOf(a) === 'grok' && !a.disabled)) {
+      provider = 'grok';
+    }
     // Selection reads this.currentIndex as "where the fleet is". With more than
     // one provider that is a single slot for several fleets, so a request whose
     // provider does not own it borrows the slot for the walk and hands it back.
@@ -1094,7 +1109,7 @@ export class AccountManager {
         account = this._pickActiveAccount(this._excludeOtherProviders(exclude, provider, model), model, advisorModel, sessionId);
       }
 
-      if (!account && !isAgyModelName(model) && !decision?.isFallbackAttempt) {
+      if (!account && !isAgyModelName(model) && !isGrokModel(model) && !decision?.isFallbackAttempt) {
         // 0. Walk per-client ordered Cross-Provider Failover chain (FAIL-31-03).
         if (Array.isArray(policy?.failoverChain) && policy.failoverChain.length > 0) {
           const hopRes = resolveFailoverChainHop({
@@ -1230,6 +1245,9 @@ export class AccountManager {
    * provider partition, the expiry band. Returns the account or null.
    */
   pickAlternate(exclude, model = null, advisorModel = null, provider = DEFAULT_PROVIDER, policy = null) {
+    if (isGrokModel(model) && this.accounts.some(a => providerOf(a) === 'grok' && !a.disabled)) {
+      provider = 'grok';
+    }
     const prevPolicy = this._activeRoutingPolicy;
     this._activeRoutingPolicy = policy || null;
     try {
@@ -1256,7 +1274,8 @@ export class AccountManager {
   _excludeOtherProviders(exclude, provider, model) {
     // Subscription tokens belong to their provider's protocol. The Grok
     // preset shares the Codex protocol but serves only Grok inference.
-    const restrictGrok = model !== undefined && (provider !== 'codex' || !isGrokModel(model));
+    const grokPool = provider === 'grok' || (provider === 'codex' && isGrokModel(model));
+    const restrictGrok = model !== undefined && !grokPool;
     const foreign = this.accounts.filter(a =>
       (providerOf(a) !== provider && isSubscriptionAccount(a)) ||
       (restrictGrok && isGrokAccount(a)),
@@ -4156,6 +4175,37 @@ export class AccountManager {
   }
 
   /**
+   * Store a Grok plan limit. Weekly percent goes on the week bar.
+   * There is no 5-hour session, so unified5h stays empty.
+   */
+  applyGrokUsageData(accountIndex, usage) {
+    const account = this.accounts[accountIndex];
+    if (!account || !usage || usage.error || usage.utilization == null) return;
+    const q = account.quota;
+    if (usage.period === 'monthly') {
+      q.unified7d = null;
+      q.unified7dReset = null;
+      q.backend = {
+        label: 'Limit',
+        utilization: usage.utilization,
+        text: `${Math.round(usage.utilization * 100)}%`,
+      };
+    } else {
+      q.backend = null;
+      q.unified7d = usage.utilization;
+      if (usage.resetAt != null) q.unified7dReset = usage.resetAt;
+    }
+    if (usage.planType) {
+      account.planType = usage.planType;
+      q.planType = usage.planType;
+    }
+    if (account.probing && q.unified7dReset != null) account.probing = false;
+    const pct = Math.round(usage.utilization * 100);
+    console.log(`[AgentLB] Grok usage for "${account.name}": ${pct}% ${usage.period || 'weekly'}`);
+    this._emitStateChange();
+  }
+
+  /**
    * Apply quota and balance learned from ChatGPT wham/usage probe for a Codex account.
    */
   applyCodexUsageData(accountIndex, usage) {
@@ -4433,6 +4483,64 @@ export class AccountManager {
   }
 
   /**
+   * Turn a Cursor Grok login into a short access token.
+   * The login stays in refreshToken and on disk. The short token is memory only.
+   */
+  async _mintGrokAccess(accountIndex, account, force) {
+    const minted = account._grokMint;
+    const fresh = !!(minted
+      && account.credential === minted.accessToken
+      && Number.isFinite(minted.expiresAt)
+      && Date.now() + 60_000 < minted.expiresAt);
+    if (!force && fresh) return;
+    if (force && fresh && account._lastRefreshAt !== null
+        && Date.now() - account._lastRefreshAt < this._forcedRefreshFloorMs) {
+      return;
+    }
+    if (account._refreshPromise) return account._refreshPromise;
+
+    const session = account._grokSession || account.refreshToken;
+    account._refreshPromise = (async () => {
+      console.log(`[AgentLB] Minting Grok access token for account "${account.name}"...`);
+      try {
+        const next = await this._grokMintFn(session);
+        if ((account._grokSession || account.refreshToken) !== session) {
+          console.log(`[AgentLB] Discarding Grok mint for account "${account.name}" — its login was replaced while the mint was in flight`);
+          return;
+        }
+        account._grokSession = session;
+        account._grokMint = next;
+        account.credential = next.accessToken;
+        account._lastRefreshAt = Date.now();
+        account._deadRefreshToken = null;
+        account.refreshRejected = false;
+        if (account.lastError && (account.lastError.reason === 'auth' || account.lastError.reason === 'unauthorized' || account.lastError.reason === 'error')) {
+          account.lastError = null;
+        }
+        if (account.status === 'error' || account.status === 'auth') {
+          account.status = 'active';
+        }
+        account._recoveryFailures = 0;
+        account._recoveryBackoffUntil = null;
+        console.log(`[AgentLB] Grok access token ready for account "${account.name}"`);
+      } catch (err) {
+        console.error(`[AgentLB] Grok sign-in could not be used for "${account.name}": ${err.message}`);
+        if (err.status === 401 || err.status === 403) {
+          account._deadRefreshToken = session;
+          if ((account._grokSession || account.refreshToken) !== session) return;
+          account.status = 'error';
+          account.refreshRejected = true;
+          this._onRefreshRejected?.(accountIndex);
+          console.error(`[AgentLB] Account "${account.name}" needs re-login (Grok sign-in rejected) — run: agentlb login`);
+        }
+      } finally {
+        account._refreshPromise = null;
+      }
+    })();
+    return account._refreshPromise;
+  }
+
+  /**
    * Ensure an OAuth account's token is fresh, refreshing if needed.
    * Pass force=true to refresh regardless of expiry (e.g. after a 401).
    * Concurrent calls for the same account coalesce into a single refresh.
@@ -4471,6 +4579,13 @@ export class AccountManager {
       return;
     }
 
+    // A Cursor session's stored expiry is the long login (about 60 days).
+    // cli-chat-proxy rejects that login, so mint a short token before the
+    // expiry check. Do not send this session to auth.x.ai.
+    if (isCursorGrokSession(account)) {
+      return this._mintGrokAccess(accountIndex, account, force);
+    }
+
     if (!force && !isTokenExpiringSoon(account.expiresAt)) return;
 
     // A forced refresh answers a 401, but 401s arrive in bursts: every request
@@ -4505,9 +4620,12 @@ export class AccountManager {
         // id, so the grant is dispatched by provider. Both return the same
         // { accessToken, refreshToken, expiresAt } shape, which is what lets
         // everything downstream stay provider-agnostic.
-        const newTokens = await (providerOf(account) === 'codex'
+        const refreshOf = providerOf(account);
+        const newTokens = await (refreshOf === 'codex'
           ? this._codexRefreshFn(sent)
-          : this._refreshFn(sent));
+          : refreshOf === 'grok'
+            ? this._grokRefreshFn(sent, { clientId: account.oidcClientId, issuer: account.oidcIssuer })
+            : this._refreshFn(sent));
         if (account.refreshToken !== sent) {
           console.log(`[AgentLB] Discarding refresh result for account "${account.name}" — its tokens were replaced while the refresh was in flight`);
           return;
@@ -4582,6 +4700,16 @@ export class AccountManager {
     const account = this.accounts[accountIndex];
     if (!account || account.type !== 'oauth') return;
 
+    // Reloading the stored Cursor login must not wipe a short token that is
+    // still good, and must not write that short token back to disk.
+    if (account._grokSession && account._grokMint
+        && accessToken === account._grokSession
+        && (!refreshToken || refreshToken === account.refreshToken)) {
+      return;
+    }
+
+    const previousRefresh = account.refreshToken;
+    const previousSession = account._grokSession;
     account.credential = accessToken;
     if (refreshToken) {
       account.refreshToken = refreshToken;
@@ -4589,6 +4717,16 @@ export class AccountManager {
       account.refreshRejected = false;
     } else if (accessToken) {
       account.refreshRejected = false;
+    }
+    if (isCursorGrokSession(account)) {
+      const nextSession = refreshToken || accessToken;
+      if (nextSession && nextSession !== previousSession && nextSession !== previousRefresh) {
+        account._grokMint = null;
+        account._grokSession = nextSession;
+      }
+    } else if (refreshToken && refreshToken !== previousRefresh) {
+      account._grokMint = null;
+      account._grokSession = null;
     }
     account.expiresAt = expiresAt;
     if (account.status === 'error') account.status = 'active';

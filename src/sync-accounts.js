@@ -84,7 +84,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // account (e.g. after disk-side org disambiguation or a `priority` change).
     if (diskAcct.orgUuid && !mgr.orgUuid) mgr.orgUuid = diskAcct.orgUuid;
     if (diskAcct.orgName && !mgr.orgName) mgr.orgName = diskAcct.orgName;
-    for (const field of ['organizationType', 'rateLimitTier', 'seatTier', 'hasClaudeMax', 'hasClaudePro']) {
+    for (const field of ['organizationType', 'rateLimitTier', 'seatTier', 'hasClaudeMax', 'hasClaudePro', 'oidcClientId', 'oidcIssuer']) {
       if (diskAcct[field] != null) mgr[field] = diskAcct[field];
     }
     if (diskAcct.name && mgr.name !== diskAcct.name) mgr.name = diskAcct.name;
@@ -165,7 +165,12 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
       // (e.g. after a TUI import updated the AM before saveConfig wrote to disk)
       const diskIsStaler = !typeChanged && freshCred.expiresAt && mgr.expiresAt &&
         freshCred.expiresAt < mgr.expiresAt;
-      if (changed && !diskIsStaler) {
+      // A Cursor Grok login stays on disk. The short access token lives only
+      // in memory, so a reload that still has that login is not a new credential.
+      const grokSessionHeld = mgr._grokSession
+        && freshCred.accessToken === mgr._grokSession
+        && freshCred.refreshToken === mgr.refreshToken;
+      if (changed && !diskIsStaler && !grokSessionHeld) {
         accountManager.updateAccountTokens(mgr.index, freshCred);
         console.log(`[AgentLB] Refreshed credentials for "${mgr.name}"`);
       }

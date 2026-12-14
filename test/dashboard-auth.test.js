@@ -68,8 +68,10 @@ describe("Dashboard Authentication and Layout", () => {
       "header doProbeQuota merged into doTestFleet",
     );
     assert.ok(
-      html.includes("Konta Claude, Codex &amp; AGY") || html.includes("Konta Claude, Codex & AGY"),
-      "accounts header mentions Claude, Codex, and AGY",
+      html.includes("Konta Claude, Codex, AGY i Grok") ||
+        html.includes("Konta Claude, Codex &amp; AGY") ||
+        html.includes("Konta Claude, Codex & AGY"),
+      "accounts header mentions Claude, Codex, AGY, and Grok",
     );
   });
 

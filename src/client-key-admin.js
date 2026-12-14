@@ -276,7 +276,7 @@ export async function handleClientKeys({
           (v) =>
             typeof v !== "string" ||
             !v.trim() ||
-            (field === "allowedProviders" && !["anthropic", "codex", "agy"].includes(v)),
+            (field === "allowedProviders" && !["anthropic", "codex", "agy", "grok"].includes(v)),
         )
       ) {
         res.writeHead(400, { "Content-Type": "application/json" });
@@ -451,7 +451,7 @@ export async function handleClientKeys({
             typeof v !== "string" ||
             !v.trim() ||
             (field === "allowedProviders" &&
-              !["anthropic", "codex", "agy"].includes(v)),
+              !["anthropic", "codex", "agy", "grok"].includes(v)),
         )
       ) {
         res.writeHead(400);

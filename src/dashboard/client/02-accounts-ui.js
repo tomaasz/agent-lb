@@ -1,4 +1,4 @@
-/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly */
+/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
 /* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker */
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -603,7 +603,7 @@
     }
     btnQuickTest.addEventListener('click', function (e) {
       e.stopPropagation();
-      runQuickAccountTest(a.name, prov, btnQuickTest);
+      runQuickAccountTest(a.name, (a.preset === 'grok' ? 'grok' : prov), btnQuickTest);
     });
     acts.appendChild(btnQuickTest);
 
@@ -625,7 +625,7 @@
         btnRelogin.type = 'button';
         btnRelogin.appendChild(svgIcon('lock', 'ico-sm'));
         btnRelogin.appendChild(document.createTextNode(t('btnRelogin')));
-        btnRelogin.title = (currentLang === 'pl' ? 'Odnów sesję przez ' : 'Renew session via ') + (prov === 'codex' ? 'OpenAI Codex' : 'Claude') + ' OAuth';
+        btnRelogin.title = (currentLang === 'pl' ? 'Odnów sesję przez ' : 'Renew session via ') + (prov === 'codex' ? 'OpenAI Codex' : (prov === 'grok' ? 'Grok' : 'Claude')) + ' OAuth';
         btnRelogin.addEventListener('click', function () { startReLogin(a.name, a.priority, a.provider, { deadRefreshToken: !!a.deadRefreshToken }); });
         acts.appendChild(btnRelogin);
       } else {
@@ -748,8 +748,8 @@
     var qBody = el('div', 'card-body');
     var q = a.quota || {};
     if (q.unified5h != null || q.unified7d != null) {
-      qBody.appendChild(quotaRow(t('quotaSession'), q.unified5h, q.unified5hReset));
-      qBody.appendChild(quotaRow(t('quotaWeekly'), q.unified7d, q.unified7dReset));
+      if (q.unified5h != null) qBody.appendChild(quotaRow(t('quotaSession'), q.unified5h, q.unified5hReset));
+      if (q.unified7d != null) qBody.appendChild(quotaRow(t('quotaWeekly'), q.unified7d, q.unified7dReset));
       scopedWeeklyRows(q).forEach(function (r) { qBody.appendChild(quotaRow(r.label, r.utilization, r.resetAt)); });
     } else if (q.tokensLimit != null && q.tokensRemaining != null) {
       qBody.appendChild(quotaRow(t('quotaTokens'), 1 - q.tokensRemaining / q.tokensLimit, q.resetsAt));
@@ -1274,17 +1274,24 @@
     var accts = (status && Array.isArray(status.accounts)) ? status.accounts : [];
     var claudeAccts = [];
     var codexAccts = [];
+    var grokAccts = [];
     accts.forEach(function (a) {
-      if ((a.provider || '').toLowerCase() === 'codex') codexAccts.push(a);
+      var prov = (a.provider || '').toLowerCase();
+      if (prov === 'codex') codexAccts.push(a);
+      else if (prov === 'grok') grokAccts.push(a);
       else claudeAccts.push(a);
     });
     claudeAccts.sort(function (a, b) { return (a.priority || 0) - (b.priority || 0); });
     codexAccts.sort(function (a, b) { return (a.priority || 0) - (b.priority || 0); });
+    grokAccts.sort(function (a, b) { return (a.priority || 0) - (b.priority || 0); });
 
     var items = [
       { key: 'claude', colId: 'colActiveClaude', dot: 'claude', label: t('activeProviderClaude'), info: buildProviderActiveSummary(status, 'anthropic', claudeAccts) },
       { key: 'codex', colId: 'colActiveCodex', dot: 'codex', label: t('activeProviderCodex'), info: buildProviderActiveSummary(status, 'codex', codexAccts) },
     ];
+    if (grokAccts.length) {
+      items.push({ key: 'grok', colId: 'colActiveGrok', dot: 'ok', label: 'Grok', info: buildProviderActiveSummary(status, 'grok', grokAccts) });
+    }
     if (agyVisible) {
       items.push({ key: 'agy', colId: 'colActiveAgy', dot: 'agy', label: t('activeProviderAgy'), info: buildAgyActiveSummary() });
     } else {
@@ -1326,6 +1333,7 @@
   function renderAccountsGrid(s) {
     var listClaude = document.getElementById('listClaude');
     var listCodex = document.getElementById('listCodex');
+    var listGrok = document.getElementById('listGrok');
     if (!listClaude || !listCodex) return;
 
     if (activeRenameAccount || document.querySelector('.card-rename-input')) {
@@ -1334,20 +1342,22 @@
 
     attachListDropTarget(listClaude);
     attachListDropTarget(listCodex);
+    if (listGrok) attachListDropTarget(listGrok);
 
     listClaude.textContent = '';
     listCodex.textContent = '';
+    if (listGrok) listGrok.textContent = '';
 
     var accts = s.accounts || [];
     var claudeAccts = [];
     var codexAccts = [];
+    var grokAccts = [];
 
     accts.forEach(function (a) {
-      if ((a.provider || '').toLowerCase() === 'codex') {
-        codexAccts.push(a);
-      } else {
-        claudeAccts.push(a);
-      }
+      var prov = (a.provider || '').toLowerCase();
+      if (prov === 'codex') codexAccts.push(a);
+      else if (prov === 'grok') grokAccts.push(a);
+      else claudeAccts.push(a);
     });
 
     // Sort by priority ascending (0 = highest priority)
@@ -1355,6 +1365,9 @@
       return (a.priority || 0) - (b.priority || 0);
     });
     codexAccts.sort(function (a, b) {
+      return (a.priority || 0) - (b.priority || 0);
+    });
+    grokAccts.sort(function (a, b) {
       return (a.priority || 0) - (b.priority || 0);
     });
 
@@ -1393,6 +1406,21 @@
       codexAccts.forEach(function (a, idx) {
         listCodex.appendChild(renderAccount(a, codexCurrent, idx));
       });
+    }
+
+    var countGrok = document.getElementById('countGrok');
+    if (countGrok) {
+      countGrok.textContent = grokAccts.length + (grokAccts.length === 1 ? (currentLang === 'pl' ? ' konto' : ' account') : (currentLang === 'pl' ? ' kont' : ' accounts'));
+    }
+    if (listGrok) {
+      var grokCurrent = resolveProviderActiveAccount(s, 'grok', grokAccts);
+      if (grokAccts.length === 0) {
+        listGrok.appendChild(el('div', 'empty-list-box', currentLang === 'pl' ? 'Brak kont Grok. Kliknij Dodaj konto i zaloguj się.' : 'No Grok accounts yet. Click Add account and sign in.'));
+      } else {
+        grokAccts.forEach(function (a, idx) {
+          listGrok.appendChild(renderAccount(a, grokCurrent, idx));
+        });
+      }
     }
   }
 
@@ -1483,6 +1511,12 @@
     var foot = document.getElementById('foot');
     if (foot) {
       foot.textContent = t('summaryRefreshes', { sec: (POLL_MS / 1000), time: new Date().toLocaleTimeString() });
+    }
+    if (typeof updateTestModelsAndAccounts === 'function') {
+      var chatModal = document.getElementById('modalTestChat');
+      if (chatModal && chatModal.style.display !== 'none') {
+        updateTestModelsAndAccounts();
+      }
     }
     if (typeof emitDashboardHook === 'function') emitDashboardHook('accountsUpdated', s);
   }

@@ -173,6 +173,7 @@ import {
 } from "./provider.js";
 import { validateByokPricing, resolveFailoverChainHop, MAX_FAILOVER_HOPS } from "./byok-routing.js";
 import { createConnectLookup } from "./vault-1password.js";
+import { grokLogins, isCursorGrokSession } from "./grok-auth.js";
 import { forbiddenForwardReason } from "./forward-target.js";
 import { fetchBackendQuota, hasBackendQuota } from "./backend-quota.js";
 import { createEgressGuard } from "./egress-guard.js";
@@ -293,7 +294,10 @@ const pendingOAuthStates = new Map();
 function cleanExpiredOAuthStates() {
   const cutoff = Date.now() - 15 * 60 * 1000;
   for (const [s, data] of pendingOAuthStates.entries()) {
-    if (data.createdAt < cutoff) pendingOAuthStates.delete(s);
+    if (data.createdAt < cutoff) {
+      if (data.type === "grok-login") grokLogins.cancel(s);
+      pendingOAuthStates.delete(s);
+    }
   }
 }
 
@@ -3763,7 +3767,11 @@ export function createProxyServer(
 
         const requestedModel = typeof body?.model === "string" ? body.model.trim() : "";
         let model = requestedModel ||
-          (provider === "codex" ? "gpt-5.6-sol" : "claude-haiku-4-5-20251001");
+          (provider === "grok"
+            ? "grok-4-1-fast-non-reasoning"
+            : provider === "codex"
+              ? "gpt-5.6-sol"
+              : "claude-haiku-4-5-20251001");
 
         // Build list of candidate accounts to try
         let candidates = [];
@@ -3783,9 +3791,9 @@ export function createProxyServer(
           }
           if (isGrokAccount(acc)) {
             model = requestedModel || acc.defaultModel || PROVIDER_PRESETS.grok.defaultModel;
-            if (provider !== "codex" || !isGrokModel(model)) {
+            if ((provider !== "codex" && provider !== "grok") || !isGrokModel(model)) {
               res.writeHead(400, { "Content-Type": "application/json" });
-              res.end(JSON.stringify({ ok: false, error: "Select a Grok model for this xAI account." }));
+              res.end(JSON.stringify({ ok: false, error: "Select a Grok model for this Grok account." }));
               return;
             }
           }
@@ -3793,8 +3801,11 @@ export function createProxyServer(
         } else {
           // Auto mode: find all non-disabled accounts matching provider
           const matching = accountManager.accounts.filter(
-            (a) => !a.disabled && providerOf(a) === provider &&
-              (!(isGrokModel(model) || isGrokAccount(a)) || accountManager._routeAllows(a, model)),
+            (a) => !a.disabled && (
+              (providerOf(a) === provider &&
+                (!(isGrokModel(model) || isGrokAccount(a)) || accountManager._routeAllows(a, model))) ||
+              (isGrokModel(model) && providerOf(a) === "grok" && accountManager._routeAllows(a, model))
+            ),
           );
           // Sort:
           // 1. Healthy first (unavailableReason === null)
@@ -3860,6 +3871,11 @@ export function createProxyServer(
           const startTime = Date.now();
 
           await accountManager.ensureTokenFresh(account.index);
+          if (isCursorGrokSession(account) && (!account._grokMint || account.credential !== account._grokMint.accessToken)) {
+            lastStatus = 503;
+            lastError = "Grok access token is not ready (mint failed)";
+            continue;
+          }
 
           try {
             let upstreamRes;
@@ -4158,11 +4174,14 @@ export function createProxyServer(
                 continue;
               }
             } else {
-              // Codex / OpenAI
-              const isOauth = account.type === "oauth";
-              const upstreamUrl = isOauth
-                ? `${upstreamFor(account)}/backend-api/codex/responses`
-                : `${upstreamFor(account)}/v1/chat/completions`;
+              // Codex / OpenAI / Grok
+              const grokChat = isGrokAccount(account);
+              const isOauth = account.type === "oauth" && !grokChat;
+              const upstreamUrl = grokChat
+                ? `${upstreamFor(account)}/v1/chat/completions`
+                : isOauth
+                  ? `${upstreamFor(account)}/backend-api/codex/responses`
+                  : `${upstreamFor(account)}/v1/chat/completions`;
 
               const reqHeaders = {
                 "content-type": "application/json",
@@ -5425,6 +5444,30 @@ export function createProxyServer(
           return;
         }
         const provider = body?.provider || "codex";
+        if (provider === "grok") {
+          try {
+            const started = await grokLogins.start();
+            pendingOAuthStates.set(started.loginId, {
+              createdAt: Date.now(),
+              provider: "grok",
+              type: "grok-login",
+              expiresAt: started.expiresAt,
+            });
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              ok: true,
+              deviceAuthId: started.loginId,
+              userCode: started.userCode || null,
+              verificationUrl: started.verificationUrl,
+              interval: started.interval || 3,
+              expiresAt: started.expiresAt,
+            }));
+          } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: err.message || "Grok login failed" }));
+          }
+          return;
+        }
         if (provider !== "codex") {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(
@@ -5487,7 +5530,8 @@ export function createProxyServer(
         }
         const deviceAuthId = body?.deviceAuthId;
         const userCode = body?.userCode;
-        if (!deviceAuthId || !userCode) {
+        const stored = pendingOAuthStates.get(deviceAuthId);
+        if (!deviceAuthId || (!userCode && stored?.type !== "grok-login")) {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
@@ -5497,7 +5541,70 @@ export function createProxyServer(
           );
           return;
         }
-        const stored = pendingOAuthStates.get(deviceAuthId);
+        if (stored?.type === "grok-login") {
+          const result = grokLogins.poll(deviceAuthId);
+          if (result.status === "pending") {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: true, status: "pending", verificationUrl: result.verificationUrl || null }));
+            return;
+          }
+          if (result.status !== "complete") {
+            pendingOAuthStates.delete(deviceAuthId);
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: result.error || "Grok login failed" }));
+            return;
+          }
+          pendingOAuthStates.delete(deviceAuthId);
+          const creds = result.credentials;
+          const priority = Number.isInteger(body?.priority) ? body.priority : parseInt(body?.priority, 10) || 0;
+          let name = typeof body?.name === "string" ? body.name.trim() : "";
+          if (!name && creds.email) name = creds.email;
+          if (!name) {
+            const count = (config.accounts || []).filter((a) => a.provider === "grok").length + 1;
+            name = `grok-${count}`;
+          }
+          const newAccount = {
+            id: mintAccountId(),
+            name,
+            type: "oauth",
+            provider: "grok",
+            source: "web-grok-login",
+            accessToken: creds.accessToken,
+            refreshToken: creds.refreshToken || null,
+            accountId: creds.accountId || null,
+            email: creds.email || null,
+            expiresAt: creds.expiresAt || null,
+            oidcClientId: creds.clientId || null,
+            oidcIssuer: creds.issuer || null,
+            priority,
+          };
+          await atomicConfigUpdate((disk) => {
+            if (!Array.isArray(disk.accounts)) disk.accounts = [];
+            // Match only existing Grok accounts to avoid overwriting Claude/Codex accounts on name collision
+            const grokIndices = [];
+            const grokAccounts = [];
+            for (let i = 0; i < disk.accounts.length; i++) {
+              if (providerOf(disk.accounts[i]) === "grok") {
+                grokIndices.push(i);
+                grokAccounts.push(disk.accounts[i]);
+              }
+            }
+            const subIdx = findUpsertTarget(grokAccounts, newAccount);
+            if (subIdx >= 0) {
+              const idx = grokIndices[subIdx];
+              const prev = disk.accounts[idx];
+              disk.accounts[idx] = updateAccountEntry(prev, newAccount);
+              name = prev.name;
+            } else {
+              disk.accounts.push(newAccount);
+            }
+          });
+          if (hooks.reload) await hooks.reload();
+          console.log(`[AgentLB] Added Grok account "${name}" via device login`);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true, status: "complete", account: name, email: creds.email || null }));
+          return;
+        }
         if (!stored || stored.type !== "device-code") {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(
@@ -6813,11 +6920,18 @@ export function createProxyRequestListener({
           model.startsWith("o1") ||
           model.startsWith("o3") ||
           model.startsWith("codex"));
-      const targetProvider = isClaudeModel
-        ? "anthropic"
-        : isOpenAIModel
-          ? "codex"
-          : requestProvider;
+      const hasGrokAccount =
+        isGrokModel(model) &&
+        accountManager.accounts.some(
+          (a) => !a.disabled && providerOf(a) === "grok",
+        );
+      const targetProvider = hasGrokAccount
+        ? "grok"
+        : isClaudeModel
+          ? "anthropic"
+          : isOpenAIModel
+            ? "codex"
+            : requestProvider;
 
       const project =
         usageDimensions.find((d) => d.name === "project")?.key || null;
@@ -7908,6 +8022,31 @@ export async function forwardRequest(
 
   // Refresh OAuth token if needed
   await accountManager.ensureTokenFresh(account.index);
+  if (isCursorGrokSession(account) && (!account._grokMint || account.credential !== account._grokMint.accessToken)) {
+    if (retryCount < maxRetries) {
+      recordAttemptHop(ctx, { account, status: 503, reason: "grok-mint-unavailable" });
+      ctx.tried.add(account.index);
+      return forwardRequest(
+        req,
+        res,
+        body,
+        accountManager,
+        upstream,
+        retryCount + 1,
+        hooks,
+        reqId,
+        ctx,
+        logDir,
+        sx,
+        route,
+      );
+    }
+    ctx.status = 503;
+    ctx.delivered = true;
+    res.writeHead(503, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "Grok access token is not ready" } }));
+    return;
+  }
   if (account.status === "error" && retryCount < maxRetries) {
     recordAttemptHop(ctx, { account, status: 401, reason: "token-refresh-error" });
     ctx.tried.add(account.index);
@@ -7968,7 +8107,9 @@ export async function forwardRequest(
   const requestProvider =
     ctx.requestProvider || ctx.provider || DEFAULT_PROVIDER;
   const servingProvider = providerOf(account);
-  const isCrossProvider = servingProvider !== requestProvider;
+  const isCrossProvider =
+    servingProvider !== requestProvider &&
+    !(requestProvider === "codex" && servingProvider === "grok");
 
   // For Anthropic OAuth accounts, ensure Claude Code headers are set so Anthropic accepts the request
   if (servingProvider === "anthropic" && account.type === "oauth") {
@@ -8025,10 +8166,14 @@ export async function forwardRequest(
       ctx.clientStream === true ||
       (ctx.clientStream == null && baseEnvelope.stream === true);
   } else if (isCrossProvider) {
-    if (requestProvider === "anthropic" && servingProvider === "codex") {
+    if (
+      requestProvider === "anthropic" &&
+      (servingProvider === "codex" || servingProvider === "grok")
+    ) {
       if (
-        account.type === "oauth" ||
-        (upstreamFor(account, upstream) || "").includes("chatgpt.com")
+        servingProvider === "codex" &&
+        (account.type === "oauth" ||
+          (upstreamFor(account, upstream) || "").includes("chatgpt.com"))
       ) {
         ctx.originalModel = ctx.model;
         upstreamUrl = `${upstreamFor(account, upstream)}/backend-api/codex/responses`;
@@ -8057,14 +8202,16 @@ export async function forwardRequest(
           (ctx.clientStream == null && baseEnvelope.stream === true);
       } else {
         upstreamUrl = `${upstreamFor(account, upstream)}/v1/chat/completions`;
-        sendBody = translateAnthropicToOpenAI(
-          rawInput,
-          ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
-            ctx.fallbackPolicy,
-            ctx.requestedModel || ctx.model,
-            "codex",
-          ),
-        );
+        const sourceModel = ctx.requestedModel || ctx.model;
+        const translatedModel =
+          ctx.capacityFallbackModel ||
+          chainTargetModel ||
+          (servingProvider === "grok"
+            ? isGrokModel(sourceModel)
+              ? sourceModel
+              : account.defaultModel || PROVIDER_PRESETS.grok.defaultModel
+            : substitutedModel(ctx.fallbackPolicy, sourceModel, "codex"));
+        sendBody = translateAnthropicToOpenAI(rawInput, translatedModel);
         headers["content-type"] = "application/json";
       }
     } else if (requestProvider === "codex" && servingProvider === "anthropic") {
@@ -9633,7 +9780,7 @@ export async function forwardRequest(
     if (
       isCrossProvider &&
       requestProvider === "anthropic" &&
-      servingProvider === "codex"
+      (servingProvider === "codex" || servingProvider === "grok")
     ) {
       if (isStreaming) {
         const l = getLog();

@@ -369,6 +369,27 @@ if os.path.isfile(t3_cfg):
         pass
 PY
 	fi
+	if [ -f "$HOME/.grok/config.toml" ] && command -v python3 >/dev/null 2>&1; then
+		SETUP_HOME="$HOME" python3 - <<'PY'
+import os, re
+p = os.path.join(os.environ["SETUP_HOME"], ".grok", "config.toml")
+raw = open(p, encoding="utf-8").read()
+cleaned = re.sub(r"(?m)^# >>> agentlb-grok >>>[^\r\n]*\r?\n(?:.*\r?\n)*?# <<< agentlb-grok <<<\r?\n?", "", raw)
+cleaned = re.sub(r'(?m)^default = "agentlb-grok"\r?\n', "", cleaned)
+cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+if not cleaned.strip():
+    os.remove(p)
+elif cleaned != raw:
+    if not cleaned.endswith("\n"):
+        cleaned += "\n"
+    tmp = p + ".tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(cleaned)
+        os.fchmod(fh.fileno(), 0o600)
+    os.replace(tmp, p)
+PY
+	fi
 	if [ -f "$HOME/.aider.conf.yml" ]; then
 		awk '
 			/^# >>> agentlb/ { skip=1; next }
@@ -1413,6 +1434,93 @@ PY
 		else
 			say "[Ostrzeżenie] Nie udało się skonfigurować T3 Code (pomijam)."
 		fi
+	fi
+fi
+
+
+# Grok (tylko gdy program już jest). Klucz zostaje w AGENT_LB_API_KEY, nie w XAI_API_KEY.
+GROK_PRESENT=0
+if command -v grok >/dev/null 2>&1 \
+	|| [ -x "$HOME/.local/bin/grok" ] \
+	|| [ -x "$HOME/.grok/bin/grok" ] \
+	|| [ -f "$HOME/.grok/config.toml" ] \
+	|| [ -f "$HOME/.grok/auth.json" ]; then
+	GROK_PRESENT=1
+fi
+if [ "$GROK_PRESENT" -eq 1 ]; then
+	if command -v python3 >/dev/null 2>&1; then
+		if SETUP_URL="$URL" SETUP_HOME="$HOME" python3 - <<'PY'
+import os, re, shutil
+home = os.environ["SETUP_HOME"]
+url = os.environ["SETUP_URL"].rstrip("/")
+cfg = os.path.join(home, ".grok", "config.toml")
+auth = os.path.join(home, ".grok", "auth.json")
+begin = "# >>> agentlb-grok >>> (zarzadzane przez setup)"
+end = "# <<< agentlb-grok <<<"
+base = url + "/v1"
+if any(c in base for c in '"\\\r\n'):
+    raise SystemExit("adres stacji zawiera znak, którego nie wpiszę do konfiguracji Grok")
+raw = open(cfg, encoding="utf-8").read() if os.path.isfile(cfg) else ""
+rest = re.sub(r"(?m)^# >>> agentlb-grok >>>[^\r\n]*\r?\n(?:.*\r?\n)*?# <<< agentlb-grok <<<\r?\n?", "", raw)
+rest = re.sub(r"\n{3,}", "\n\n", rest).lstrip("\n")
+login = os.path.isfile(auth) and os.path.getsize(auth) > 2
+current = None
+in_models = False
+for line in rest.splitlines():
+    if line.lstrip().startswith("["):
+        if in_models:
+            break
+        in_models = line.strip() == "[models]"
+        continue
+    if in_models:
+        m = re.match(r'\s*default\s*=\s*"([^"]*)"\s*$', line)
+        if m:
+            current = m.group(1)
+            break
+own = login or (current is not None and current != "agentlb-grok")
+lines = [begin]
+if not own and "[models]" not in rest.splitlines() and not re.search(r"(?m)^\s*\[models\]\s*$", rest):
+    lines += ["[models]", 'default = "agentlb-grok"', ""]
+lines += [
+    '[model."agentlb-grok"]',
+    'model = "grok-4.7"',
+    f'base_url = "{base}"',
+    'env_key = "AGENT_LB_API_KEY"',
+    'api_backend = "chat_completions"',
+    'name = "AgentLB"',
+    end,
+    "",
+]
+block = "\n".join(lines)
+body = (rest.rstrip() + "\n\n" + block) if rest.strip() else block
+if not body.endswith("\n"):
+    body += "\n"
+os.makedirs(os.path.dirname(cfg), exist_ok=True, mode=0o700)
+if body != raw:
+    bak = cfg + ".bak-agent-lb"
+    if raw and not os.path.exists(bak):
+        shutil.copyfile(cfg, bak)
+        os.chmod(bak, 0o600)
+    tmp = cfg + ".tmp"
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(body)
+        os.fchmod(fh.fileno(), 0o600)
+    os.replace(tmp, cfg)
+if login:
+    print("[OK] Grok jest już zalogowany. Zwykłe grok zostaje Twoje. Przez stację wpisz: grok -m agentlb-grok")
+elif own:
+    print("[OK] Grok ma już własny model. Przez stację wpisz: grok -m agentlb-grok")
+else:
+    print("[OK] Grok będzie korzystał z klucza stacji. Otwórz nowy terminal i wpisz grok.")
+PY
+		then
+			EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS, }Grok"
+		else
+			say "[Ostrzeżenie] Nie udało się skonfigurować Grok."
+		fi
+	else
+		say "[Ostrzeżenie] Brak python3 — pomijam konfigurację Grok."
 	fi
 fi
 

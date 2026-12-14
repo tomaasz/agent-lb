@@ -360,7 +360,7 @@
         <!-- Sekcja nagłówka kont -->
         <div class="grid-head-accounts">
           <div class="sec-head mb-1">
-            <h2 id="accountsHeadingTitle" data-i18n="accountsHeading">Konta Claude, Codex &amp; AGY</h2>
+            <h2 id="accountsHeadingTitle" data-i18n="accountsHeading">Konta Claude, Codex, AGY i Grok</h2>
             <div class="row-wrap">
               <button class="btn btn-xs btn-warn is-hidden" id="btnFixAllExpired" type="button" title="Napraw kolejno wszystkie konta z wygasłą autoryzacją (401)" data-i18n-title="btnFixAllExpiredTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" id="btnFixAllExpiredLabel" data-i18n="btnFixAllExpired">Napraw wygasłe</span></button>
               <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
@@ -469,6 +469,18 @@
             </div>
           </div>
           <div class="account-list" id="listAgy" data-provider="agy"></div>
+        </div>
+
+        <div class="account-col" id="colGrok">
+          <div class="col-head">
+            <div class="row-wrap">
+              <span class="col-title grok"><span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="colGrokTitle">Grok</span></span>
+              <span class="col-hint" id="countGrok">0 kont</span>
+            </div>
+            <button class="btn btn-xs btn-accent" id="btnAddGrokCol" type="button" title="Zaloguj konto Grok" data-i18n-title="modalAddGrokTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddAccount">Dodaj konto</span></button>
+          </div>
+          <p class="agy-hint" data-i18n="grokHint">Modele grok idą przez zalogowane konta. Jak limit się skończy, bierze następne.</p>
+          <div class="account-list" id="listGrok" data-provider="grok"></div>
         </div>
       </div>
     </div>
@@ -806,7 +818,7 @@
         </div>
         <p class="quick-station-meta mt-2" data-i18n="setupAgylbVscode">VS Code + rozszerzenie Google Antigravity (Linux / WSL): po instalacji uruchom agylb vscode w katalogu projektu. Zostaw terminal otwarty i otwórz wypisany plik agylb.code-workspace w tym samym VS Code (Remote SSH / WSL dla zdalnego hosta).</p>
         <div class="mt-2">
-          <label class="quick-check-label"><input id="chkSetupAgylb" type="checkbox"> <span data-i18n="setupAgylbInclude">Dodaj też agylb i agylb-yolo do instalatora Claude Code i Codex poniżej (Linux / macOS / WSL oraz Windows PowerShell)</span></label>
+          <label class="quick-check-label"><input id="chkSetupAgylb" type="checkbox"> <span data-i18n="setupAgylbInclude">Dodaj też agylb i agylb-yolo do instalatora Claude Code, Codex i Grok poniżej (Linux / macOS / WSL oraz Windows PowerShell)</span></label>
         </div>
       </section>
 
@@ -820,7 +832,7 @@
         <div id="contentSetupBash" class="stack-compact">
           <div class="setup-hero">
             <div class="row-between">
-              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupBashAllInOneTitle">Skonfiguruj Claude Code i Codex:</span></span>
+              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupBashAllInOneTitle">Skonfiguruj Claude Code, Codex i Grok:</span></span>
               <button class="btn btn-sm btn-accent" id="btnCopySetupBashMain" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyCmd">Kopiuj polecenie</span></button>
             </div>
             <div class="code-box">
@@ -831,6 +843,7 @@
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Claude Code</span> (CLI + VS Code / Cursor / Windsurf / VSCodium / Antigravity)</div>
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">OpenAI Codex</span> (CLI + config.toml + VS Code)</div>
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Auto-wykrywane aplikacje:</span> T3 Code, OpenCode, Herdr, Aider, Hermes, OpenClaw (tylko zainstalowane)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Grok</span> (gdy program jest już zainstalowany; własne logowanie zostaje)</div>
               <div id="setupAgylbIncluded" class="text-ok" style="display:none;"><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> agylb + agylb-yolo — pula Google, PATH, zapis rozmów i tryb bez pytań o akceptację</div>
             </div>
           </div>
@@ -912,7 +925,7 @@
         <div id="contentSetupPowershell" class="stack-compact" style="display:none;">
           <div class="setup-hero">
             <div class="row-between">
-              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupPowershellAllInOneTitle">Skonfiguruj Claude Code i Codex w Windows:</span></span>
+              <span class="setup-hero-title text-accent"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-rocket"></use></svg> <span data-i18n="setupPowershellAllInOneTitle">Skonfiguruj Claude Code, Codex i Grok w Windows:</span></span>
               <button class="btn btn-sm btn-accent" id="btnCopySetupPowershellMain" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-copy"></use></svg><span class="btn-label" data-i18n="btnCopyCmd">Kopiuj polecenie</span></button>
             </div>
             <div class="code-box">
@@ -923,6 +936,7 @@
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Claude Code</span> (CLI + VS Code / Cursor / Windsurf / VSCodium / Antigravity)</div>
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">OpenAI Codex</span> (CLI + config.toml + VS Code)</div>
               <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Auto-wykrywane aplikacje:</span> T3 Code, OpenCode, Herdr, Aider, Hermes, OpenClaw (tylko zainstalowane)</div>
+              <div><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> <span class="text-ok fw-semibold">Grok</span> (gdy program jest już zainstalowany; własne logowanie zostaje)</div>
               <div id="setupAgylbIncludedPs" class="text-ok" style="display:none;"><svg class="ico ico-sm text-ok" aria-hidden="true"><use href="#ico-check"></use></svg> agylb + agylb-yolo — natywnie na Windows (PATH + bez pytań o akceptację)</div>
             </div>
           </div>
@@ -1596,6 +1610,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
             <option value="anthropic" data-i18n="provAnthropicOption">Claude (Anthropic)</option>
             <option value="codex" data-i18n="provCodexOption">Codex (ChatGPT / OpenAI)</option>
             <option value="agy" id="optTestProviderAgy" data-i18n="provAgyOption">AGY (Google Gemini)</option>
+            <option value="grok" id="optTestProviderGrok">Grok</option>
           </select>
         </div>
         <div class="stack-xs">
@@ -1687,7 +1702,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           </label>
         </div>
       </div>
-      <div class="tabs-bar">
+      <div class="tabs-bar" id="addAccountTabs">
         <button class="tab-btn active" id="tabBtnApiKey" type="button" data-i18n="tabBtnApiKey">Klucz API Console</button>
         <button class="tab-btn" id="tabBtnOAuth" type="button" data-i18n="tabBtnOAuth">Wklej sesję OAuth</button>
         <button class="tab-btn" id="tabBtnImport" type="button" data-i18n="tabBtnImport">Import ze ścieżki</button>
@@ -1886,7 +1901,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
       <div id="tabContentDeviceCode" class="tab-content" style="display:none;">
         <div class="form-grid">
           <div id="deviceCodeStep1">
-            <p class="quick-station-meta mb-3" data-i18n="pDeviceCodeHelp">
+            <p id="pDeviceCodeHelp" class="quick-station-meta mb-3" data-i18n="pDeviceCodeHelp" aria-live="polite">
               Zaloguj się na konto OpenAI Codex / ChatGPT za pomocą kodu urządzenia. Idealne dla serwerów i sesji SSH bez przeglądarki.
             </p>
             <button class="btn btn-accent" id="btnStartDeviceCode" type="button" data-i18n="btnStartDeviceCode">Rozpocznij logowanie kodem</button>
@@ -1896,9 +1911,11 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
             <div class="step-box mb-3">
               <a id="deviceCodeUrl" href="#" target="_blank" class="login-link"></a>
             </div>
-            <p class="quick-station-meta mb-2" data-i18n="lblDeviceCodeStep2Code">2. Wpisz poniższy kod:</p>
-            <div class="device-code-box mb-3">
-              <span id="deviceCodeValue" class="device-code-val"></span>
+            <div id="deviceCodeCodeBlock">
+              <p class="quick-station-meta mb-2" data-i18n="lblDeviceCodeStep2Code">2. Wpisz poniższy kod:</p>
+              <div class="device-code-box mb-3">
+                <span id="deviceCodeValue" class="device-code-val"></span>
+              </div>
             </div>
             <div class="form-row mt-2">
               <div class="flex-1">
