@@ -12,10 +12,12 @@
 
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { proxyFetch } from './upstream-fetch.js';
 import { tokenPairFromResponse, openBrowser } from './oauth.js';
+import { providerOf } from './provider.js';
 
 
 export const DEFAULT_CODEX_CREDENTIALS_PATH = '~/.codex/auth.json';
@@ -61,11 +63,15 @@ export async function importCodexCredentials(filePath = DEFAULT_CODEX_CREDENTIAL
   const tokens = raw.tokens || {};
 
   const claims = decodeJwtClaims(tokens.id_token) || {};
+  const accessClaims = decodeJwtClaims(tokens.access_token) || {};
   const auth = claims['https://api.openai.com/auth'] || {};
+  const rawExp = Number(accessClaims.exp);
+  const expiresAt = Number.isFinite(rawExp) && rawExp > 0 ? rawExp * 1000 : undefined;
 
   return {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
+    ...(expiresAt != null ? { expiresAt } : {}),
     // Scopes the token to one ChatGPT account. Prefer the id_token claim and
     // fall back to the stored value: they agree in practice, but the claim is
     // the one the server itself issued.
@@ -73,6 +79,82 @@ export async function importCodexCredentials(filePath = DEFAULT_CODEX_CREDENTIAL
     email: claims.email,
     planType: auth.chatgpt_plan_type,
   };
+}
+
+/**
+ * Attempt to recover a Codex OAuth account's credentials from local Codex CLI
+ * auth files (`account.importFrom`, `$CODEX_HOME/auth.json`, `~/.codex/auth.json`).
+ *
+ * Matches strictly by `accountId` (preferred) or `email` so credentials are
+ * never mixed across different accounts, and rejects any token equal to the
+ * account's known-dead refresh token.
+ */
+export async function tryRecoverCodexAccountFromLocalAuth(account, {
+  authPaths = null,
+  importFn = importCodexCredentials,
+  home = homedir(),
+  env = process.env,
+} = {}) {
+  if (!account || providerOf(account) !== 'codex' || account.type !== 'oauth' || account.upstream) {
+    return { recovered: false };
+  }
+  const acctId = account.accountId ? String(account.accountId).trim() : '';
+  const acctEmail = account.email ? String(account.email).trim().toLowerCase() : '';
+  if (!acctId && !acctEmail) {
+    return { recovered: false };
+  }
+
+  const candidates = [];
+  const addCandidate = (p) => {
+    if (typeof p === 'string' && p.trim() && !candidates.includes(p.trim())) {
+      candidates.push(p.trim());
+    }
+  };
+  if (Array.isArray(authPaths)) {
+    for (const p of authPaths) addCandidate(p);
+  } else {
+    addCandidate(account.importFrom);
+    if (env?.CODEX_HOME) addCandidate(join(env.CODEX_HOME, 'auth.json'));
+    addCandidate(DEFAULT_CODEX_CREDENTIALS_PATH);
+  }
+
+  for (const path of candidates) {
+    let creds;
+    try {
+      creds = await importFn(path, { home });
+    } catch {
+      continue;
+    }
+    if (!creds?.accessToken || !creds?.refreshToken) continue;
+
+    const candId = creds.accountId ? String(creds.accountId).trim() : '';
+    const candEmail = creds.email ? String(creds.email).trim().toLowerCase() : '';
+    // When the account has a known ChatGPT workspace/accountId, require an exact
+    // accountId match so two workspaces sharing an email never cross-contaminate.
+    const matched = acctId
+      ? Boolean(candId && candId === acctId)
+      : Boolean(acctEmail && candEmail && candEmail === acctEmail);
+    if (!matched) continue;
+
+    if (account._deadRefreshToken && creds.refreshToken === account._deadRefreshToken) {
+      continue;
+    }
+    const isDifferent =
+      creds.refreshToken !== account.refreshToken
+      || creds.accessToken !== account.credential;
+    if (!isDifferent) continue;
+
+    return {
+      recovered: true,
+      source: path,
+      tokens: {
+        accessToken: creds.accessToken,
+        refreshToken: creds.refreshToken,
+        expiresAt: creds.expiresAt ?? (Date.now() + 3600_000),
+      },
+    };
+  }
+  return { recovered: false };
 }
 
 /**

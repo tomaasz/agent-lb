@@ -79,6 +79,20 @@ export class Prober {
     this.lastRunStartedAt = Date.now();
     this.nextRunAt = this.intervalMs > 0 ? this.lastRunStartedAt + this.intervalMs : null;
     try {
+      // Check whether any dead-token Codex OAuth account can auto-recover from
+      // local Codex CLI auth (~/.codex/auth.json) before building the probe list.
+      for (const account of this.am.accounts) {
+        if (
+          !account.disabled
+          && providerOf(account) === 'codex'
+          && account.type === 'oauth'
+          && !account.upstream
+          && account._deadRefreshToken
+          && account._deadRefreshToken === account.refreshToken
+        ) {
+          await this.am.tryRecoverCodexFromLocalAuth?.(account.index).catch(() => {});
+        }
+      }
       const accounts = this.am.accounts.filter(account =>
         this._probeable(account) && (this._isProbeTarget(account) || this._isBackendTarget(account) || this._isGrokTarget(account)));
       await Promise.all(accounts.map(account => this.probeAccount(account)));
@@ -239,7 +253,8 @@ export class Prober {
   /** Read one Codex account's usage and rate limits from ChatGPT backend. */
   async _probeCodex(account, startedAt) {
     try {
-      await this.am.ensureTokenFresh(account.index);
+      const proactive = Boolean(this.am.isTokenDueForProactiveRefresh?.(account));
+      await this.am.ensureTokenFresh(account.index, proactive);
       let usage = await this._withTimeout(this.codexProbeFn(account));
       if (usage?.status === 401) {
         // Token rejected: force refresh and retry once.

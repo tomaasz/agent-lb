@@ -16,7 +16,8 @@ export const DEFAULT_RESET_COOLDOWN_MS = 60_000; // 60s cooldown on transient fa
 export const DEFAULT_SUCCESS_COOLDOWN_MS = 30_000; // 30s guard after success
 export const MAX_CONSECUTIVE_RESET_FAILURES = 3;
 export const EXTENDED_RESET_COOLDOWN_MS = 15 * 60_000; // 15 min cooldown after 3 consecutive failures
-export const NO_CREDITS_COOLDOWN_MS = 5 * 60_000; // 5 min cooldown when 0 credits are available
+export const NO_CREDITS_COOLDOWN_MS = 60 * 60_000; // 60 min minimum cooldown when 0 credits are available
+export const MAX_NO_CREDITS_COOLDOWN_MS = 6 * 60 * 60_000; // cap at 6h when aligning to 5h reset
 
 /**
  * Determine if auto-reset is enabled by config, options, or environment.
@@ -185,27 +186,41 @@ export async function triggerCodexAutoReset(accountManager, accountIndex, {
       };
     } else {
       const errMsg = res?.error || 'Unknown reset consumption error';
-      account._resetFailures = (account._resetFailures || 0) + 1;
-      account._lastResetError = errMsg;
-
+      const now = Date.now();
       const isNoCredits = typeof errMsg === 'string' &&
         (errMsg.includes('Brak dostępnych kredytów') || errMsg.includes('no available credits'));
+      if (!isNoCredits) {
+        account._resetFailures = (account._resetFailures || 0) + 1;
+        account._lastResetError = errMsg;
+      }
+
+      const reset5hRemaining = account.quota?.unified5hReset && account.quota.unified5hReset > now
+        ? (account.quota.unified5hReset - now)
+        : 0;
+      const noCreditsCooldownMs = Math.min(
+        Math.max(NO_CREDITS_COOLDOWN_MS, reset5hRemaining),
+        MAX_NO_CREDITS_COOLDOWN_MS,
+      );
       const cooldownMs = isNoCredits
-        ? NO_CREDITS_COOLDOWN_MS
+        ? noCreditsCooldownMs
         : (account._resetFailures >= MAX_CONSECUTIVE_RESET_FAILURES
             ? EXTENDED_RESET_COOLDOWN_MS
             : DEFAULT_RESET_COOLDOWN_MS);
 
-      account._resetCooldownUntil = Date.now() + cooldownMs;
+      account._resetCooldownUntil = now + cooldownMs;
       if (isNoCredits && account.quota) {
         account.quota.resetCredits = {
           available: 0,
           credits: [],
-          lastChecked: Date.now(),
+          lastChecked: now,
         };
       }
 
-      warn(`[AgentLB] [AutoReset] Failed to consume reset credit for account "${account.name}": ${errMsg}. Cooldown active for ${Math.round(cooldownMs / 1000)}s (failure count: ${account._resetFailures}).`);
+      if (isNoCredits) {
+        log(`[AgentLB] [AutoReset] No reset credits available for account "${account.name}"; pausing auto-reset checks for ${Math.round(cooldownMs / 60_000)}m.`);
+      } else {
+        warn(`[AgentLB] [AutoReset] Failed to consume reset credit for account "${account.name}": ${errMsg}. Cooldown active for ${Math.round(cooldownMs / 1000)}s (failure count: ${account._resetFailures}).`);
+      }
 
       recordResetAudit(accountManager, {
         timestamp: new Date().toISOString(),

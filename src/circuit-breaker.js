@@ -61,6 +61,8 @@ const HOST_TRANSIENT_CODES = new Set([
 const SSE_TRIPPING_ERROR_TYPES = new Set([
   'server_error',
   'overloaded_error',
+  'server_is_overloaded',
+  'internal_error',
   'api_error',
 ]);
 

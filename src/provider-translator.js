@@ -1280,3 +1280,50 @@ export function codexModelCapacity(headText) {
   }
   return null;
 }
+
+/**
+ * A retryable upstream failure at the head of a Codex 200 SSE stream:
+ * `response.failed` or `error` reporting server overload, transient server
+ * error, or non-quota rate limiting. Excludes client 4xx prompt errors,
+ * `usage_limit_reached` (handled by `codexStreamLimit`), and model capacity
+ * messages (handled by `codexModelCapacity`).
+ */
+export function codexStreamFailure(headText) {
+  for (const line of String(headText || '').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    let payload;
+    try { payload = JSON.parse(trimmed.slice(5).trim()); } catch { continue; }
+    const err = payload.type === 'response.failed'
+      ? payload.response?.error
+      : payload.type === 'error'
+        ? payload.error || payload
+        : null;
+    if (!err) continue;
+    const code = String(err.code || err.type || '').trim();
+    const message = String(err.message || 'Upstream response failed');
+    const lowerMsg = message.toLowerCase();
+    if (/usage_limit/i.test(code) || /usage_limit/i.test(String(err.type || ''))) continue;
+    if (lowerMsg.includes('selected model is at capacity') || lowerMsg.includes('model is at capacity')) continue;
+    if (/context_length|too_long|invalid_prompt|invalid_request|bad_request/i.test(code)) continue;
+    const isRateLimit = /rate_limit/i.test(code) || /rate_limit/i.test(String(err.type || ''));
+    const isOverloaded =
+      /server_is_overloaded|overloaded|service_unavailable|capacity/i.test(code)
+      || /servers? (?:are|is) currently overloaded|temporarily overloaded/i.test(lowerMsg);
+    const isServerError =
+      isOverloaded
+      || /server_error|internal_error|upstream_error|bad_gateway|api_error/i.test(code)
+      || /server_error|internal_error|api_error/i.test(String(err.type || ''));
+    if (!isRateLimit && !isServerError) continue;
+    const reset = Number(err.resets_in_seconds);
+    return {
+      code: code || (isRateLimit ? 'rate_limit_exceeded' : isOverloaded ? 'server_is_overloaded' : 'server_error'),
+      type: String(err.type || (isRateLimit ? 'rate_limit_error' : 'server_error')),
+      message,
+      isRateLimit,
+      isOverloaded,
+      resetSeconds: Number.isFinite(reset) && reset > 0 ? reset : null,
+    };
+  }
+  return null;
+}

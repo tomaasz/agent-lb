@@ -512,6 +512,11 @@
         badgeClass = 'error';
         badgeTone = 'bad';
         cardClass = 'card-unhealthy';
+      } else if (unavailKey === 'overloaded') {
+        badgeText = currentLang === 'pl' ? 'Przeciążenie upstream (503)' : 'Upstream Overloaded (503)';
+        badgeClass = 'throttled';
+        badgeTone = 'alert';
+        cardClass = 'card-quota-exhausted';
       } else if (unavailKey === 'error' || a.status === 'error' || unavailKey === 'server_error' || (typeof unavailKey === 'string' && unavailKey.startsWith('http_'))) {
         badgeText = currentLang === 'pl' ? 'Błąd konta / upstream' : 'Account / Upstream Error';
         badgeClass = 'error';

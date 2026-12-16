@@ -267,6 +267,7 @@ import {
   codexResponseFailure,
   codexModelCapacity,
   codexStreamLimit,
+  codexStreamFailure,
   nextLowerCapacityModel,
 } from "./provider-translator.js";
 import { FairShareController } from "./fair-share.js";
@@ -8142,6 +8143,10 @@ export async function forwardRequest(
   const rawInput = baseEnvelope.parsed ?? sendBody;
   const isChatCompletions = (req.url || "").startsWith("/v1/chat/completions");
   const chainTargetModel = selection.failoverHop?.targetModel || null;
+  // Reset per-attempt translation flags so a cross-provider failover from Codex
+  // to Anthropic/OpenAI never runs Codex SSE translators on non-Codex responses.
+  ctx.isCodexResponsesToOpenAI = false;
+  ctx.isCodexResponsesToAnthropic = false;
   if (
     isChatCompletions &&
     servingProvider === "codex" &&
@@ -8354,6 +8359,7 @@ export async function forwardRequest(
   let probeLease = null;
   let upstreamRes;
   let bodyHandedOff = false;
+  let attemptCodexFailed = false;
   let attemptStart = performance.now();
   try {
     // Storm control: pace requests onto a freshly-switched account so a failover
@@ -9468,6 +9474,64 @@ export async function forwardRequest(
       }
     }
 
+    let attemptCodexFailureRecorded = false;
+    const hasCodexFailoverChain =
+      Array.isArray(ctx.effectivePolicy?.failoverChain) &&
+      ctx.effectivePolicy.failoverChain.length > 0;
+    const codexRetryLimit =
+      maxRetries + (hasCodexFailoverChain ? MAX_FAILOVER_HOPS : 0);
+
+    const pickCodexFailoverAlternate = () => {
+      if (ctx.pinnedIndex != null) return null;
+      const exclude = new Set([
+        ...ctx.tried,
+        ...(ctx.rolledOff || []),
+        account.index,
+      ]);
+      let alt = accountManager.pickAlternate(
+        exclude,
+        ctx.requestedModel || ctx.model,
+        ctx.advisorModel,
+        ctx.provider,
+        ctx.effectivePolicy || null,
+      );
+      if (alt && hasCodexFailoverChain && providerOf(alt) !== ctx.provider) {
+        alt = null;
+      }
+      if (alt && accountManager.isPaused(alt.index)) {
+        alt = null;
+      }
+      if (!alt && hasCodexFailoverChain) {
+        const hopRes = resolveFailoverChainHop({
+          chain: ctx.effectivePolicy.failoverChain,
+          accountManager,
+          policy: ctx.effectivePolicy,
+          exclude,
+          model: ctx.requestedModel || ctx.model,
+          visitedHops: (ctx.visitedFailoverHops ??= new Set()),
+          blockedModels: Array.isArray(ctx.blockedModels)
+            ? ctx.blockedModels
+            : [],
+        });
+        if (
+          hopRes.matched &&
+          !hopRes.agyHop &&
+          hopRes.account &&
+          !accountManager.isPaused(hopRes.account.index)
+        ) {
+          ctx.visitedFailoverHops.add(hopRes.hopIndex);
+          ctx.pendingFailoverHop = {
+            hopIndex: hopRes.hopIndex,
+            target: hopRes.target,
+            targetModel: hopRes.targetModel,
+            hopName: hopRes.hopName,
+          };
+          alt = hopRes.account;
+        }
+      }
+      return alt || null;
+    };
+
     // Codex can report a spent quota INSIDE a 200 stream (response.failed with
     // usage_limit_reached) instead of answering 429. Once headers are written
     // the request cannot move, so look at how the stream begins first: on a
@@ -9485,6 +9549,9 @@ export async function forwardRequest(
       if (peeked) {
         const modelCapacity = codexModelCapacity(peeked.head);
         const streamLimit = codexStreamLimit(peeked.head);
+        const streamFailure = (!modelCapacity && !streamLimit)
+          ? codexStreamFailure(peeked.head)
+          : null;
         if ((modelCapacity || streamLimit) && retryCount < maxRetries) {
           bodyHandedOff = true;
           await peeked.body.cancel().catch(() => {});
@@ -9519,6 +9586,7 @@ export async function forwardRequest(
             startedAt: attemptStart,
           });
           if (!ctx.capacityFallbackModel) ctx.tried.add(account.index);
+          getLog()?.end();
           if (clientGone(res)) {
             ctx.abandoned = true;
             return;
@@ -9537,6 +9605,106 @@ export async function forwardRequest(
             sx,
             route,
           );
+        }
+        if (streamFailure) {
+          attemptCodexFailed = true;
+          attemptCodexFailureRecorded = true;
+          if (streamFailure.isRateLimit) {
+            const hold = Math.min(Math.max(streamFailure.resetSeconds || 60, 1), 300);
+            accountManager.markRateLimited(account.index, hold);
+            account.lastError = {
+              reason: "rate-limit",
+              status: 429,
+              error: streamFailure.message,
+              timestamp: Date.now(),
+            };
+          } else {
+            accountManager.recordCircuitFailure?.(account, ctx.model, {
+              status: streamFailure.isOverloaded ? 503 : 502,
+              sseErrorType: streamFailure.code || "server_error",
+              provider: "codex",
+            });
+          }
+          if (retryCount < codexRetryLimit) {
+            const alt = pickCodexFailoverAlternate();
+            if (alt) {
+              bodyHandedOff = true;
+              await peeked.body.cancel().catch(() => {});
+              recordAttemptHop(ctx, {
+                account,
+                status: streamFailure.isRateLimit ? 429 : streamFailure.isOverloaded ? 503 : 502,
+                reason: streamFailure.isRateLimit
+                  ? "rate-limit-429"
+                  : streamFailure.isOverloaded
+                    ? "codex-overloaded"
+                    : "codex-stream-error",
+                startedAt: attemptStart,
+              });
+              ctx.tried.add(account.index);
+              ctx.hopTo = alt.index;
+              console.log(
+                `[AgentLB] Codex stream failure on "${account.name}" (${safeLine(streamFailure.code)}) — failing over to "${alt.name}"`,
+              );
+              getLog()?.end();
+              if (clientGone(res)) {
+                ctx.abandoned = true;
+                return;
+              }
+              return forwardRequest(
+                req,
+                res,
+                body,
+                accountManager,
+                upstream,
+                retryCount + 1,
+                hooks,
+                reqId,
+                ctx,
+                logDir,
+                sx,
+                route,
+              );
+            }
+            if (streamFailure.isOverloaded && !ctx.capacityFallbackModel) {
+              const fallback = nextLowerCapacityModel(
+                rewrittenModel || parseRequestModel(sendBody),
+              );
+              if (fallback) {
+                bodyHandedOff = true;
+                await peeked.body.cancel().catch(() => {});
+                ctx.capacityFallbackModel = fallback;
+                ctx.hopTo = account.index;
+                recordAttemptHop(ctx, {
+                  account,
+                  status: 503,
+                  reason: "capacity-fallback",
+                  startedAt: attemptStart,
+                });
+                console.log(
+                  `[AgentLB] Codex overloaded on "${account.name}" (${safeLine(streamFailure.code)}) — retrying with ${fallback}`,
+                );
+                getLog()?.end();
+                if (clientGone(res)) {
+                  ctx.abandoned = true;
+                  return;
+                }
+                return forwardRequest(
+                  req,
+                  res,
+                  body,
+                  accountManager,
+                  upstream,
+                  retryCount + 1,
+                  hooks,
+                  reqId,
+                  ctx,
+                  logDir,
+                  sx,
+                  route,
+                );
+              }
+            }
+          }
         }
         upstreamRes = {
           status: upstreamRes.status,
@@ -9569,6 +9737,69 @@ export async function forwardRequest(
       let status = 200;
       let finalBuf;
       if (failure) {
+        attemptCodexFailed = true;
+        if (failure.status === 429 || failure.status >= 500) {
+          const isUsageLimit = /usage_limit/i.test(String(failure.code || ""));
+          if (!attemptCodexFailureRecorded) {
+            attemptCodexFailureRecorded = true;
+            if (failure.status === 429) {
+              const hold = isUsageLimit ? 3600 : 60;
+              accountManager.markRateLimited(account.index, hold);
+              account.lastError = {
+                reason: isUsageLimit ? "usage-limit" : "rate-limit",
+                status: 429,
+                error: failure.message,
+                timestamp: Date.now(),
+              };
+            } else {
+              accountManager.recordCircuitFailure?.(account, ctx.model, {
+                status: failure.status,
+                sseErrorType: failure.code || "server_error",
+                provider: "codex",
+              });
+            }
+          }
+          if (!res.headersSent && retryCount < codexRetryLimit) {
+            const alt = pickCodexFailoverAlternate();
+            if (alt) {
+              recordAttemptHop(ctx, {
+                account,
+                status: failure.status,
+                reason:
+                  failure.status === 429
+                    ? "rate-limit-429"
+                    : /overloaded/i.test(String(failure.code || ""))
+                      ? "codex-overloaded"
+                      : "codex-stream-error",
+                startedAt: attemptStart,
+              });
+              ctx.tried.add(account.index);
+              ctx.hopTo = alt.index;
+              console.log(
+                `[AgentLB] Codex response failed on "${account.name}" (${safeLine(failure.code)}) — failing over to "${alt.name}"`,
+              );
+              l?.end();
+              if (clientGone(res)) {
+                ctx.abandoned = true;
+                return;
+              }
+              return forwardRequest(
+                req,
+                res,
+                body,
+                accountManager,
+                upstream,
+                retryCount + 1,
+                hooks,
+                reqId,
+                ctx,
+                logDir,
+                sx,
+                route,
+              );
+            }
+          }
+        }
         status = failure.status;
         console.error(
           `[AgentLB] Codex response failed on "${account.name}" (${safeLine(failure.code)}): ${safeLine(failure.message)}`,
@@ -10140,7 +10371,7 @@ export async function forwardRequest(
       upstreamRes.body.cancel().catch(() => {});
     }
     probeLease?.release();
-    if (ctx.delivered && ctx.status < 400 && ctx.account === account.name) {
+    if (ctx.delivered && ctx.status < 400 && ctx.account === account.name && !attemptCodexFailed) {
       accountManager.clearIdentityVerification(account.index);
       accountManager.recordAccountSuccess(account);
       accountManager.recordCircuitSuccess?.(account, ctx.model);

@@ -22,6 +22,106 @@ export const DEFAULT_ERROR_BACKOFF_MS = 60 * 60 * 1000; // 1 hour
 export const DEFAULT_RECOVERY_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes (only checks errored accounts)
 export const MAX_RECOVERY_HISTORY = 50;
 const RECOVERY_BACKOFF_STEPS_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
+const DEFAULT_CODEX_OVERLOAD_RETRY_DELAY_MS = 1200;
+
+/**
+ * Parse a Codex OAuth SSE health-check response and preserve the upstream
+ * error code/message instead of collapsing every failure into a generic error.
+ */
+export function parseCodexHealthSse(rawText) {
+  let completed = false;
+  let tokensUsed = 0;
+  let failure = null;
+  for (const line of String(rawText || '').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const dataStr = trimmed.slice(5).trim();
+    if (dataStr === '[DONE]') continue;
+    let item;
+    try {
+      item = JSON.parse(dataStr);
+    } catch {
+      continue;
+    }
+    if (item.type === 'response.completed') {
+      completed = true;
+    }
+    const u = item.usage || item.response?.usage;
+    if (u) {
+      tokensUsed = (u.input_tokens || u.prompt_tokens || 1) + (u.output_tokens || u.completion_tokens || 1);
+    }
+    if (item.type === 'response.failed' || item.type === 'error' || item.response?.error) {
+      const errObj = item.type === 'response.failed'
+        ? (item.response?.error || {})
+        : (item.error || item.response?.error || item);
+      const code = String(errObj.code || errObj.type || item.type || 'upstream_error').trim();
+      const message = String(errObj.message || errObj.detail || 'Upstream response failed').trim();
+      const lowerCode = code.toLowerCase();
+      const lowerMsg = message.toLowerCase();
+      const resetSec = Number(errObj.resets_in_seconds);
+      if (lowerCode.includes('usage_limit') || lowerMsg.includes('usage limit')) {
+        failure = {
+          kind: 'quota',
+          code,
+          message,
+          resetSeconds: Number.isFinite(resetSec) && resetSec > 0 ? resetSec : null,
+        };
+      } else if (
+        /server_is_overloaded|overloaded|service_unavailable|capacity/.test(lowerCode)
+        || /servers? (?:are|is) currently overloaded|model is at capacity|try again later/.test(lowerMsg)
+      ) {
+        failure = { kind: 'overloaded', code, message, resetSeconds: null };
+      } else {
+        failure = { kind: 'server_error', code, message, resetSeconds: null };
+      }
+      break;
+    }
+    if (item.type === 'response.incomplete') {
+      const reason = String(item.response?.incomplete_details?.reason || 'incomplete').trim();
+      failure = {
+        kind: 'incomplete',
+        code: reason,
+        message: `Codex response incomplete (${reason})`,
+        resetSeconds: null,
+      };
+      break;
+    }
+  }
+  if (failure) {
+    return { ok: false, ...failure, tokensUsed: 0 };
+  }
+  if (!completed) {
+    return {
+      ok: false,
+      kind: 'server_error',
+      code: 'stream_truncated',
+      message: 'health check stream ended without response.completed',
+      resetSeconds: null,
+      tokensUsed: 0,
+    };
+  }
+  return { ok: true, tokensUsed: tokensUsed > 0 ? tokensUsed : 2 };
+}
+
+function waitAbortable(ms, signal) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new Error('Aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new Error('Aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
 
 export class FleetHealthChecker {
   constructor(accountManager, {
@@ -35,6 +135,7 @@ export class FleetHealthChecker {
     timeoutMs = 30_000,
     log = console.log,
     staggerMs = 1500,
+    overloadRetryDelayMs = DEFAULT_CODEX_OVERLOAD_RETRY_DELAY_MS,
   } = {}) {
     this.am = accountManager;
     this.enabled = enabled;
@@ -49,6 +150,7 @@ export class FleetHealthChecker {
     this.generation = 0;
     this.log = log;
     this.staggerMs = staggerMs;
+    this.overloadRetryDelayMs = overloadRetryDelayMs;
 
     this.timer = null;
     this.recoveryTimer = null;
@@ -252,6 +354,23 @@ export class FleetHealthChecker {
         shouldProbe: false,
         reason: 'recent_traffic',
         lastActivityAgoMs: now - recentActivity
+      };
+    }
+
+    // 2b. Codex OAuth zero-token usage probe (wham/usage) succeeded recently and account
+    //     has no active error -> skip generation micro-ping to avoid spurious overload noise.
+    if (
+      !this.isAccountErrored(account)
+      && providerOf(account) === 'codex'
+      && account.type === 'oauth'
+      && !account.upstream
+      && account._lastCodexUsageOkAt > 0
+      && (now - account._lastCodexUsageOkAt) < this.trafficGracePeriodMs
+    ) {
+      return {
+        shouldProbe: false,
+        reason: 'recent_usage_probe',
+        lastUsageProbeAgoMs: now - account._lastCodexUsageOkAt,
       };
     }
 
@@ -518,6 +637,7 @@ export class FleetHealthChecker {
           }
           return { ok: true, status: 200, durationMs, tokensUsed, recoveredFrom401 };
         } else {
+          const durationMs = Date.now() - startTime;
           let errorMsg = `HTTP ${res.status}`;
           let errorReason = 'http_' + res.status;
           try {
@@ -646,6 +766,7 @@ export class FleetHealthChecker {
               model,
               store: false,
               stream: true,
+              reasoning: { effort: 'low' },
               input: [{ role: 'user', content: [{ type: 'input_text', text: '1' }] }]
             }
           : {
@@ -658,10 +779,7 @@ export class FleetHealthChecker {
           'user-agent': 'codex-cli/0.1.0',
           'accept': isOauth ? 'text/event-stream, application/json;q=0.9, */*;q=0.8' : 'application/json'
         };
-        const sentCredential = account.credential;
-        applyAuthHeaders(reqHeaders, account);
-
-        let res = await this.fetchFn(upstreamUrl, {
+        const sendCodexProbe = () => this.fetchFn(upstreamUrl, {
           method: 'POST',
           signal,
           redirect: 'manual',
@@ -669,6 +787,10 @@ export class FleetHealthChecker {
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });
+        const sentCredential = account.credential;
+        applyAuthHeaders(reqHeaders, account);
+
+        let res = await sendCodexProbe();
 
         // 401 with an OAuth refresh token: force-refresh and retry once to auto-recover invalidated access tokens.
         let recoveredFrom401 = false;
@@ -680,46 +802,114 @@ export class FleetHealthChecker {
             await res.body?.cancel?.().catch(() => {});
             signal.throwIfAborted();
             applyAuthHeaders(reqHeaders, account);
-            res = await this.fetchFn(upstreamUrl, {
-              method: 'POST',
-              signal,
-              redirect: 'manual',
-              ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
-              headers: reqHeaders,
-              body: JSON.stringify(payload)
-            });
+            res = await sendCodexProbe();
             if (res.ok) recoveredFrom401 = true;
           }
         }
 
-        const durationMs = Date.now() - startTime;
+        let parsedOauthSse = null;
+        if (res.ok && isOauth) {
+          parsedOauthSse = parseCodexHealthSse(await res.text());
+          // Retry once on transient Codex server_is_overloaded so a momentary backend spike
+          // does not paint a healthy account red. If retry returns non-2xx HTTP (e.g. 401/429),
+          // fall through to the standard HTTP error handler below.
+          if (!parsedOauthSse.ok && parsedOauthSse.kind === 'overloaded' && !signal.aborted) {
+            await waitAbortable(this.overloadRetryDelayMs, signal);
+            res = await sendCodexProbe();
+            if (res.ok) {
+              parsedOauthSse = parseCodexHealthSse(await res.text());
+            } else {
+              parsedOauthSse = null;
+            }
+          }
+        }
+
         if (res.ok) {
           if (isOauth) {
-            const rawText = await res.text();
-            let completed = false;
-            for (const line of rawText.split('\n')) {
-              const trimmed = line.trim();
-              if (!trimmed.startsWith('data:')) continue;
-              const dataStr = trimmed.slice(5).trim();
-              if (dataStr === '[DONE]') continue;
-              try {
-                const item = JSON.parse(dataStr);
-                if (item.type === 'response.failed' || item.type === 'error' || item.type === 'response.incomplete' || item.response?.error) {
-                  throw new Error('health check generation failed');
-                }
-                if (item.type === 'response.completed') completed = true;
-                const u = item.usage || item.response?.usage;
-                if (u) {
-                  tokensUsed = (u.input_tokens || u.prompt_tokens || 1) + (u.output_tokens || u.completion_tokens || 1);
-                }
-              } catch (err) { if (!(err instanceof SyntaxError)) throw err; }
+            const parsed = parsedOauthSse;
+            if (!parsed.ok) {
+              signal.throwIfAborted();
+              const durationMs = Date.now() - startTime;
+              if (parsed.kind === 'quota') {
+                const resetSec = parsed.resetSeconds || 3600;
+                const resetMin = Math.ceil(resetSec / 60);
+                account.status = 'exhausted';
+                account.exhaustedUntil = Date.now() + resetSec * 1000;
+                const errorMsg = `Limit zapytań ChatGPT Plus wyczerpany (100% quota / reset za ok. ${resetMin} min) dla konta "${account.name}".`;
+                account.lastError = {
+                  reason: 'quota',
+                  status: 429,
+                  error: errorMsg,
+                  timestamp: Date.now(),
+                };
+                account.lastTest = {
+                  ok: false,
+                  status: 429,
+                  reason: 'quota',
+                  error: errorMsg,
+                  timestamp: Date.now(),
+                  source: 'auto-health-check',
+                };
+                return {
+                  ok: false,
+                  status: 429,
+                  durationMs,
+                  tokensUsed: 0,
+                  error: errorMsg,
+                  reason: 'quota',
+                  deadRefreshToken: this._hasDeadRefreshToken(account),
+                };
+              }
+              if (parsed.kind === 'overloaded') {
+                // Transient OpenAI congestion during background probe: back off recovery,
+                // keep detailed diagnostics, and do NOT trip the traffic circuit breaker.
+                this._recordRecoveryFailure(account);
+                const errorMsg = `Codex upstream overloaded (${parsed.code}): ${parsed.message}`;
+                account.lastTest = {
+                  ok: false,
+                  status: 503,
+                  reason: 'overloaded',
+                  error: errorMsg,
+                  timestamp: Date.now(),
+                  source: 'auto-health-check',
+                };
+                return {
+                  ok: false,
+                  status: 503,
+                  durationMs,
+                  tokensUsed: 0,
+                  error: errorMsg,
+                  reason: 'overloaded',
+                  deadRefreshToken: this._hasDeadRefreshToken(account),
+                };
+              }
+              this.am.recordAccountFailure(account);
+              this._recordRecoveryFailure(account);
+              const errorMsg = `Codex generation failed (${parsed.code}): ${parsed.message}`;
+              account.lastTest = {
+                ok: false,
+                status: 502,
+                reason: 'server_error',
+                error: errorMsg,
+                timestamp: Date.now(),
+                source: 'auto-health-check',
+              };
+              return {
+                ok: false,
+                status: 502,
+                durationMs,
+                tokensUsed: 0,
+                error: errorMsg,
+                reason: 'server_error',
+                deadRefreshToken: this._hasDeadRefreshToken(account),
+              };
             }
-            if (!completed) throw new Error('health check stream ended without response.completed');
-            if (tokensUsed <= 0) tokensUsed = 2;
+            tokensUsed = parsed.tokensUsed;
           } else {
             const data = await res.json().catch(() => ({}));
             tokensUsed = (data.usage?.prompt_tokens || 1) + (data.usage?.completion_tokens || 1);
           }
+          const durationMs = Date.now() - startTime;
           signal.throwIfAborted();
           this.am.clearRateLimited(account.index);
           this.am.recordAccountSuccess(account);
@@ -749,6 +939,7 @@ export class FleetHealthChecker {
           }
           return { ok: true, status: 200, durationMs, tokensUsed, recoveredFrom401 };
         } else {
+          const durationMs = Date.now() - startTime;
           let errorMsg = `HTTP ${res.status}`;
           let errorReason = 'http_' + res.status;
           let errData = null;
@@ -975,6 +1166,29 @@ export class FleetHealthChecker {
     }
     const now = Date.now();
     const accounts = Array.isArray(this.am?.accounts) ? this.am.accounts : [];
+    // Attempt throttled local auth recovery (~/.codex/auth.json) for any dead-token
+    // Codex OAuth accounts so re-authenticating via Codex CLI heals AgentLB automatically.
+    for (const account of accounts) {
+      if (
+        !account.disabled
+        && providerOf(account) === 'codex'
+        && account.type === 'oauth'
+        && !account.upstream
+        && this._hasDeadRefreshToken(account)
+      ) {
+        const localRec = await this.am.tryRecoverCodexFromLocalAuth?.(account.index).catch(() => null);
+        if (localRec?.recovered) {
+          this._recordRecoveryEvent({
+            account: account.name,
+            provider: 'codex',
+            source: 'local-auth-sync',
+            outcome: 'recovered',
+            status: 200,
+            reason: 'local_auth_imported',
+          });
+        }
+      }
+    }
     const candidates = accounts.filter(account => {
       if (!this.isAccountErrored(account)) return false;
       if (account._recoveryBackoffUntil && now < account._recoveryBackoffUntil) return false;
