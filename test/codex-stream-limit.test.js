@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { codexModelCapacity, codexStreamLimit, nextLowerCapacityModel } from '../src/provider-translator.js';
+import {
+  codexModelCapacity,
+  codexStreamLimit,
+  nextLowerCapacityModel,
+  ModelCapacityCooldown,
+} from '../src/provider-translator.js';
 import { peekSseHead } from '../src/stream-lifecycle.js';
 
 const sse = (...events) => events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
@@ -30,13 +35,33 @@ test('codexModelCapacity recognizes a capacity failure in a 200 stream', () => {
 });
 
 test('capacity fallback stays in the same model branch', () => {
+  assert.equal(nextLowerCapacityModel('gpt-6.2-sol'), 'gpt-6.1-sol');
+  assert.equal(nextLowerCapacityModel('GPT-6.2-Sol'), 'gpt-6.1-sol');
   assert.equal(nextLowerCapacityModel('gpt-6.1-sol'), 'gpt-6-sol');
   assert.equal(nextLowerCapacityModel('gpt-6-sol'), 'gpt-5.6-sol');
   assert.equal(nextLowerCapacityModel('gpt-5.6-sol'), null);
+  assert.equal(nextLowerCapacityModel('gpt-6.2-terra'), 'gpt-6.1-terra');
   assert.equal(nextLowerCapacityModel('gpt-6.1-terra'), 'gpt-6-terra');
   assert.equal(nextLowerCapacityModel('gpt-6-terra'), 'gpt-5.6-terra');
   assert.equal(nextLowerCapacityModel('gpt-5.6-terra'), null);
+  assert.equal(nextLowerCapacityModel('gpt-6.2-luna'), 'gpt-6-luna');
   assert.equal(nextLowerCapacityModel('gpt-6-luna'), 'gpt-5.6-luna');
+  assert.equal(nextLowerCapacityModel('gpt-6.2-astra'), 'gpt-6-astra');
+});
+
+test('ModelCapacityCooldown caches multi-hop fallbacks and expires after TTL', () => {
+  const cd = new ModelCapacityCooldown({ ttlMs: 1000 });
+  assert.equal(cd.resolve('gpt-6.2-sol', 100), null);
+  assert.equal(cd.record('GPT-6.2-Sol', 100), 'gpt-6.1-sol');
+  assert.equal(cd.resolve('gpt-6.2-sol', 500), 'gpt-6.1-sol');
+  // Second hop when gpt-6.1-sol is also congested
+  assert.equal(cd.record('gpt-6.1-sol', 600), 'gpt-6-sol');
+  assert.equal(cd.resolve('gpt-6.2-sol', 700), 'gpt-6-sol');
+  // After first entry expires, gpt-6.2-sol is tried fresh again
+  assert.equal(cd.resolve('gpt-6.2-sol', 1200), null);
+  // Unknown/leaf models are not cached
+  assert.equal(cd.record('gpt-5.6-sol', 1200), null);
+  assert.equal(cd.resolve('gpt-5.6-sol', 1200), null);
 });
 
 function streamOf(chunks) {

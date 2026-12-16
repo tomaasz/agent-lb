@@ -43,9 +43,9 @@ async function dribble(res, text, size = 7) {
 const sse = (events) => events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
 const codexSse = (events) => events.map(e => `data: ${JSON.stringify(e)}\n\n`).join('');
 
-async function proxyFor(t, accounts, upstream, amOpts = {}) {
+async function proxyFor(t, accounts, upstream, amOpts = {}, hooks = {}) {
   const am = new AccountManager(accounts, 0.98, amOpts);
-  const base = await serve(t, createProxyServer(am, { upstream, proxy: {}, autoHealthCheck: { enabled: false } }));
+  const base = await serve(t, createProxyServer(am, { upstream, proxy: {}, autoHealthCheck: { enabled: false } }, hooks));
   return { am, base };
 }
 
@@ -286,6 +286,69 @@ test('codex: model capacity inside a 200 stream retries a lower model in the sam
   assert.deepEqual(up.seen.map(s => [s.auth, JSON.parse(s.body).model]), [
     ['Bearer tok-1', 'gpt-6.1-sol'],
     ['Bearer tok-1', 'gpt-6-sol'],
+  ]);
+});
+
+test('codex: gpt-6.2-sol multi-hop capacity fallback and cooldown cache skip congested models on next request', async t => {
+  const up = await mockUpstream(t, (req, body, res) => {
+    const request = JSON.parse(body);
+    if (request.model === 'gpt-6.2-sol' || request.model === 'gpt-6.1-sol') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(codexSse([
+        { type: 'response.created', response: { id: 'resp_cap', created_at: 1 } },
+        { type: 'response.failed', response: { id: 'resp_cap', error: { type: 'server_error', message: 'Selected model is at capacity. Please try a different model.' } } },
+      ]));
+      return;
+    }
+    codexOk(res);
+  });
+  const { base } = await proxyFor(t, codexAccounts(up.base), up.base);
+  const first = await chatRequestModel(base, 'gpt-6.2-sol');
+  assert.equal(first.status, 200);
+  assert.doesNotMatch(await first.text(), /model is at capacity/i);
+  // Next request should go straight to gpt-6-sol without re-hitting gpt-6.2-sol or gpt-6.1-sol
+  const second = await chatRequestModel(base, 'gpt-6.2-sol');
+  assert.equal(second.status, 200);
+  assert.doesNotMatch(await second.text(), /model is at capacity/i);
+  assert.deepEqual(up.seen.map(s => [s.auth, JSON.parse(s.body).model]), [
+    ['Bearer tok-1', 'gpt-6.2-sol'],
+    ['Bearer tok-1', 'gpt-6.1-sol'],
+    ['Bearer tok-1', 'gpt-6-sol'],
+    ['Bearer tok-1', 'gpt-6-sol'],
+  ]);
+});
+
+test('codex: mid-stream capacity error after peek timeout caches fallback for immediate client retry', async t => {
+  const up = await mockUpstream(t, async (_req, body, res) => {
+    const request = JSON.parse(body);
+    if (request.model === 'gpt-6.2-sol') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(codexSse([{ type: 'response.created', response: { id: 'resp_slow', created_at: 1 } }]));
+      // Arrive AFTER the peekSseHead window (30ms in this test)
+      await new Promise(r => setTimeout(r, 80));
+      res.end(codexSse([
+        { type: 'response.failed', response: { id: 'resp_slow', error: { type: 'server_error', message: 'Selected model is at capacity. Please try a different model.' } } },
+      ]));
+      return;
+    }
+    codexOk(res);
+  });
+  const { base } = await proxyFor(t, codexAccounts(up.base), up.base, {}, { codexSsePeekWaitMs: 30 });
+  const codexReq = () => fetch(`${base}/backend-api/codex/responses`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+    body: JSON.stringify({ model: 'gpt-6.2-sol', stream: true, input: [] }),
+  });
+  const first = await codexReq();
+  assert.equal(first.status, 200);
+  assert.match(await first.text(), /model is at capacity/i);
+  // Client immediately retries ("Reconnecting... 1/5") -> proxy serves gpt-6.1-sol
+  const retry = await codexReq();
+  assert.equal(retry.status, 200);
+  assert.doesNotMatch(await retry.text(), /model is at capacity/i);
+  assert.deepEqual(up.seen.map(s => [s.auth, JSON.parse(s.body).model]), [
+    ['Bearer tok-1', 'gpt-6.2-sol'],
+    ['Bearer tok-1', 'gpt-6.1-sol'],
   ]);
 });
 

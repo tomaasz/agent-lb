@@ -13,15 +13,79 @@ export const DEFAULT_FALLBACK_OPENAI_MODEL = 'gpt-4o';
 export const DEFAULT_FALLBACK_ANTHROPIC_MODEL = 'claude-3-5-sonnet-20241022';
 
 const MODEL_CAPACITY_FALLBACKS = {
+  'gpt-6.2-sol': 'gpt-6.1-sol',
   'gpt-6.1-sol': 'gpt-6-sol',
   'gpt-6-sol': 'gpt-5.6-sol',
+  'gpt-6.2-terra': 'gpt-6.1-terra',
   'gpt-6.1-terra': 'gpt-6-terra',
   'gpt-6-terra': 'gpt-5.6-terra',
+  'gpt-6.2-luna': 'gpt-6-luna',
   'gpt-6-luna': 'gpt-5.6-luna',
+  'gpt-6.2-astra': 'gpt-6-astra',
 };
 
 export function nextLowerCapacityModel(model) {
-  return MODEL_CAPACITY_FALLBACKS[model] || null;
+  if (typeof model !== 'string') return null;
+  return MODEL_CAPACITY_FALLBACKS[model.trim().toLowerCase()] || null;
+}
+
+export const DEFAULT_CAPACITY_COOLDOWN_MS = 90_000;
+
+/**
+ * Short-lived per-model capacity cooldown cache.
+ * When upstream reports "Selected model is at capacity" (even mid-stream after
+ * headers were committed), recording the congested model lets immediate client
+ * retries ("Reconnecting... 1/5") skip straight to the next lower model in the
+ * same branch for the TTL window.
+ */
+export class ModelCapacityCooldown {
+  constructor({ ttlMs = DEFAULT_CAPACITY_COOLDOWN_MS, maxEntries = 64 } = {}) {
+    this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : DEFAULT_CAPACITY_COOLDOWN_MS;
+    this.maxEntries = Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : 64;
+    this._entries = new Map();
+  }
+
+  record(model, now = Date.now(), ttlMs = this.ttlMs) {
+    if (typeof model !== 'string' || !model.trim()) return null;
+    const key = model.trim().toLowerCase();
+    const fallback = nextLowerCapacityModel(key);
+    if (!fallback) return null;
+    if (this._entries.has(key)) this._entries.delete(key);
+    this._entries.set(key, { fallback, until: now + Math.max(1, Number(ttlMs) || this.ttlMs) });
+    if (this._entries.size > this.maxEntries) {
+      for (const [k, entry] of this._entries) {
+        if (entry.until <= now || this._entries.size > this.maxEntries) {
+          this._entries.delete(k);
+        }
+        if (this._entries.size <= this.maxEntries) break;
+      }
+    }
+    return fallback;
+  }
+
+  resolve(model, now = Date.now()) {
+    if (typeof model !== 'string' || !model.trim()) return null;
+    let cur = model.trim().toLowerCase();
+    let resolved = null;
+    const seen = new Set();
+    for (let hops = 0; hops < 4; hops++) {
+      if (seen.has(cur)) break;
+      seen.add(cur);
+      const entry = this._entries.get(cur);
+      if (!entry) break;
+      if (entry.until <= now) {
+        this._entries.delete(cur);
+        break;
+      }
+      resolved = entry.fallback;
+      cur = entry.fallback;
+    }
+    return resolved;
+  }
+
+  clear() {
+    this._entries.clear();
+  }
 }
 
 /**
@@ -58,6 +122,11 @@ export const MODEL_FALLBACK_MAP = {
   'claude-3-5-haiku-20241022': 'gpt-4o-mini',
   'claude-3-haiku-20240307': 'gpt-4o-mini',
   // OpenAI -> Claude
+  'gpt-6.2-astra': 'claude-opus-5-5',
+  'gpt-6.2-sol': 'claude-opus-5-5',
+  'gpt-6.2-terra': 'claude-sonnet-5-5',
+  'gpt-6.2-luna': 'claude-haiku-4-5-20251001',
+  'gpt-6.2': 'claude-opus-5-5',
   'gpt-6-astra': 'claude-opus-5-5',
   'gpt-6.1-sol': 'claude-opus-5-5',
   'gpt-6.1': 'claude-opus-5-5',

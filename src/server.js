@@ -275,6 +275,7 @@ import {
   codexStreamFailure,
   anthropicStreamFailure,
   nextLowerCapacityModel,
+  ModelCapacityCooldown,
 } from "./provider-translator.js";
 import { FairShareController } from "./fair-share.js";
 import { ToolCallDedupeCache } from "./tool-call-dedupe.js";
@@ -608,10 +609,13 @@ export function createProxyServer(
   };
   const requestInspector = hooks.requestInspector || new RequestInspector();
   const analyticsStore = hooks.analyticsStore || new AnalyticsStore();
+  const codexCapacityCooldown =
+    hooks.codexCapacityCooldown || new ModelCapacityCooldown();
   const proxyHooks = Object.assign(Object.create(hooks), {
     onUsageMutated: invalidateStatusCache,
     requestInspector,
     analyticsStore,
+    codexCapacityCooldown,
   });
   const resolveMuseConfig = () => {
     try {
@@ -8230,6 +8234,33 @@ export async function forwardRequest(
   const rawInput = baseEnvelope.parsed ?? sendBody;
   const isChatCompletions = (req.url || "").startsWith("/v1/chat/completions");
   const chainTargetModel = selection.failoverHop?.targetModel || null;
+  if (
+    servingProvider === "codex" &&
+    !ctx.capacityFallbackModel &&
+    !chainTargetModel &&
+    hooks.codexCapacityCooldown
+  ) {
+    const candidateModel = baseEnvelope.model || ctx.requestedModel || ctx.model;
+    const cooledFallback = hooks.codexCapacityCooldown.resolve(candidateModel);
+    if (
+      cooledFallback &&
+      substitutionAllowed(
+        ctx.fallbackPolicy,
+        ctx.requestedModel || candidateModel,
+        servingProvider,
+        cooledFallback,
+        { accountModelMap: null },
+      )
+    ) {
+      ctx.capacityFallbackModel = cooledFallback;
+      if (!ctx.capacityCooldownLogged) {
+        ctx.capacityCooldownLogged = true;
+        console.log(
+          `[AgentLB] Codex model "${safeLine(candidateModel)}" recently at capacity — using fallback "${safeLine(cooledFallback)}"`,
+        );
+      }
+    }
+  }
   // Reset per-attempt translation flags so a cross-provider failover from Codex
   // to Anthropic/OpenAI never runs Codex SSE translators on non-Codex responses.
   ctx.isCodexResponsesToOpenAI = false;
@@ -8706,10 +8737,22 @@ export async function forwardRequest(
         if (codexLimit) requestScoped = false;
 
         if (modelAtCapacity && isCodexAccount && retryCount < maxRetries) {
-          const fallback = nextLowerCapacityModel(
-            baseEnvelope.model ?? parseRequestModel(body),
-          );
-          if (fallback) {
+          const currentModel =
+            ctx.capacityFallbackModel ||
+            baseEnvelope.model ||
+            parseRequestModel(body);
+          const fallback = nextLowerCapacityModel(currentModel);
+          const fallbackAllowed =
+            Boolean(fallback) &&
+            substitutionAllowed(
+              ctx.fallbackPolicy,
+              ctx.requestedModel || currentModel,
+              servingProvider,
+              fallback,
+              { accountModelMap: null },
+            );
+          if (fallbackAllowed) {
+            hooks.codexCapacityCooldown?.record(currentModel);
             recordAttemptHop(ctx, {
               account,
               status: 429,
@@ -8719,7 +8762,7 @@ export async function forwardRequest(
             ctx.capacityFallbackModel = fallback;
             ctx.hopTo = account.index;
             console.log(
-              `[AgentLB] Codex model capacity on "${account.name}" — retrying with ${fallback}`,
+              `[AgentLB] Codex model capacity on "${account.name}" (${safeLine(currentModel)}) — retrying with ${fallback}`,
             );
             if (clientGone(res)) {
               ctx.abandoned = true;
@@ -9632,7 +9675,13 @@ export async function forwardRequest(
         ctx.isCodexResponsesToOpenAI ||
         ctx.isCodexResponsesToAnthropic)
     ) {
-      const peeked = await peekSseHead(upstreamRes.body).catch(() => null);
+      const codexPeekWaitMs =
+        Number.isFinite(Number(hooks.codexSsePeekWaitMs)) && Number(hooks.codexSsePeekWaitMs) >= 0
+          ? Number(hooks.codexSsePeekWaitMs)
+          : 10000;
+      const peeked = await peekSseHead(upstreamRes.body, {
+        waitMs: codexPeekWaitMs,
+      }).catch(() => null);
       if (peeked) {
         const modelCapacity = codexModelCapacity(peeked.head);
         const streamLimit = codexStreamLimit(peeked.head);
@@ -9640,58 +9689,76 @@ export async function forwardRequest(
           ? codexStreamFailure(peeked.head)
           : null;
         if ((modelCapacity || streamLimit) && retryCount < maxRetries) {
-          bodyHandedOff = true;
-          await peeked.body.cancel().catch(() => {});
-          if (streamLimit) {
-            const hold = Math.min(Math.max(streamLimit.resetSeconds || 3600, 1), 3600);
-            console.log(
-              `[AgentLB] Codex usage limit reached on "${account.name}" (in stream) — holding ${hold}s and switching account`,
-            );
-            accountManager.markRateLimited(account.index, hold);
-            account.lastError = {
-              reason: "usage-limit",
-              status: 429,
-              error: streamLimit.message,
-              timestamp: Date.now(),
-            };
-          } else {
-            const fallback = nextLowerCapacityModel(
-              rewrittenModel || parseRequestModel(sendBody),
-            );
-            if (fallback) {
+          let steppedDown = false;
+          let fallbackAlt = null;
+          if (!streamLimit) {
+            const currentModel = rewrittenModel || parseRequestModel(sendBody);
+            const fallback = nextLowerCapacityModel(currentModel);
+            const fallbackAllowed =
+              Boolean(fallback) &&
+              substitutionAllowed(
+                ctx.fallbackPolicy,
+                ctx.requestedModel || currentModel,
+                servingProvider,
+                fallback,
+                { accountModelMap: null },
+              );
+            if (fallbackAllowed) {
+              hooks.codexCapacityCooldown?.record(currentModel);
               ctx.capacityFallbackModel = fallback;
               ctx.hopTo = account.index;
+              steppedDown = true;
               console.log(
-                `[AgentLB] Codex model capacity on "${account.name}" — retrying with ${fallback}`,
+                `[AgentLB] Codex model capacity on "${account.name}" (${safeLine(currentModel)}) — retrying with ${fallback}`,
               );
+            } else {
+              fallbackAlt = pickCodexFailoverAlternate();
+              if (fallbackAlt) ctx.hopTo = fallbackAlt.index;
             }
           }
-          recordAttemptHop(ctx, {
-            account,
-            status: streamLimit ? 429 : 503,
-            reason: streamLimit ? "rate-limit-429" : "capacity-fallback",
-            startedAt: attemptStart,
-          });
-          if (!ctx.capacityFallbackModel) ctx.tried.add(account.index);
-          getLog()?.end();
-          if (clientGone(res)) {
-            ctx.abandoned = true;
-            return;
+          if (streamLimit || steppedDown || fallbackAlt) {
+            bodyHandedOff = true;
+            await peeked.body.cancel().catch(() => {});
+            if (streamLimit) {
+              const hold = Math.min(Math.max(streamLimit.resetSeconds || 3600, 1), 3600);
+              console.log(
+                `[AgentLB] Codex usage limit reached on "${account.name}" (in stream) — holding ${hold}s and switching account`,
+              );
+              accountManager.markRateLimited(account.index, hold);
+              account.lastError = {
+                reason: "usage-limit",
+                status: 429,
+                error: streamLimit.message,
+                timestamp: Date.now(),
+              };
+            }
+            recordAttemptHop(ctx, {
+              account,
+              status: streamLimit ? 429 : 503,
+              reason: streamLimit ? "rate-limit-429" : "capacity-fallback",
+              startedAt: attemptStart,
+            });
+            if (!steppedDown) ctx.tried.add(account.index);
+            getLog()?.end();
+            if (clientGone(res)) {
+              ctx.abandoned = true;
+              return;
+            }
+            return forwardRequest(
+              req,
+              res,
+              body,
+              accountManager,
+              upstream,
+              retryCount + 1,
+              hooks,
+              reqId,
+              ctx,
+              logDir,
+              sx,
+              route,
+            );
           }
-          return forwardRequest(
-            req,
-            res,
-            body,
-            accountManager,
-            upstream,
-            retryCount + 1,
-            hooks,
-            reqId,
-            ctx,
-            logDir,
-            sx,
-            route,
-          );
         }
         if (streamFailure) {
           attemptCodexFailed = true;
@@ -9752,13 +9819,22 @@ export async function forwardRequest(
                 route,
               );
             }
-            if (streamFailure.isOverloaded && !ctx.capacityFallbackModel) {
-              const fallback = nextLowerCapacityModel(
-                rewrittenModel || parseRequestModel(sendBody),
-              );
-              if (fallback) {
+            if (streamFailure.isOverloaded) {
+              const currentModel = rewrittenModel || parseRequestModel(sendBody);
+              const fallback = nextLowerCapacityModel(currentModel);
+              const fallbackAllowed =
+                Boolean(fallback) &&
+                substitutionAllowed(
+                  ctx.fallbackPolicy,
+                  ctx.requestedModel || currentModel,
+                  servingProvider,
+                  fallback,
+                  { accountModelMap: null },
+                );
+              if (fallbackAllowed) {
                 bodyHandedOff = true;
                 await peeked.body.cancel().catch(() => {});
+                hooks.codexCapacityCooldown?.record(currentModel);
                 ctx.capacityFallbackModel = fallback;
                 ctx.hopTo = account.index;
                 recordAttemptHop(ctx, {
@@ -9894,6 +9970,18 @@ export async function forwardRequest(
       let finalBuf;
       if (failure) {
         attemptCodexFailed = true;
+        if (
+          /model is at capacity/i.test(String(failure.message || "")) &&
+          hooks.codexCapacityCooldown
+        ) {
+          const failedModel = ctx.activeAttemptModel || ctx.model;
+          const fb = hooks.codexCapacityCooldown.record(failedModel);
+          if (fb) {
+            console.log(
+              `[AgentLB] Codex model "${safeLine(failedModel)}" hit capacity on "${account.name}" — caching fallback "${safeLine(fb)}"`,
+            );
+          }
+        }
         if (failure.status === 429 || failure.status >= 500) {
           const isUsageLimit = /usage_limit/i.test(String(failure.code || ""));
           if (!attemptCodexFailureRecorded) {
@@ -10287,6 +10375,7 @@ export async function forwardRequest(
         : null;
       try {
         bodyHandedOff = true;
+        let midStreamCapacityRecorded = false;
         await streamResponse(
           upstreamRes.body,
           res,
@@ -10298,6 +10387,27 @@ export async function forwardRequest(
           ctx.model,
           ctx.usageDetails,
           ctx.onUsageRecord,
+          isCodexAccount && hooks.codexCapacityCooldown
+            ? (event) => {
+                if (midStreamCapacityRecorded) return;
+                if (
+                  !event.includes("response.failed") &&
+                  !event.includes('"error"')
+                ) {
+                  return;
+                }
+                const cap = codexModelCapacity(event);
+                if (!cap) return;
+                midStreamCapacityRecorded = true;
+                const failedModel = ctx.activeAttemptModel || ctx.model;
+                const fb = hooks.codexCapacityCooldown.record(failedModel);
+                if (fb) {
+                  console.log(
+                    `[AgentLB] Codex model "${safeLine(failedModel)}" hit capacity mid-stream on "${account.name}" — caching fallback "${safeLine(fb)}" for ${Math.round(hooks.codexCapacityCooldown.ttlMs / 1000)}s`,
+                  );
+                }
+              }
+            : null,
         );
         // Reached only when the stream completed. A stream that dies upstream
         // throws out of streamResponse, so it never marks itself delivered —
@@ -10573,6 +10683,7 @@ export async function streamResponse(
   model = null,
   details = {},
   onUsageRecord = null,
+  onSseEvent = null,
 ) {
   const reader = webStream.getReader();
   // A client that leaves while upstream is silent must not hold the pending
@@ -10629,6 +10740,7 @@ export async function streamResponse(
 
       for (const event of events) {
         parseSSEUsage(event, accountIndex, accountManager, onUsage, merged);
+        onSseEvent?.(event);
       }
 
       // Handle backpressure — also bail out if client disconnects,
@@ -10654,6 +10766,7 @@ export async function streamResponse(
     sseBuffer += decoder.decode();
     if (sseBuffer.trim()) {
       parseSSEUsage(sseBuffer, accountIndex, accountManager, onUsage, merged);
+      onSseEvent?.(sseBuffer);
     }
   } catch (err) {
     // A mid-stream idle timeout (or any read error) means the upstream went
