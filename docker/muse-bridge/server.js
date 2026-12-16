@@ -173,11 +173,20 @@ async function readJsonBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function verifyLocalUsVpn() {
+async function verifyLocalUsVpn(bridgeProxyUrl = null) {
+  let controlBase = GLUETUN_CONTROL_URL;
+  if (bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(bridgeProxyUrl)) {
+    try {
+      const parsed = new URL(bridgeProxyUrl);
+      if (/^172\.30\.34\.\d+$/.test(parsed.hostname)) {
+        controlBase = `http://${parsed.hostname}:8000`;
+      }
+    } catch { /* fall back to local control URL */ }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch(`${GLUETUN_CONTROL_URL}/v1/publicip/ip`, { signal: controller.signal });
+    const res = await fetch(`${controlBase}/v1/publicip/ip`, { signal: controller.signal });
     if (!res.ok) return { ok: false, reason: `gluetun_http_${res.status}` };
     const data = await res.json();
     const country = String(data?.country || '').trim().toUpperCase();
@@ -249,7 +258,7 @@ async function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
 }
 
 async function handleSend(body) {
-  const vpn = await verifyLocalUsVpn();
+  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
@@ -318,7 +327,7 @@ async function handleSend(body) {
 }
 
 async function handleCheckSession(body) {
-  const vpn = await verifyLocalUsVpn();
+  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
@@ -380,7 +389,7 @@ function waitForTcpPort(port, timeoutMs = 5000) {
 }
 
 async function handleStartLoginSession(body) {
-  const vpn = await verifyLocalUsVpn();
+  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
