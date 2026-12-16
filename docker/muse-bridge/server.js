@@ -35,14 +35,117 @@ const CHROMIUM_ARGS = [
   '--disable-dev-shm-usage',
   '--disable-gpu',
   '--disable-crash-reporter',
+  '--disable-quic',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--disable-features=WebRtcHideLocalIpsWithMdns',
 ];
 
 /** @type {Map<string, Promise<any>>} */
 const regionMutexes = new Map();
+/** @type {Map<string, Promise<string>>} */
+const cleanProxyCache = new Map();
 /** @type {any} */
 let activeLoginSession = null;
+
+/**
+ * Gluetun v3's Go HTTP proxy replies to `CONNECT host:443` with
+ * `Transfer-Encoding: chunked`, which violates RFC 9110 §9.3.6 and causes
+ * Chromium 136 to abort TLS tunnels with `net::ERR_CONNECTION_CLOSED`.
+ * This tiny loopback relay strips invalid CONNECT headers and returns a clean
+ * `HTTP/1.1 200 Connection Established\r\n\r\n` before piping raw bytes.
+ */
+function resolveCleanProxyUrl(bridgeProxyUrl) {
+  if (!bridgeProxyUrl || /^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(bridgeProxyUrl)) {
+    return Promise.resolve(null);
+  }
+  const key = String(bridgeProxyUrl).trim();
+  const cached = cleanProxyCache.get(key);
+  if (cached) return cached;
+
+  const parsed = new URL(key);
+  const upHost = parsed.hostname;
+  const upPort = Number(parsed.port) || 8888;
+  const authHeader = parsed.username
+    ? `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password || '')}`).toString('base64')}`
+    : null;
+
+  const p = new Promise((resolve, reject) => {
+    const srv = http.createServer((req, res) => {
+      const fwdHeaders = { ...req.headers };
+      if (authHeader) fwdHeaders['proxy-authorization'] = authHeader;
+      const upReq = http.request(
+        { hostname: upHost, port: upPort, method: req.method, path: req.url, headers: fwdHeaders, agent: false },
+        (upRes) => {
+          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          upRes.pipe(res);
+        },
+      );
+      upReq.on('error', () => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end();
+      });
+      req.pipe(upReq);
+    });
+
+    srv.on('connect', (req, clientSock, head) => {
+      const target = String(req.url || '');
+      if (!target || /[\r\n]/.test(target)) {
+        clientSock.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+        return;
+      }
+      const up = net.connect(upPort, upHost, () => {
+        let lines = `CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n`;
+        if (authHeader) lines += `Proxy-Authorization: ${authHeader}\r\n`;
+        lines += '\r\n';
+        up.write(lines);
+      });
+      let buf = Buffer.alloc(0);
+      const onData = (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        const idx = buf.indexOf('\r\n\r\n');
+        if (idx === -1) {
+          if (buf.length > 16384) {
+            up.off('data', onData);
+            clientSock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+            up.destroy();
+          }
+          return;
+        }
+        up.off('data', onData);
+        const statusLine = buf.subarray(0, buf.indexOf('\r\n')).toString('latin1');
+        if (!/^HTTP\/1\.[01]\s+200\b/.test(statusLine)) {
+          clientSock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          up.destroy();
+          return;
+        }
+        clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const rest = buf.subarray(idx + 4);
+        if (rest.length) clientSock.write(rest);
+        if (head && head.length) up.write(head);
+        up.pipe(clientSock);
+        clientSock.pipe(up);
+      };
+      up.on('data', onData);
+      up.on('error', () => clientSock.destroy());
+      clientSock.on('error', () => up.destroy());
+      up.on('close', () => clientSock.destroy());
+      clientSock.on('close', () => up.destroy());
+    });
+
+    srv.once('error', (err) => {
+      cleanProxyCache.delete(key);
+      reject(err);
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      resolve(`http://127.0.0.1:${port}`);
+    });
+  });
+
+  cleanProxyCache.set(key, p);
+  return p;
+}
 
 function safeSecretEqual(presented) {
   if (!BRIDGE_SECRET) return false;
@@ -128,7 +231,7 @@ async function findFirstVisible(page, selectors, timeoutMs = 8000) {
   return null;
 }
 
-function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
+async function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
   /** @type {any} */
   const opts = {
     locale: 'en-US',
@@ -138,8 +241,9 @@ function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
   if (sessionBlob && typeof sessionBlob === 'object') {
     opts.storageState = sessionBlob;
   }
-  if (bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(bridgeProxyUrl)) {
-    opts.proxy = { server: bridgeProxyUrl };
+  const cleanProxy = await resolveCleanProxyUrl(bridgeProxyUrl);
+  if (cleanProxy) {
+    opts.proxy = { server: cleanProxy };
   }
   return opts;
 }
@@ -153,7 +257,7 @@ async function handleSend(body) {
   return withRegionMutex(regionId, async () => {
     const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
     try {
-      const ctx = await browser.newContext(contextOptions(body));
+      const ctx = await browser.newContext(await contextOptions(body));
       const page = await ctx.newPage();
       const targetUrl = body.threadId
         ? `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat/${encodeURIComponent(body.threadId)}`
@@ -222,7 +326,7 @@ async function handleCheckSession(body) {
   return withRegionMutex(regionId, async () => {
     const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
     try {
-      const ctx = await browser.newContext(contextOptions(body));
+      const ctx = await browser.newContext(await contextOptions(body));
       const page = await ctx.newPage();
       await page.goto(SELECTORS.chatUrl || 'https://muse.ai/chat', { waitUntil: 'domcontentloaded', timeout: 25000 });
       await page.waitForTimeout(1500);
@@ -315,8 +419,9 @@ async function handleStartLoginSession(body) {
       timezoneId: body.timezone || 'America/New_York',
       viewport: { width: 1366, height: 860 },
     };
-    if (body.bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(body.bridgeProxyUrl)) {
-      launchOpts.proxy = { server: body.bridgeProxyUrl };
+    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
+    if (cleanProxy) {
+      launchOpts.proxy = { server: cleanProxy };
     }
 
     context = await chromium.launchPersistentContext(profileDir, launchOpts);
