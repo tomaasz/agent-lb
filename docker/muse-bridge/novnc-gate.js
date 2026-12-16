@@ -4,8 +4,9 @@
 // - Bound inside the Gluetun netns where ONLY Tailscale IP (100.87.39.48:6081)
 //   is published to the host.
 // - Accepts a single-use 256-bit `?token=...` on initial navigation, consumes
-//   it immediately, and issues a short-lived HttpOnly SameSite=Strict cookie
-//   so leaked URLs cannot be replayed by a second client.
+//   it immediately, and issues a short-lived HttpOnly SameSite=Lax cookie
+//   so cross-site top-level redirects from the dashboard work while leaked
+//   URLs cannot be replayed by a second client and cross-site CSRF is blocked.
 // - Hard-closes every active HTTP/WebSocket tunnel on TTL expiry or teardown.
 
 import http from 'node:http';
@@ -59,8 +60,8 @@ export function startNoVncGate({ listenPort = 6081, upstreamPort = 6080, ttlSeco
       return { ok: false, setCookie: false };
     }
     const qTok = url.searchParams.get('token');
-    if (oneTimeToken && qTok && safeEq(qTok, oneTimeToken)) {
-      // Single-use: consume token immediately upon first valid visit.
+    if (req.method === 'GET' && oneTimeToken && qTok && safeEq(qTok, oneTimeToken)) {
+      // Single-use: consume token immediately upon first valid GET navigation.
       oneTimeToken = '';
       return { ok: true, setCookie: true };
     }
@@ -103,7 +104,7 @@ export function startNoVncGate({ listenPort = 6081, upstreamPort = 6080, ttlSeco
       const remainingSec = Math.max(1, Math.floor((expiresAtMs - Date.now()) / 1000));
       res.writeHead(302, {
         location: '/vnc.html?autoconnect=1&resize=scale&path=websockify',
-        'set-cookie': `muse_novnc_session=${sessionCookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${remainingSec}`,
+        'set-cookie': `muse_novnc_session=${sessionCookie}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${remainingSec}`,
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
       });

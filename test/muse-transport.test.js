@@ -212,6 +212,8 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
       assert.equal(rFirst.status, 302);
       const setCookie = rFirst.headers.get('set-cookie') || '';
       assert.ok(setCookie.includes('muse_novnc_session='));
+      assert.ok(setCookie.includes('SameSite=Lax'));
+      assert.ok(setCookie.includes('HttpOnly'));
       assert.ok(setCookie.includes('HttpOnly'));
 
       // Replay of same token -> 403 (already consumed!)
