@@ -165,9 +165,12 @@ services:
     read_only: true
     shm_size: "512m"
     tmpfs:
-      - /tmp:rw,noexec,nosuid,size=512m
+      - /tmp:rw,nosuid,size=512m
       - /home/pwuser/.cache:rw,nosuid,size=128m
+      - /home/pwuser/.config:rw,nosuid,size=64m
     environment:
+      - XDG_CONFIG_HOME=/tmp/xdg-config
+      - XDG_CACHE_HOME=/tmp/xdg-cache
       - MUSE_BRIDGE_HOST=0.0.0.0
       - MUSE_BRIDGE_PORT=3461
       - MUSE_NOVNC_PORT=6081

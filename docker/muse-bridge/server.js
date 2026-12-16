@@ -33,6 +33,7 @@ const CHROMIUM_ARGS = [
   '--no-sandbox',
   '--disable-dev-shm-usage',
   '--disable-gpu',
+  '--disable-crash-reporter',
   '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
   '--disable-features=WebRtcHideLocalIpsWithMdns',
 ];
@@ -300,7 +301,8 @@ async function handleStartLoginSession(body) {
 
     context = await chromium.launchPersistentContext(profileDir, launchOpts);
     const page = context.pages()[0] || await context.newPage();
-    await page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // Navigate asynchronously so the Tailscale noVNC URL returns in ~2-3s without racing HTTP timeouts
+    page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
 
     const sessionId = randomBytes(16).toString('hex');
     const gate = await startNoVncGate({
