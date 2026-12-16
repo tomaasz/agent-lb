@@ -140,6 +140,12 @@ var museFleetModule = (function () {
       head.appendChild(el('span', 'badge', acc.vpnRegion || 'us-east'));
       card.appendChild(head);
 
+      if (acc.email) {
+        card.appendChild(el('div', 'muse-account-email', t('museEmailLabel') + ': ' + acc.email));
+      } else if (!data.viewerMode) {
+        card.appendChild(el('div', 'muse-account-email is-unset', t('museEmailLabel') + ': ' + t('museEmailUnset')));
+      }
+
       var sessLine;
       if (acc.hasSession) {
         var ts = fmtTime(acc.sessionUpdatedAt);
@@ -221,6 +227,25 @@ var museFleetModule = (function () {
         });
         actions.appendChild(btnLimit);
 
+        var btnEmail = el('button', 'btn btn-xs', t('museEmailEditBtn'));
+        btnEmail.type = 'button';
+        btnEmail.addEventListener('click', function () {
+          var nextEmail = window.prompt(t('museEmailLabel') + ' (' + acc.name + '):', acc.email || '');
+          if (nextEmail === null) return;
+          var trimmed = nextEmail.trim();
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+            email: trimmed || null,
+          }).then(function (r) {
+            if (r && r.ok) {
+              note(acc.name + ': ' + (trimmed || t('museEmailUnset')));
+              loadMuseFleet();
+            } else {
+              note((r && r.error) || 'Failed to update email', true);
+            }
+          });
+        });
+        actions.appendChild(btnEmail);
+
         card.appendChild(actions);
       }
       listEl.appendChild(card);
@@ -243,7 +268,10 @@ var museFleetModule = (function () {
       btnAdd.addEventListener('click', function () {
         var name = window.prompt('Muse account name (e.g. muse-4):', '');
         if (!name || !name.trim()) return;
-        apiCall('/agent-lb/api/muse/accounts', 'POST', { name: name.trim() }).then(function (r) {
+        var email = window.prompt('Account email for ' + name.trim() + ' (optional):', '');
+        var payload = { name: name.trim() };
+        if (email && email.trim()) payload.email = email.trim();
+        apiCall('/agent-lb/api/muse/accounts', 'POST', payload).then(function (r) {
           if (r && r.ok) {
             note('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');
             loadMuseFleet();

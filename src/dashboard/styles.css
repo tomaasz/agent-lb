@@ -881,6 +881,8 @@
   .muse-card.is-login-required { border-left-color: var(--bad); }
   .muse-session-ok { color: var(--ok); font-weight: var(--fw-semibold); }
   .muse-session-missing { color: var(--warn); }
+  .muse-account-email { font-size: var(--fs-xs); color: var(--heading); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+  .muse-account-email.is-unset { color: var(--dim); font-weight: var(--fw-regular); }
   .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
   .muse-login-banner { margin-bottom: var(--space-2); padding: var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-subtle); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }
