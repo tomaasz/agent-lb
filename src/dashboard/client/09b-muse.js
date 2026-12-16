@@ -2,8 +2,11 @@
 /* exported loadMuseFleet */
 var museFleetModule = (function () {
   var activeGuided = null;
+  var startingAccount = null;
+  var loginRequestSeq = 0;
   var guidedStatusText = null;
   var guidedStatusIsError = false;
+  var lastMuseData = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -48,15 +51,20 @@ var museFleetModule = (function () {
     var btnDone = el('button', 'btn btn-xs btn-ok', t('museLoginComplete'));
     btnDone.type = 'button';
     btnDone.addEventListener('click', function () {
-      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(activeGuided.account) + '/login-session/complete', 'POST', {
-        sessionId: activeGuided.sessionId,
+      var cur = activeGuided;
+      if (!cur) return;
+      btnDone.disabled = true;
+      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/complete', 'POST', {
+        sessionId: cur.sessionId,
       }).then(function (r) {
         if (r && r.ok) {
           activeGuided = null;
+          guidedStatusText = null;
           renderLoginBanner();
           loadMuseFleet();
           note('Muse session saved');
         } else {
+          btnDone.disabled = false;
           note((r && r.error) || 'Failed to save Muse session', true);
         }
       });
@@ -67,8 +75,11 @@ var museFleetModule = (function () {
     btnCancel.type = 'button';
     btnCancel.addEventListener('click', function () {
       var cur = activeGuided;
+      if (!cur) return;
       activeGuided = null;
+      guidedStatusText = null;
       renderLoginBanner();
+      if (lastMuseData) renderMusePayload(lastMuseData);
       apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/cancel', 'POST', {
         sessionId: cur.sessionId,
       }).catch(function () {});
@@ -77,6 +88,7 @@ var museFleetModule = (function () {
   }
 
   function renderMusePayload(data) {
+    lastMuseData = data;
     var sec = byId('museFleetSection');
     var listEl = byId('listMuse');
     var pillsEl = byId('museVpnPills');
@@ -165,36 +177,88 @@ var museFleetModule = (function () {
 
       if (!data.viewerMode) {
         var actions = el('div', 'muse-card-actions');
+        var isStartingThis = startingAccount === acc.name;
+        var isActiveThis = Boolean(activeGuided && activeGuided.account === acc.name);
 
-        var btnLogin = el('button', 'btn btn-xs', acc.hasSession ? t('museReloginBtn') : t('museLoginBtn'));
-        btnLogin.type = 'button';
-        btnLogin.addEventListener('click', function () {
-          btnLogin.disabled = true;
-          activeGuided = null;
-          guidedStatusText = 'Uruchamianie sesji noVNC dla ' + acc.name + '...';
-          guidedStatusIsError = false;
-          renderLoginBanner();
-          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', 'POST', {}).then(function (r) {
-            btnLogin.disabled = false;
-            if (r && r.ok && r.novncUrl) {
-              guidedStatusText = null;
-              guidedStatusIsError = false;
-              activeGuided = r;
-              renderLoginBanner();
-            } else {
-              guidedStatusText = 'Błąd logowania ' + acc.name + ': ' + ((r && r.error) || 'Guided login unavailable');
+        if (isActiveThis) {
+          var cardSafeHref = null;
+          try {
+            var cu = new URL(String(activeGuided.novncUrl || ''));
+            if (cu.protocol === 'http:' || cu.protocol === 'https:') cardSafeHref = cu.href;
+          } catch { /* ignore */ }
+          if (cardSafeHref) {
+            var cardLink = document.createElement('a');
+            cardLink.href = cardSafeHref;
+            cardLink.target = '_blank';
+            cardLink.rel = 'noopener noreferrer';
+            cardLink.className = 'btn btn-xs btn-accent';
+            cardLink.textContent = 'Otwórz noVNC (' + activeGuided.regionId + ')';
+            actions.appendChild(cardLink);
+          }
+          var cardSave = el('button', 'btn btn-xs btn-ok', t('museLoginComplete'));
+          cardSave.type = 'button';
+          cardSave.addEventListener('click', function () {
+            var cur = activeGuided;
+            if (!cur) return;
+            cardSave.disabled = true;
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/complete', 'POST', {
+              sessionId: cur.sessionId,
+            }).then(function (r) {
+              if (r && r.ok) {
+                activeGuided = null;
+                guidedStatusText = null;
+                renderLoginBanner();
+                loadMuseFleet();
+                note('Muse session saved');
+              } else {
+                cardSave.disabled = false;
+                note((r && r.error) || 'Failed to save Muse session', true);
+              }
+            });
+          });
+          actions.appendChild(cardSave);
+        } else {
+          var btnLogin = el('button', 'btn btn-xs', isStartingThis ? 'Uruchamianie noVNC...' : (acc.hasSession ? t('museReloginBtn') : t('museLoginBtn')));
+          btnLogin.type = 'button';
+          btnLogin.disabled = Boolean(startingAccount);
+          btnLogin.addEventListener('click', function () {
+            if (startingAccount) return;
+            var seq = ++loginRequestSeq;
+            startingAccount = acc.name;
+            activeGuided = null;
+            guidedStatusText = 'Uruchamianie sesji noVNC dla ' + acc.name + '...';
+            guidedStatusIsError = false;
+            renderLoginBanner();
+            if (lastMuseData) renderMusePayload(lastMuseData);
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', 'POST', {}).then(function (r) {
+              if (seq !== loginRequestSeq) return;
+              startingAccount = null;
+              if (r && r.ok && r.novncUrl) {
+                guidedStatusText = null;
+                guidedStatusIsError = false;
+                activeGuided = r;
+                renderLoginBanner();
+                if (lastMuseData) renderMusePayload(lastMuseData);
+                var b = byId('museLoginBanner');
+                if (b && typeof b.scrollIntoView === 'function') b.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              } else {
+                guidedStatusText = 'Błąd logowania ' + acc.name + ': ' + ((r && r.error) || 'Guided login unavailable');
+                guidedStatusIsError = true;
+                renderLoginBanner();
+                if (lastMuseData) renderMusePayload(lastMuseData);
+                note((r && r.error) || 'Guided login unavailable', true);
+              }
+            }).catch(function (err) {
+              if (seq !== loginRequestSeq) return;
+              startingAccount = null;
+              guidedStatusText = 'Błąd połączenia: ' + (err && err.message ? err.message : 'unknown');
               guidedStatusIsError = true;
               renderLoginBanner();
-              note((r && r.error) || 'Guided login unavailable', true);
-            }
-          }).catch(function (err) {
-            btnLogin.disabled = false;
-            guidedStatusText = 'Błąd połączenia: ' + (err && err.message ? err.message : 'unknown');
-            guidedStatusIsError = true;
-            renderLoginBanner();
+              if (lastMuseData) renderMusePayload(lastMuseData);
+            });
           });
-        });
-        actions.appendChild(btnLogin);
+          actions.appendChild(btnLogin);
+        }
 
         var btnWake = el('button', 'btn btn-xs', t('museWakeBtn'));
         btnWake.type = 'button';
