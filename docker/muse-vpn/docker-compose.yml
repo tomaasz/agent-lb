@@ -1,0 +1,172 @@
+# Fail-closed US VPN egress stack for AgentLB Phase 34 (Muse Provider).
+#
+# Security invariants:
+# - FIREWALL=on + DOT=on inside every Gluetun container (iptables kill-switch, zero Polish DNS/IP leaks).
+# - Control API and HTTP proxy ports bind strictly to 127.0.0.1 (never 0.0.0.0).
+# - On-demand noVNC guided login port binds strictly to Tailscale IP (default 100.87.39.48).
+# - Default profile launches `gluetun-us-east`; add `--profile multi-region` to also launch
+#   `gluetun-us-central` and `gluetun-us-west` for 6-10+ Muse accounts.
+# - Wave 3 attaches `muse-browser-bridge` via `network_mode: service:gluetun-us-east`.
+
+services:
+  gluetun-us-east:
+    image: qmcgaw/gluetun:v3
+    container_name: muse-gluetun-us-east
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    networks:
+      muse-vpn-net:
+        ipv4_address: 172.30.34.11
+    environment:
+      - TZ=America/New_York
+      - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
+      - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - WIREGUARD_IMPLEMENTATION=userspace
+      - OPENVPN_USER=${MUSE_VPN_USER}
+      - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
+      - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_EAST:-}
+      - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_EAST:-}
+      - SERVER_COUNTRIES=United States
+      - SERVER_CITIES=${MUSE_US_EAST_CITIES:-New York,Miami}
+      - FIREWALL=on
+      - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
+      - FIREWALL_INPUT_PORTS=8000,8888,3461,6081
+      - DOT=on
+      - DOT_PROVIDERS=cloudflare
+      - HTTPPROXY=on
+      - HTTPPROXY_LISTENING_ADDRESS=:8888
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - PUBLICIP_PERIOD=5m
+      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+    ports:
+      # Loopback-only ports for agent-lb on debian-lite
+      - "127.0.0.1:8011:8000"
+      - "127.0.0.1:8881:8888"
+      - "127.0.0.1:3461:3461"
+      # Tailscale-only on-demand one-time-token noVNC guided login port
+      - "${MUSE_TAILSCALE_IP:-100.87.39.48}:6081:6081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  gluetun-us-central:
+    image: qmcgaw/gluetun:v3
+    container_name: muse-gluetun-us-central
+    profiles: ["multi-region"]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    networks:
+      muse-vpn-net:
+        ipv4_address: 172.30.34.12
+    environment:
+      - TZ=America/Chicago
+      - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
+      - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - WIREGUARD_IMPLEMENTATION=userspace
+      - OPENVPN_USER=${MUSE_VPN_USER}
+      - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
+      - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_CENTRAL:-}
+      - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_CENTRAL:-}
+      - SERVER_COUNTRIES=United States
+      - SERVER_CITIES=${MUSE_US_CENTRAL_CITIES:-Dallas,Chicago,Houston}
+      - FIREWALL=on
+      - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
+      - FIREWALL_INPUT_PORTS=8000,8888
+      - DOT=on
+      - DOT_PROVIDERS=cloudflare
+      - HTTPPROXY=on
+      - HTTPPROXY_LISTENING_ADDRESS=:8888
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - PUBLICIP_PERIOD=5m
+      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+    ports:
+      - "127.0.0.1:8012:8000"
+      - "127.0.0.1:8882:8888"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  gluetun-us-west:
+    image: qmcgaw/gluetun:v3
+    container_name: muse-gluetun-us-west
+    profiles: ["multi-region"]
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    networks:
+      muse-vpn-net:
+        ipv4_address: 172.30.34.13
+    environment:
+      - TZ=America/Los_Angeles
+      - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
+      - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - WIREGUARD_IMPLEMENTATION=userspace
+      - OPENVPN_USER=${MUSE_VPN_USER}
+      - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
+      - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_WEST:-}
+      - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_WEST:-}
+      - SERVER_COUNTRIES=United States
+      - SERVER_CITIES=${MUSE_US_WEST_CITIES:-Los Angeles,Seattle}
+      - FIREWALL=on
+      - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
+      - FIREWALL_INPUT_PORTS=8000,8888
+      - DOT=on
+      - DOT_PROVIDERS=cloudflare
+      - HTTPPROXY=on
+      - HTTPPROXY_LISTENING_ADDRESS=:8888
+      - HTTP_CONTROL_SERVER_ADDRESS=:8000
+      - PUBLICIP_PERIOD=5m
+      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+    ports:
+      - "127.0.0.1:8013:8000"
+      - "127.0.0.1:8883:8888"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  muse-browser-bridge:
+    build:
+      context: ../muse-bridge
+      dockerfile: Dockerfile
+    image: agent-lb-muse-browser-bridge:local
+    container_name: muse-browser-bridge
+    restart: unless-stopped
+    network_mode: "service:gluetun-us-east"
+    depends_on:
+      gluetun-us-east:
+        condition: service_healthy
+    read_only: true
+    shm_size: "512m"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+      - /home/pwuser/.cache:rw,nosuid,size=128m
+    environment:
+      - MUSE_BRIDGE_HOST=127.0.0.1
+      - MUSE_BRIDGE_PORT=3461
+      - MUSE_NOVNC_PORT=6081
+      - MUSE_GLUETUN_CONTROL_URL=http://127.0.0.1:8000
+      - MUSE_BRIDGE_SECRET=${MUSE_BRIDGE_SECRET}
+
+networks:
+  muse-vpn-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.34.0/24

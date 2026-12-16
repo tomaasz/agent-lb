@@ -22,3 +22,24 @@ groups:
           severity: warning
         annotations:
           summary: AgentLB p95 first token latency exceeds 30 seconds
+      - alert: AgentLBMuseUsVpnDown
+        expr: agentlb_alert{name="muse_us_vpn_down"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Muse US VPN egress is unavailable or non-US (fail-closed 503 active)
+      - alert: AgentLBMuseLoginRequired
+        expr: agentlb_alert{name="muse_login_required"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: One or more Muse accounts require guided human login via Tailscale noVNC
+      - alert: AgentLBMusePoolExhausted
+        expr: agentlb_alert{name="muse_pool_exhausted"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: All enabled Muse accounts are unavailable (token limited, login required, or VPN down)

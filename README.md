@@ -409,7 +409,7 @@ Configuration is stored in `~/.config/agent-lb.json` (mode `0600`). See [`config
 
 Over time it grew into a universal multi-provider gateway for interactive developers and autonomous coding agents:
 
-- **Multi-Provider Support:** First-class routing across Anthropic Claude, OpenAI Codex / ChatGPT (OAuth PKCE and API keys), and optional Google AGY pools.
+- **Multi-Provider Support:** First-class routing across Anthropic Claude, OpenAI Codex / ChatGPT (OAuth PKCE and API keys), optional Google AGY pools, Grok subscriptions, BYOK gateways, and fail-closed US-VPN **Meta Muse** multi-account orchestration (see [`docs/muse-provider.md`](docs/muse-provider.md)).
 - **Fair-Share Admission & Smart Routing:** Max-min fair-share concurrency control, per-`(account, modelFamily)` circuit breakers, EWMA/p95 latency penalties, soft draining, and per-client USD budget enforcement.
 - **Keep-Warm & Deduplication:** Working-hours keep-warm scheduling and deterministic tool-call replay protection.
 - **Enterprise Ops & Mobile Companion:** Strict-CSP WCAG 2.1 AA Web Dashboard with live SSE Request Inspector, 24h/7d SVG analytics, billing CSV/JSON exports, multi-admin RBAC + audit trail, optional AES-256-GCM config encryption, and a native Android 17 companion app (`android/`).

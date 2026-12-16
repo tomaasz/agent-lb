@@ -17,6 +17,11 @@ import { handleBulkAccountControl } from "./control-bulk.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
 import { handleVaultControl } from "./control-vault.js";
+import { validateMuseConfig, DEFAULT_MUSE_CONFIG } from "./muse-config.js";
+import { MuseVpnGuard } from "./muse-vpn-guard.js";
+import { MuseAccountStore } from "./muse-accounts.js";
+import { createMuseTransport } from "./muse-transport.js";
+import { createMuseControlHandler, isClientKeyAllowedForMuse, isMuseAgentAllowedPath } from "./control-muse.js";
 import { computeFleetCapacity } from "./fleet-capacity.js";
 import { createMcpHandler, MAX_MCP_BODY_BYTES } from "./mcp-server.js";
 import { buildT3CodeUsageResponse } from "./t3code-usage.js";
@@ -608,6 +613,47 @@ export function createProxyServer(
     requestInspector,
     analyticsStore,
   });
+  const resolveMuseConfig = () => {
+    try {
+      return config.muse ? validateMuseConfig(config.muse) : validateMuseConfig({ enabled: false });
+    } catch {
+      return { ...DEFAULT_MUSE_CONFIG, enabled: false };
+    }
+  };
+  let museConfig = resolveMuseConfig();
+  const defaultMuseDir = join(dirname(getAgyAccountsPath()), "agent-lb", "muse");
+  const defaultMuseKeyPath = join(dirname(getAgyAccountsPath()), "agent-lb", "muse-keys", "muse.key");
+  const museVpnGuard = hooks.museVpnGuard || new MuseVpnGuard({
+    config: museConfig,
+    disallowedHostIp: process.env.AGENT_LB_HOST_PUBLIC_IP || null,
+  });
+  const museStore = hooks.museStore || new MuseAccountStore({
+    storagePath: museConfig.storagePath || join(defaultMuseDir, "accounts.json"),
+    encryptionKeyPath: museConfig.encryptionKeyPath || defaultMuseKeyPath,
+    regions: Object.keys(museConfig.regions || { "us-east": true }),
+    defaultRegion: museConfig.defaultRegion || "us-east",
+  });
+  const museTransport = hooks.museTransport || createMuseTransport({ config: museConfig, vpnGuard: museVpnGuard });
+  if (museConfig.enabled && !hooks.museVpnGuard) {
+    museVpnGuard.start();
+  }
+  const readMuseReadOnly = () => {
+    const cfg = resolveMuseConfig();
+    const regions = museVpnGuard.statusSnapshot();
+    return {
+      enabled: Boolean(cfg.enabled),
+      regions,
+      summary: museStore.getReadOnlySummary(regions),
+    };
+  };
+  const handleMuseControl = createMuseControlHandler({
+    getMuseConfig: () => resolveMuseConfig(),
+    getMuseStore: () => museStore,
+    getMuseVpnGuard: () => museVpnGuard,
+    getMuseTransport: () => museTransport,
+    ...(hooks.museSleep ? { sleep: hooks.museSleep } : {}),
+    ...(hooks.museSyncToAkta ? { syncToAkta: hooks.museSyncToAkta } : {}),
+  });
   const alertEngine = new AlertEngine({
     getMetrics: () => metricsFor(config),
     getAccountManager: () => accountManager,
@@ -619,6 +665,7 @@ export function createProxyServer(
       !agyDisabled() && (agyPool || agyStore)
         ? getQueueStats({ pool: agyPool, store: agyStore })
         : getQueueStats(),
+    getMuseReadOnly: readMuseReadOnly,
     includeExtendedRules: true,
     thresholds: config.alerts?.thresholds || {},
   });
@@ -678,6 +725,7 @@ export function createProxyServer(
   const mcpHandler = createMcpHandler({
     accountManager,
     getAgyAccounts: readAgyAccountsReadOnly,
+    getMuseReadOnly: readMuseReadOnly,
     analyticsStore,
     alertEngine,
     getOperationalCounts,
@@ -940,6 +988,7 @@ export function createProxyServer(
         req.method === "GET" &&
         (normApiPath === "/api/auth/verify" ||
           normApiPath === "/api/agy/accounts" ||
+          normApiPath === "/api/muse/accounts" ||
           normApiPath === "/api/fleet/capacity" ||
           normApiPath === "/fleet/capacity" ||
           normApiPath === "/status" ||
@@ -1000,7 +1049,7 @@ export function createProxyServer(
       // Protect every management alias BEFORE dispatch (including reload,
       // switch and setup/pull). Provider identity endpoints remain data-plane.
       const managementPath =
-        /^\/(?:api\/(?:auth|keys|users|accounts|agy|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault|fleet|mcp)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|fleet(?:\/|$)|mcp(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
+        /^\/(?:api\/(?:auth|keys|users|accounts|agy|muse|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault|fleet|mcp)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|fleet(?:\/|$)|mcp(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
           normApiPath,
         );
       const isStationReadOnlyEndpoint =
@@ -1011,6 +1060,11 @@ export function createProxyServer(
             normApiPath === "/fleet/capacity")) ||
           (req.method === "POST" &&
             (normApiPath === "/api/mcp" || normApiPath === "/mcp")));
+      const isStationMuseEndpoint =
+        !isAbsoluteForwardProxy &&
+        Boolean(auth.ok) &&
+        isMuseAgentAllowedPath(req.method, normApiPath) &&
+        isClientKeyAllowedForMuse(auth.entry);
       const isAdmin =
         !isSessionViewer &&
         !isSessionOperator &&
@@ -1026,7 +1080,8 @@ export function createProxyServer(
         !isAdmin &&
         !isOperatorAllowed &&
         !(isSessionViewer && isViewerAllowedPath) &&
-        !isStationReadOnlyEndpoint
+        !isStationReadOnlyEndpoint &&
+        !isStationMuseEndpoint
       ) {
         const isMcpUnauth =
           (normApiPath === "/api/mcp" || normApiPath === "/mcp") &&
@@ -3345,6 +3400,20 @@ export function createProxyServer(
       }
 
       if (
+        await handleMuseControl({
+          req,
+          res,
+          normApiPath,
+          isAdmin,
+          isOperator: isSessionOperator,
+          isViewer: isSessionViewer,
+          clientEntry: auth.entry || null,
+        })
+      ) {
+        return;
+      }
+
+      if (
         await handleVaultControl({
           req,
           res,
@@ -3353,6 +3422,7 @@ export function createProxyServer(
           accountManager,
           agyStore,
           agyFactory: ensureAgyIfEnabled,
+          museStore,
           hooks,
           isAdmin,
           verifyLiveAgyToken: hooks?.vault?.verifyLiveAgyToken || (async ({ token }) => {
@@ -6031,6 +6101,17 @@ export function createProxyServer(
     alertEngine.configure(nextAlerts?.thresholds || {});
     alertNotifier.configure(nextAlerts || null, config);
   };
+  server.applyMuseConfig = (nextMuse) => {
+    config.muse = nextMuse;
+    museConfig = resolveMuseConfig();
+    museVpnGuard?.updateConfig?.(museConfig);
+    museTransport?.updateConfig?.(museConfig);
+    museStore?.updateRegions?.(Object.keys(museConfig.regions || { "us-east": true }), museConfig.defaultRegion || "us-east");
+    if (!hooks.museVpnGuard) {
+      if (museConfig.enabled) museVpnGuard?.start?.();
+      else museVpnGuard?.stop?.();
+    }
+  };
   server.once('listening', () => {
     if (agyDisabled()) return;
     try { ensureAgy(); } catch { console.error('[AgentLB] AGY diagnostics initialization failed'); }
@@ -6044,6 +6125,7 @@ export function createProxyServer(
     healthChecker.stop();
     requestInspector.closeAll();
     alertNotifier.stop();
+    museVpnGuard?.stop?.();
     agyPool?.stopAll();
     agyChecks?.stop?.();
     Promise.resolve()

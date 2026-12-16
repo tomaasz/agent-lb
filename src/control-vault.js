@@ -192,6 +192,7 @@ function parseDiscoverOverrides(body) {
  *   accountManager?: any,
  *   agyStore?: any,
  *   agyFactory?: (() => any) | null,
+ *   museStore?: any,
  *   hooks?: any,
  *   isAdmin: boolean,
  *   verifyLiveAgyToken?: ((args: { email: string | null, token: any }) => Promise<any>) | null,
@@ -207,6 +208,7 @@ export async function handleVaultControl({
   accountManager = null,
   agyStore = null,
   agyFactory = null,
+  museStore = null,
   hooks = {},
   isAdmin,
   verifyLiveAgyToken = null,
@@ -354,11 +356,13 @@ export async function handleVaultControl({
       const poolAccounts = buildMergedPoolAccounts(config?.accounts, accountManager?.accounts);
       const resolvedAgyStore = agyStore || (typeof agyFactory === 'function' ? agyFactory()?.store : null);
       const agyAccounts = typeof resolvedAgyStore?.list === 'function' ? resolvedAgyStore.list() : [];
+      const museAccounts = typeof museStore?.listPublic === 'function' ? museStore.listPublic() : [];
 
       const report = await discoverVaultCandidates({
         vaultConfig: effectiveCfg,
         poolAccounts,
         agyAccounts,
+        museAccounts,
         probe,
         vaults: overrides.vaults,
         tag: overrides.tag,
@@ -724,10 +728,12 @@ export async function handleVaultControl({
         : Boolean(redactedVault.hasServiceAccountToken);
       if (hasVaultAuth) {
         try {
+          const museAccounts = typeof museStore?.listPublic === 'function' ? museStore.listPublic() : [];
           vaultReport = await discoverVaultCandidates({
             vaultConfig: config?.vault || { provider: '1password', mode: 'cli', enabled: false },
             poolAccounts,
             agyAccounts,
+            museAccounts,
             probe,
             vaults: overrides.vaults,
             tag: overrides.tag,

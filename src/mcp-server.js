@@ -126,11 +126,12 @@ function hasForbiddenKeys(value) {
  * Compute strictly sanitized per-provider health counts (zero emails, names,
  * tokens, or URLs).
  *
- * @param {{ accountManager?: any, agyAccounts?: any[], now?: number }} params
+ * @param {{ accountManager?: any, agyAccounts?: any[], museSummary?: any, now?: number }} params
  */
 export function buildSanitizedAccountHealth({
   accountManager = null,
   agyAccounts = [],
+  museSummary = null,
   now = Date.now(),
 } = {}) {
   const emptyBucket = () => ({
@@ -239,6 +240,20 @@ export function buildSanitizedAccountHealth({
     }
   }
 
+  if (museSummary && typeof museSummary === 'object' && (Number(museSummary.total) > 0 || Number(museSummary.enabled) > 0)) {
+    const enabled = Number(museSummary.enabled) || 0;
+    const total = Number(museSummary.total) || enabled;
+    providers.muse = {
+      enabled,
+      disabled: Math.max(0, total - enabled),
+      healthy: Number(museSummary.healthy) || 0,
+      degraded: Number(museSummary.vpnUnavailable) || 0,
+      authBlocked: Number(museSummary.loginRequired) || 0,
+      tosBlocked: 0,
+      quotaExhausted: Number(museSummary.tokenLimited) || 0,
+    };
+  }
+
   const issueFlags = [];
   for (const [name, b] of Object.entries(providers)) {
     if (b.authBlocked > 0) issueFlags.push(`${name}:auth_blocked(${b.authBlocked})`);
@@ -341,6 +356,7 @@ export function recommendModelFromCapacity(capacity, args = {}) {
  * @param {{
  *   accountManager?: any,
  *   getAgyAccounts?: () => any[],
+ *   getMuseReadOnly?: () => any,
  *   analyticsStore?: any,
  *   alertEngine?: any,
  *   getOperationalCounts?: () => { openCircuitBreakers?: number, drainingAccounts?: number },
@@ -351,6 +367,7 @@ export function recommendModelFromCapacity(capacity, args = {}) {
 export function createMcpHandler({
   accountManager = null,
   getAgyAccounts = null,
+  getMuseReadOnly = null,
   analyticsStore = null,
   alertEngine = null,
   getOperationalCounts = null,
@@ -365,6 +382,14 @@ export function createMcpHandler({
       return [];
     }
   };
+  const safeGetMuseSummary = () => {
+    try {
+      const snap = typeof getMuseReadOnly === 'function' ? getMuseReadOnly() : null;
+      return snap && snap.enabled === true && snap.summary ? snap.summary : null;
+    } catch {
+      return null;
+    }
+  };
 
   /**
    * @param {string} toolName
@@ -373,14 +398,15 @@ export function createMcpHandler({
   const executeTool = (toolName, toolArgs) => {
     const ts = now();
     const agyAccounts = safeGetAgy();
-    const capacity = computeFleetCapacity({ accountManager, agyAccounts, now: ts });
+    const museSummary = safeGetMuseSummary();
+    const capacity = computeFleetCapacity({ accountManager, agyAccounts, museSummary, now: ts });
 
     if (toolName === 'quota_summary') {
       return capacity;
     }
 
     if (toolName === 'account_health') {
-      return buildSanitizedAccountHealth({ accountManager, agyAccounts, now: ts });
+      return buildSanitizedAccountHealth({ accountManager, agyAccounts, museSummary, now: ts });
     }
 
     if (toolName === 'recommend_model') {
@@ -415,6 +441,9 @@ export function createMcpHandler({
       const activeProviders = Object.entries(capacity.tiers)
         .filter(([, info]) => info && info.healthy > 0)
         .map(([tier]) => tier);
+      if (museSummary && Number(museSummary.healthy) > 0) {
+        activeProviders.push('muse');
+      }
 
       return {
         computedAt: capacity.computedAt,
@@ -430,6 +459,7 @@ export function createMcpHandler({
         firingAlerts,
         activeProviders,
         promptCache,
+        ...(capacity.muse ? { muse: capacity.muse } : {}),
       };
     }
 

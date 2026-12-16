@@ -372,3 +372,7 @@ osierocona po martwym PID jest odzyskiwana. Nieczytelna blokada albo przerwany
 proces odzyskiwania (`.recovery`) wymagają ręcznego usunięcia blokad po
 zatrzymaniu wszystkich procesów używających magazynu; nie usuwać ich w trakcie
 aktywnego sprawdzania. Uszkodzony plik danych nigdy nie jest zastępowany pustym.
+
+## Dostawca Muse (multi-account + US VPN fail-closed)
+
+AgentLB obsługuje pulę kont Meta Muse (`muse-1..N`) z obowiązkowym wyjściem przez tunel US VPN (`qmcgaw/gluetun`, twardy fail-closed `503 muse_us_vpn_unavailable`), szyfrowanym magazynem sesji `AES-256-GCM`, ręcznym logowaniem przez jednorazowy noVNC na Tailscale, autoryzowanym REST API `/api/muse/*` (`allowedProviders: ["muse"]`) oraz dwukierunkową synchronizacją limitów tokenów z `akta-trans`. Zobacz [`docs/muse-provider.md`](docs/muse-provider.md) oraz [`clients/muse_client.py`](clients/muse_client.py).

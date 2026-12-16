@@ -120,3 +120,21 @@ Prywatna kolejka wdrożenia może znajdować się na serwerze zarządzającym w
 `~/.local/share/agylb/rollout/`. Timer ponawia próbę co 10 minut i wyłącza
 się po wykonaniu wszystkich instalacji. Można go zatrzymać poleceniem
 `systemctl --user disable --now agylb-rollout.timer`.
+
+## `muse_client.py` (dostawca Muse — Faza 34)
+
+Bez-zależnościowy klient Python 3 (wyłącznie biblioteka standardowa) do komunikacji
+agentów (`akta-trans`, `agy`, Claude Code, `n8n`) z REST API `/api/muse/*` w AgentLB
+(klucz stacji z `allowedProviders: ["muse"]`).
+
+```bash
+export AGENT_LB_URL="http://100.87.39.48:3456"
+export AGENT_LB_MUSE_KEY="<klucz-z-allowedProviders-muse>"
+python3 clients/muse_client.py status
+python3 clients/muse_client.py send "Sprawdź inbox/ i przerób nowe paczki."
+python3 clients/muse_client.py send-to muse-2 "Sprawdź Genealogy/_akta_trans_exchange_muse-2/inbox/."
+python3 clients/muse_client.py broadcast "Sprawdź inbox/ i przerób nowe paczki."
+python3 clients/muse_client.py token-limit muse-2 --action report --source akta-trans
+```
+
+Pełna dokumentacja i runbook US VPN (Gluetun + noVNC Tailscale): [`docs/muse-provider.md`](../docs/muse-provider.md).

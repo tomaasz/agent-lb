@@ -419,7 +419,7 @@ export function redactVaultConfig(raw, { env = process.env } = {}) {
  * token prefix, URLs, tags, title, and (as fallback) vault name.
  *
  * @param {{ title?: string, urls?: string[], tags?: string[], vaultName?: string | null, apiKey?: string | null, accessToken?: string | null, refreshToken?: string | null, explicitProvider?: string | null }} info
- * @returns {'anthropic' | 'codex' | 'agy' | 'unknown'}
+ * @returns {'anthropic' | 'codex' | 'agy' | 'muse' | 'unknown'}
  */
 export function detectProviderFromVaultItem(info) {
   const explicit = typeof info.explicitProvider === 'string'
@@ -428,6 +428,7 @@ export function detectProviderFromVaultItem(info) {
   if (explicit === 'anthropic' || explicit === 'claude') return 'anthropic';
   if (explicit === 'codex' || explicit === 'openai' || explicit === 'chatgpt') return 'codex';
   if (explicit === 'agy' || explicit === 'google' || explicit === 'gemini' || explicit === 'antigravity') return 'agy';
+  if (explicit === 'muse' || explicit === 'muse.ai' || explicit === 'meta-muse') return 'muse';
 
   const secrets = [info.apiKey, info.accessToken, info.refreshToken].filter((s) => typeof s === 'string');
   for (const s of secrets) {
@@ -443,13 +444,16 @@ export function detectProviderFromVaultItem(info) {
   ].map((s) => String(s || '').toLowerCase());
 
   const joined = haystacks.join(' ');
+  if (/(?:muse\.ai|\bmuse-\d+\b)/.test(joined)) return 'muse';
   if (/(?:claude\.ai|anthropic\.com|\bclaude\b|\banthropic\b)/.test(joined)) return 'anthropic';
   if (/(?:chatgpt\.com|openai\.com|\bcodex\b|\bopenai\b|\bchatgpt\b)/.test(joined)) return 'codex';
   if (/(?:antigravity\.google|gemini\.google|accounts\.google|aistudio\.google|\bagy\b|\bgemini\b|\bgoogle\b)/.test(joined)) return 'agy';
+  if (/\bmuse\b/.test(joined)) return 'muse';
 
-  // Fallback: infer provider from the dedicated vault name (e.g. "Google-Pool", "Codex", "Claude")
+  // Fallback: infer provider from the dedicated vault name (e.g. "Google-Pool", "Codex", "Claude", "Muse")
   const vName = String(info.vaultName || '').toLowerCase();
   if (vName) {
+    if (/(?:\bmuse\b|muse\.ai)/.test(vName)) return 'muse';
     if (/(?:claude|anthropic)/.test(vName)) return 'anthropic';
     if (/(?:codex|openai|chatgpt)/.test(vName)) return 'codex';
     if (/(?:antigravity|gemini|google|\bagy\b)/.test(vName)) return 'agy';
@@ -571,7 +575,10 @@ export function classifyVaultItem(rawItem) {
 
   /** @type {'api_key' | 'oauth_token' | 'login_only' | 'unknown'} */
   let credentialKind = 'unknown';
-  if (accessToken || refreshToken) {
+  if (provider === 'muse') {
+    // Muse accounts ALWAYS require guided human login via US VPN noVNC; never auto-import passwords.
+    credentialKind = (email || hasPassword || urls.length > 0 || title) ? 'login_only' : 'unknown';
+  } else if (accessToken || refreshToken) {
     credentialKind = 'oauth_token';
   } else if (apiKey) {
     credentialKind = 'api_key';

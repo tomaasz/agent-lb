@@ -287,6 +287,7 @@
   .is-operator-mode #btnAgyRemoveBanned,
   .is-operator-mode .agy-tos-remove-btn,
   .is-operator-mode #btnFixAllExpired,
+  .is-operator-mode .muse-admin-only,
   .is-operator-mode .agy-relogin-btn { display: none !important; }
   .is-viewer-mode .header-group-primary,
   .is-viewer-mode .header-group-ops,
@@ -313,6 +314,9 @@
   .is-viewer-mode .btn-usage-chip,
   .is-viewer-mode .btn-reset-mini,
   .is-viewer-mode .agy-error-row .btn-icon,
+  .is-viewer-mode .muse-toolbar-actions,
+  .is-viewer-mode .muse-card-actions,
+  .is-viewer-mode .muse-login-banner,
   .is-viewer-mode .agy-relogin-btn { display: none !important; }
   .is-viewer-mode .card.draggable { cursor: default; }
   .header-brand .sub { margin-bottom: 0; }
@@ -867,6 +871,13 @@
 
   .col-title.agy { color: var(--provider-agy); }
   .col-title.grok { color: var(--provider-grok); }
+  .col-title.muse { color: var(--accent); }
+  .muse-panel { margin-top: var(--space-3); padding: var(--space-3); }
+  .muse-vpn-pills { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+  .muse-accounts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-2); }
+  .muse-card { border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-subtle); display: flex; flex-direction: column; gap: var(--space-1); }
+  .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
+  .muse-login-banner { margin-bottom: var(--space-2); padding: var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-subtle); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }
   .agy-cli-box { margin: 0 0 var(--space-2); border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); background: var(--surface-subtle); font-size: var(--fs-xs); }
   .agy-cli-summary { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-2); cursor: pointer; color: var(--dim); font-weight: var(--fw-semibold); list-style: none; }

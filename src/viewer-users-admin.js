@@ -12,6 +12,7 @@ const OPERATOR_ALLOWED_GET = new Set([
   '/api/health-check/status',
   '/health-check/status',
   '/api/agy/accounts',
+  '/api/muse/accounts',
   '/api/inspector/requests',
   '/api/inspector/stream',
   '/inspector/requests',
@@ -53,7 +54,11 @@ const OPERATOR_ALLOWED_POST = new Set([
   '/api/agy/accounts/clear-quota',
   '/api/agy/accounts/clear-health',
   '/api/agy/accounts/subscription',
+  '/api/muse/send',
+  '/api/muse/broadcast',
 ]);
+
+const OPERATOR_ALLOWED_MUSE_POST_RE = /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|token-limit|login-session(?:\/(?:complete|cancel))?)$/;
 
 /**
  * Determines whether a scoped `operator` role is permitted to invoke the
@@ -63,7 +68,7 @@ const OPERATOR_ALLOWED_POST = new Set([
  */
 export function isOperatorAllowedPath(method, normApiPath) {
   if (method === 'GET') return OPERATOR_ALLOWED_GET.has(normApiPath);
-  if (method === 'POST') return OPERATOR_ALLOWED_POST.has(normApiPath);
+  if (method === 'POST') return OPERATOR_ALLOWED_POST.has(normApiPath) || OPERATOR_ALLOWED_MUSE_POST_RE.test(normApiPath);
   return false;
 }
 

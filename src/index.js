@@ -524,7 +524,9 @@ async function serverCommand() {
     config.alerts = diskConfig.alerts;
     config.vault = diskConfig.vault;
     config.brokerBridge = diskConfig.brokerBridge;
+    config.muse = diskConfig.muse;
     server?.applyAlertsConfig?.(config.alerts);
+    server?.applyMuseConfig?.(config.muse);
     accountManager.setRoutes(config.routes);
     accountManager.setAutoDrainMargin(diskConfig.autoDrainMargin ?? 0.08);
     accountManager.configureCircuitBreaker({ ...DEFAULT_CB_OPTIONS, ...(diskConfig.circuitBreaker || {}) });

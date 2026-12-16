@@ -1,0 +1,748 @@
+// @ts-check
+// Phase 34 (MUSE-34-02): Multi-account Muse registry with encrypted session
+// persistence, sticky US VPN region affinity, token-limit tracking, and
+// deterministic least-loaded healthy selection.
+//
+// Security invariants:
+// - NEVER returns `sessionBlob`, cookies, localStorage, or passwords in any
+//   public view (`listPublic`, `getPublic`, `getReadOnlySummary`).
+// - NEVER stores plaintext passwords; `vaultRef` holds read-only 1Password
+//   metadata only (`{ provider, vault, itemId }`).
+// - NEVER silently moves an individual account across US VPN regions.
+
+import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
+
+export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+
+/**
+ * Validate a Muse account name (`muse-1`, `muse-2`, ...).
+ *
+ * @param {any} raw
+ * @returns {string}
+ */
+export function normalizeMuseAccountName(raw) {
+  if (typeof raw !== 'string') throw new Error('Muse account name must be a string');
+  const name = raw.trim().toLowerCase();
+  if (!MUSE_ACCOUNT_NAME_RE.test(name)) {
+    throw new Error('Muse account name must match /^[a-z0-9][a-z0-9._-]{0,63}$/');
+  }
+  return name;
+}
+
+/**
+ * Normalize optional 1Password read-only vault reference.
+ *
+ * @param {any} raw
+ */
+function normalizeVaultRef(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('vaultRef must be an object');
+  }
+  const itemId = typeof raw.itemId === 'string' && raw.itemId.trim() ? raw.itemId.trim().slice(0, 128) : null;
+  if (!itemId || CONTROL_CHAR_RE.test(itemId)) {
+    throw new Error('vaultRef.itemId must be a valid non-empty string');
+  }
+  const vault = typeof raw.vault === 'string' && raw.vault.trim() ? raw.vault.trim().slice(0, 128) : null;
+  if (vault && CONTROL_CHAR_RE.test(vault)) {
+    throw new Error('vaultRef.vault contains invalid characters');
+  }
+  return {
+    provider: '1password',
+    vault,
+    itemId,
+  };
+}
+
+/**
+ * Normalize optional Google Drive exchange directory name (`_akta_trans_exchange*`).
+ *
+ * @param {any} raw
+ * @param {string} name
+ * @returns {string | null}
+ */
+function normalizeExchangeDir(raw, name) {
+  if (raw === undefined) {
+    return name === 'muse-1' ? '_akta_trans_exchange' : `_akta_trans_exchange_${name}`;
+  }
+  if (raw === null || String(raw).trim() === '') return null;
+  const s = String(raw).trim();
+  if (s.length > 128 || CONTROL_CHAR_RE.test(s) || s.includes('..') || s.includes('/') || s.includes('\\')) {
+    throw new Error('exchangeDir must be a single safe folder name');
+  }
+  return s;
+}
+
+/**
+ * Normalize optional batch prefix (`batch` / `batch_muse-2`).
+ *
+ * @param {any} raw
+ * @param {string} name
+ * @returns {string | null}
+ */
+function normalizeBatchPrefix(raw, name) {
+  if (raw === undefined) {
+    return name === 'muse-1' ? 'batch' : `batch_${name}`;
+  }
+  if (raw === null || String(raw).trim() === '') return null;
+  const s = String(raw).trim();
+  if (s.length > 64 || CONTROL_CHAR_RE.test(s) || /[^a-zA-Z0-9._-]/.test(s)) {
+    throw new Error('batchPrefix contains invalid characters');
+  }
+  return s;
+}
+
+export class MuseAccountStore {
+  /**
+   * @param {{
+   *   storagePath: string,
+   *   encryptionKeyPath: string | null,
+   *   regions?: string[],
+   *   defaultRegion?: string,
+   *   now?: () => number,
+   * }} opts
+   */
+  constructor({ storagePath, encryptionKeyPath, regions = ['us-east'], defaultRegion = 'us-east', now = () => Date.now() }) {
+    this._storagePath = storagePath;
+    this._encryptionKeyPath = encryptionKeyPath || null;
+    this._regions = Array.isArray(regions) && regions.length > 0 ? [...regions] : ['us-east'];
+    this._defaultRegion = this._regions.includes(defaultRegion) ? defaultRegion : this._regions[0];
+    this._now = now;
+    /** @type {Map<string, any>} */
+    this._accounts = new Map();
+    /** @type {Map<string, number>} */
+    this._activeLoads = new Map();
+    /** @type {Promise<void>} */
+    this._saveQueue = Promise.resolve();
+    this._loadSync();
+  }
+
+  /**
+   * @param {string[]} regions
+   * @param {string} [defaultRegion]
+   */
+  updateRegions(regions, defaultRegion) {
+    if (Array.isArray(regions) && regions.length > 0) {
+      this._regions = [...regions];
+      this._defaultRegion = defaultRegion && this._regions.includes(defaultRegion)
+        ? defaultRegion
+        : this._regions[0];
+    }
+  }
+
+  _loadSync() {
+    if (!this._storagePath) return;
+    const raw = readMuseStorage(this._storagePath, this._encryptionKeyPath);
+    if (!raw || !Array.isArray(raw.accounts)) return;
+    for (const acc of raw.accounts) {
+      if (!acc || typeof acc.name !== 'string') continue;
+      try {
+        const name = normalizeMuseAccountName(acc.name);
+        this._accounts.set(name, {
+          name,
+          label: typeof acc.label === 'string' && acc.label.trim() ? acc.label.trim() : name,
+          email: typeof acc.email === 'string' && acc.email.trim() ? acc.email.trim() : null,
+          vaultRef: acc.vaultRef || null,
+          vpnRegion: typeof acc.vpnRegion === 'string' && acc.vpnRegion.trim() ? acc.vpnRegion.trim() : this._defaultRegion,
+          exchangeDir: acc.exchangeDir ?? null,
+          batchPrefix: acc.batchPrefix ?? null,
+          transport: acc.transport === 'http-api' ? 'http-api' : 'browser-bridge',
+          defaultThreadId: typeof acc.defaultThreadId === 'string' ? acc.defaultThreadId : null,
+          enabled: acc.enabled !== false,
+          state: typeof acc.state === 'string' ? acc.state : (acc.sessionBlob ? 'healthy' : 'login_required'),
+          tokenLimitReportedAt: acc.tokenLimitReportedAt || null,
+          tokenLimitResetAt: acc.tokenLimitResetAt || null,
+          tokenLimitReason: acc.tokenLimitReason || null,
+          lastActivityAt: acc.lastActivityAt || null,
+          lastCheckedAt: acc.lastCheckedAt || null,
+          lastError: acc.lastError || null,
+          consecutiveFailures: Number(acc.consecutiveFailures) || 0,
+          sendCount: Number(acc.sendCount) || 0,
+          sessionUpdatedAt: acc.sessionUpdatedAt || null,
+          createdAt: acc.createdAt || new Date(this._now()).toISOString(),
+          sessionBlob: acc.sessionBlob || null,
+        });
+      } catch {
+        // Ignore corrupted entries while preserving valid accounts
+      }
+    }
+  }
+
+  /** Serialize disk flushes so concurrent session refreshes never clobber each other. */
+  async _persist() {
+    if (!this._storagePath) return;
+    const snapshot = {
+      version: 1,
+      updatedAt: new Date(this._now()).toISOString(),
+      accounts: [...this._accounts.values()].map((a) => structuredClone(a)),
+    };
+    const next = this._saveQueue.then(() =>
+      writeMuseStorageAsync(this._storagePath, snapshot, this._encryptionKeyPath),
+    );
+    this._saveQueue = next.catch(() => {});
+    return next;
+  }
+
+  /** Pick the configured US region with the fewest assigned accounts (round-robin tie-break). */
+  _pickBalancedRegion() {
+    /** @type {Map<string, number>} */
+    const counts = new Map();
+    for (const r of this._regions) counts.set(r, 0);
+    for (const acc of this._accounts.values()) {
+      if (counts.has(acc.vpnRegion)) {
+        counts.set(acc.vpnRegion, (counts.get(acc.vpnRegion) || 0) + 1);
+      }
+    }
+    let bestRegion = this._defaultRegion;
+    let bestCount = Infinity;
+    for (const r of this._regions) {
+      const c = counts.get(r) || 0;
+      if (c < bestCount) {
+        bestCount = c;
+        bestRegion = r;
+      }
+    }
+    return bestRegion;
+  }
+
+  /**
+   * Compute effective runtime state of an account, automatically expiring
+   * past `tokenLimitResetAt` and reflecting regional VPN health.
+   *
+   * @param {any} acc
+   * @param {Record<string, any> | null} [vpnStatusByRegion]
+   */
+  _effectiveState(acc, vpnStatusByRegion = null) {
+    if (!acc.enabled) return 'disabled';
+    if (acc.state === 'token_limited' && acc.tokenLimitResetAt) {
+      const resetMs = Date.parse(acc.tokenLimitResetAt);
+      if (Number.isFinite(resetMs) && resetMs <= this._now()) {
+        acc.state = acc.sessionBlob ? 'healthy' : 'login_required';
+        acc.tokenLimitReportedAt = null;
+        acc.tokenLimitResetAt = null;
+        acc.tokenLimitReason = null;
+      }
+    }
+    if (!acc.sessionBlob || acc.state === 'login_required') return 'login_required';
+    if (acc.state === 'token_limited') return 'token_limited';
+    if (vpnStatusByRegion) {
+      const reg = vpnStatusByRegion[acc.vpnRegion];
+      if (!reg || !reg.ok || reg.country !== 'US') {
+        return 'vpn_unavailable';
+      }
+    }
+    return 'healthy';
+  }
+
+  /**
+   * Add a new Muse account (`muse-1..N`). Starts in `'login_required'` until
+   * guided human login saves an encrypted `sessionBlob`.
+   *
+   * @param {{
+   *   name: string,
+   *   label?: string,
+   *   email?: string | null,
+   *   vaultRef?: any,
+   *   vpnRegion?: string,
+   *   exchangeDir?: string | null,
+   *   batchPrefix?: string | null,
+   *   transport?: string,
+   *   defaultThreadId?: string | null,
+   *   enabled?: boolean,
+   * }} input
+   */
+  async addAccount(input) {
+    const name = normalizeMuseAccountName(input?.name);
+    if (this._accounts.has(name)) {
+      throw new Error(`Muse account "${name}" already exists`);
+    }
+    let vpnRegion;
+    if (input?.vpnRegion !== undefined && input.vpnRegion !== null && String(input.vpnRegion).trim() !== '') {
+      const requested = String(input.vpnRegion).trim().toLowerCase();
+      if (!this._regions.includes(requested)) {
+        throw new Error(`Unknown vpnRegion "${requested}" (configured: ${this._regions.join(', ')})`);
+      }
+      vpnRegion = requested;
+    } else {
+      vpnRegion = this._pickBalancedRegion();
+    }
+
+    const email = typeof input?.email === 'string' && input.email.trim()
+      ? input.email.trim().slice(0, 160)
+      : null;
+    if (email && CONTROL_CHAR_RE.test(email)) throw new Error('email contains invalid characters');
+
+    const label = typeof input?.label === 'string' && input.label.trim()
+      ? input.label.trim().slice(0, 64)
+      : name;
+    if (CONTROL_CHAR_RE.test(label)) throw new Error('label contains invalid characters');
+
+    const transport = input?.transport === 'http-api' ? 'http-api' : 'browser-bridge';
+    const defaultThreadId = typeof input?.defaultThreadId === 'string' && input.defaultThreadId.trim()
+      ? input.defaultThreadId.trim().slice(0, 128)
+      : null;
+
+    const record = {
+      name,
+      label,
+      email,
+      vaultRef: normalizeVaultRef(input?.vaultRef),
+      vpnRegion,
+      exchangeDir: normalizeExchangeDir(input?.exchangeDir, name),
+      batchPrefix: normalizeBatchPrefix(input?.batchPrefix, name),
+      transport,
+      defaultThreadId,
+      enabled: input?.enabled !== false,
+      state: 'login_required',
+      tokenLimitReportedAt: null,
+      tokenLimitResetAt: null,
+      tokenLimitReason: null,
+      lastActivityAt: null,
+      lastCheckedAt: null,
+      lastError: null,
+      consecutiveFailures: 0,
+      sendCount: 0,
+      sessionUpdatedAt: null,
+      createdAt: new Date(this._now()).toISOString(),
+      sessionBlob: null,
+    };
+    this._accounts.set(name, record);
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.delete(name);
+      throw err;
+    }
+    return this.toPublicView(record);
+  }
+
+  /**
+   * Update non-secret account metadata.
+   *
+   * @param {string} rawName
+   * @param {Record<string, any>} patch
+   */
+  async updateAccount(rawName, patch = {}) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    const backup = structuredClone(acc);
+
+    if (patch.label !== undefined) {
+      if (typeof patch.label !== 'string') throw new Error('label must be a string');
+      const lbl = patch.label.trim().slice(0, 64);
+      if (!lbl || CONTROL_CHAR_RE.test(lbl)) throw new Error('label is invalid');
+      acc.label = lbl;
+    }
+    if (patch.email !== undefined) {
+      if (patch.email === null || patch.email === '') {
+        acc.email = null;
+      } else {
+        if (typeof patch.email !== 'string') throw new Error('email must be a string');
+        const em = patch.email.trim().slice(0, 160);
+        if (CONTROL_CHAR_RE.test(em)) throw new Error('email contains invalid characters');
+        acc.email = em || null;
+      }
+    }
+    if (patch.vaultRef !== undefined) {
+      acc.vaultRef = normalizeVaultRef(patch.vaultRef);
+    }
+    if (patch.vpnRegion !== undefined) {
+      const requested = String(patch.vpnRegion).trim().toLowerCase();
+      if (!this._regions.includes(requested)) {
+        throw new Error(`Unknown vpnRegion "${requested}"`);
+      }
+      acc.vpnRegion = requested;
+    }
+    if (patch.exchangeDir !== undefined) {
+      acc.exchangeDir = normalizeExchangeDir(patch.exchangeDir, name);
+    }
+    if (patch.batchPrefix !== undefined) {
+      acc.batchPrefix = normalizeBatchPrefix(patch.batchPrefix, name);
+    }
+    if (patch.transport !== undefined) {
+      if (patch.transport !== 'browser-bridge' && patch.transport !== 'http-api') {
+        throw new Error('transport must be "browser-bridge" or "http-api"');
+      }
+      acc.transport = patch.transport;
+    }
+    if (patch.defaultThreadId !== undefined) {
+      if (patch.defaultThreadId === null || patch.defaultThreadId === '') {
+        acc.defaultThreadId = null;
+      } else {
+        if (typeof patch.defaultThreadId !== 'string') throw new Error('defaultThreadId must be a string');
+        const tid = patch.defaultThreadId.trim().slice(0, 128);
+        if (CONTROL_CHAR_RE.test(tid)) throw new Error('defaultThreadId contains invalid characters');
+        acc.defaultThreadId = tid || null;
+      }
+    }
+    if (patch.enabled !== undefined) {
+      acc.enabled = Boolean(patch.enabled);
+    }
+
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /** @param {string} rawName */
+  async deleteAccount(rawName) {
+    const name = normalizeMuseAccountName(rawName);
+    const existing = this._accounts.get(name);
+    if (!existing) return false;
+    this._accounts.delete(name);
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, existing);
+      throw err;
+    }
+    this._activeLoads.delete(name);
+    return true;
+  }
+
+  /**
+   * Persist encrypted session blob after guided login or cookie refresh.
+   *
+   * @param {string} rawName
+   * @param {any} sessionBlob
+   * @param {{ email?: string | null, threadId?: string | null }} [meta]
+   */
+  async saveSession(rawName, sessionBlob, meta = {}) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    if (!sessionBlob || typeof sessionBlob !== 'object') {
+      throw new Error('sessionBlob must be a non-empty object');
+    }
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.sessionBlob = structuredClone(sessionBlob);
+    acc.sessionUpdatedAt = iso;
+    acc.lastCheckedAt = iso;
+    acc.lastError = null;
+    acc.consecutiveFailures = 0;
+    if (acc.state !== 'token_limited') {
+      acc.state = 'healthy';
+    }
+    if (typeof meta.email === 'string' && meta.email.trim()) {
+      acc.email = meta.email.trim().slice(0, 160);
+    }
+    if (typeof meta.threadId === 'string' && meta.threadId.trim()) {
+      acc.defaultThreadId = meta.threadId.trim().slice(0, 128);
+    }
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /**
+   * @param {string} rawName
+   * @param {{ resetAt?: string | null, reason?: string | null }} [opts]
+   */
+  async reportTokenLimit(rawName, opts = {}) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.state = 'token_limited';
+    acc.tokenLimitReportedAt = iso;
+    acc.tokenLimitResetAt = typeof opts.resetAt === 'string' && Number.isFinite(Date.parse(opts.resetAt))
+      ? new Date(Date.parse(opts.resetAt)).toISOString()
+      : null;
+    acc.tokenLimitReason = typeof opts.reason === 'string' && opts.reason.trim()
+      ? opts.reason.trim().slice(0, 160)
+      : 'token_limit_reported';
+    acc.lastCheckedAt = iso;
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /** @param {string} rawName */
+  async clearTokenLimit(rawName) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    const backup = structuredClone(acc);
+    acc.tokenLimitReportedAt = null;
+    acc.tokenLimitResetAt = null;
+    acc.tokenLimitReason = null;
+    acc.state = acc.sessionBlob ? 'healthy' : 'login_required';
+    acc.lastCheckedAt = new Date(this._now()).toISOString();
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /**
+   * @param {string} rawName
+   * @param {string} [reason]
+   */
+  async markLoginRequired(rawName, reason = 'session_expired') {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    const backup = structuredClone(acc);
+    acc.state = 'login_required';
+    acc.lastError = String(reason || 'session_expired').slice(0, 160);
+    acc.lastCheckedAt = new Date(this._now()).toISOString();
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /**
+   * Record send outcome (updates activity timestamp, load counters, optional refreshed session).
+   *
+   * @param {string} rawName
+   * @param {{ ok: boolean, error?: string | null, threadId?: string | null, refreshedSessionBlob?: any, tokenLimited?: boolean, loginRequired?: boolean }} outcome
+   */
+  async recordSendOutcome(rawName, outcome) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) return null;
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.lastActivityAt = iso;
+    acc.lastCheckedAt = iso;
+    if (outcome.refreshedSessionBlob && typeof outcome.refreshedSessionBlob === 'object') {
+      acc.sessionBlob = structuredClone(outcome.refreshedSessionBlob);
+      acc.sessionUpdatedAt = iso;
+    }
+    if (typeof outcome.threadId === 'string' && outcome.threadId.trim()) {
+      acc.defaultThreadId = outcome.threadId.trim().slice(0, 128);
+    }
+    if (outcome.loginRequired) {
+      acc.state = 'login_required';
+      acc.lastError = outcome.error ? String(outcome.error).slice(0, 160) : 'login_required';
+      acc.consecutiveFailures += 1;
+    } else if (outcome.tokenLimited) {
+      acc.state = 'token_limited';
+      acc.tokenLimitReportedAt = iso;
+      acc.tokenLimitReason = outcome.error ? String(outcome.error).slice(0, 160) : 'token_limit_detected';
+    } else if (outcome.ok) {
+      acc.state = 'healthy';
+      acc.lastError = null;
+      acc.consecutiveFailures = 0;
+      acc.sendCount += 1;
+    } else {
+      acc.lastError = outcome.error ? String(outcome.error).slice(0, 160) : 'send_failed';
+      acc.consecutiveFailures += 1;
+    }
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /** @param {string} name */
+  beginInflight(name) {
+    this._activeLoads.set(name, (this._activeLoads.get(name) || 0) + 1);
+  }
+
+  /** @param {string} name */
+  endInflight(name) {
+    const next = Math.max(0, (this._activeLoads.get(name) || 1) - 1);
+    if (next === 0) this._activeLoads.delete(name);
+    else this._activeLoads.set(name, next);
+  }
+
+  /**
+   * Internal-only accessor for encrypted transport calls (NEVER expose in HTTP responses).
+   *
+   * @param {string} rawName
+   */
+  getInternalAccount(rawName) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    return acc ? structuredClone(acc) : null;
+  }
+
+  /**
+   * Deterministically pick the least-loaded, least-recently-used healthy Muse account
+   * whose pinned US VPN region is healthy.
+   *
+   * @param {{ vpnStatusByRegion?: Record<string, any> | null, excludeNames?: string[] }} [opts]
+   */
+  selectHealthyAccount({ vpnStatusByRegion = null, excludeNames = [] } = {}) {
+    const excluded = new Set(excludeNames.map((n) => String(n).trim().toLowerCase()));
+    const eligible = [];
+    for (const acc of this._accounts.values()) {
+      if (excluded.has(acc.name)) continue;
+      if (this._effectiveState(acc, vpnStatusByRegion) !== 'healthy') continue;
+      eligible.push(acc);
+    }
+    if (eligible.length === 0) return null;
+    eligible.sort((a, b) => {
+      const loadDiff = (this._activeLoads.get(a.name) || 0) - (this._activeLoads.get(b.name) || 0);
+      if (loadDiff !== 0) return loadDiff;
+      const aTime = a.lastActivityAt ? Date.parse(a.lastActivityAt) : 0;
+      const bTime = b.lastActivityAt ? Date.parse(b.lastActivityAt) : 0;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.name.localeCompare(b.name);
+    });
+    return this.toPublicView(eligible[0], vpnStatusByRegion);
+  }
+
+  /**
+   * Plan region-interleaved broadcast order (`us-east` -> `us-central` -> `us-west` -> round 2)
+   * so accounts sharing a US IP are maximally spaced apart.
+   *
+   * @param {{ vpnStatusByRegion?: Record<string, any> | null }} [opts]
+   */
+  planBroadcastOrder({ vpnStatusByRegion = null } = {}) {
+    /** @type {Map<string, any[]>} */
+    const buckets = new Map();
+    for (const acc of [...this._accounts.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (this._effectiveState(acc, vpnStatusByRegion) !== 'healthy') continue;
+      if (!buckets.has(acc.vpnRegion)) buckets.set(acc.vpnRegion, []);
+      buckets.get(acc.vpnRegion).push(acc);
+    }
+    const regionOrder = [
+      ...this._regions.filter((r) => buckets.has(r)),
+      ...[...buckets.keys()].filter((r) => !this._regions.includes(r)),
+    ];
+    const ordered = [];
+    let remaining = true;
+    while (remaining) {
+      remaining = false;
+      for (const r of regionOrder) {
+        const list = buckets.get(r);
+        if (list && list.length > 0) {
+          ordered.push(this.toPublicView(list.shift(), vpnStatusByRegion));
+          remaining = true;
+        }
+      }
+    }
+    return ordered;
+  }
+
+  /**
+   * Safe public serialization — strictly omits `sessionBlob`, cookies, and tokens.
+   *
+   * @param {any} acc
+   * @param {Record<string, any> | null} [vpnStatusByRegion]
+   */
+  toPublicView(acc, vpnStatusByRegion = null) {
+    const state = this._effectiveState(acc, vpnStatusByRegion);
+    const reg = vpnStatusByRegion ? vpnStatusByRegion[acc.vpnRegion] : null;
+    return {
+      name: acc.name,
+      label: acc.label,
+      email: acc.email,
+      vaultRef: acc.vaultRef ? { ...acc.vaultRef } : null,
+      vpnRegion: acc.vpnRegion,
+      exchangeDir: acc.exchangeDir,
+      batchPrefix: acc.batchPrefix,
+      transport: acc.transport,
+      defaultThreadId: acc.defaultThreadId,
+      enabled: acc.enabled,
+      state,
+      hasSession: Boolean(acc.sessionBlob),
+      activeInflight: this._activeLoads.get(acc.name) || 0,
+      tokenLimitReportedAt: acc.tokenLimitReportedAt,
+      tokenLimitResetAt: acc.tokenLimitResetAt,
+      tokenLimitReason: acc.tokenLimitReason,
+      lastActivityAt: acc.lastActivityAt,
+      lastCheckedAt: acc.lastCheckedAt,
+      lastError: acc.lastError,
+      consecutiveFailures: acc.consecutiveFailures,
+      sendCount: acc.sendCount,
+      sessionUpdatedAt: acc.sessionUpdatedAt,
+      createdAt: acc.createdAt,
+      egress: reg
+        ? {
+            ok: Boolean(reg.ok),
+            ip: reg.ip || null,
+            country: reg.country || null,
+            city: reg.city || null,
+            stale: Boolean(reg.stale),
+            verifiedAt: reg.verifiedAt || null,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * @param {{ vpnStatusByRegion?: Record<string, any> | null }} [opts]
+   */
+  listPublic({ vpnStatusByRegion = null } = {}) {
+    return [...this._accounts.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((acc) => this.toPublicView(acc, vpnStatusByRegion));
+  }
+
+  /**
+   * @param {string} rawName
+   * @param {{ vpnStatusByRegion?: Record<string, any> | null }} [opts]
+   */
+  getPublic(rawName, { vpnStatusByRegion = null } = {}) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    return acc ? this.toPublicView(acc, vpnStatusByRegion) : null;
+  }
+
+  /**
+   * Strictly sanitized read-only aggregate for AlertEngine, computeFleetCapacity,
+   * and read-only MCP `fleet_status` / `account_health` (ZERO PII, ZERO secrets).
+   *
+   * @param {Record<string, any> | null} [vpnStatusByRegion]
+   */
+  getReadOnlySummary(vpnStatusByRegion = null) {
+    let total = 0;
+    let enabled = 0;
+    let healthy = 0;
+    let tokenLimited = 0;
+    let loginRequired = 0;
+    let vpnUnavailable = 0;
+    for (const acc of this._accounts.values()) {
+      total += 1;
+      if (!acc.enabled) continue;
+      enabled += 1;
+      const st = this._effectiveState(acc, vpnStatusByRegion);
+      if (st === 'healthy') healthy += 1;
+      else if (st === 'token_limited') tokenLimited += 1;
+      else if (st === 'login_required') loginRequired += 1;
+      else if (st === 'vpn_unavailable') vpnUnavailable += 1;
+    }
+    const vpnRegions = vpnStatusByRegion ? Object.values(vpnStatusByRegion) : [];
+    const vpnTotalRegions = vpnRegions.length;
+    const vpnHealthyRegions = vpnRegions.filter((r) => r && r.ok && r.country === 'US').length;
+    return {
+      total,
+      enabled,
+      healthy,
+      tokenLimited,
+      loginRequired,
+      vpnUnavailable,
+      vpnTotalRegions,
+      vpnHealthyRegions,
+    };
+  }
+}

@@ -1,0 +1,440 @@
+// Isolated Playwright + on-demand Tailscale noVNC sidecar for AgentLB Muse.
+//
+// Security invariants:
+// - Runs inside `network_mode: service:gluetun-us-east` (iptables kill-switch).
+// - Self-checks US egress before EVERY browser navigation (fail-closed 503).
+// - Listens strictly on 127.0.0.1:3461 with constant-time X-Muse-Bridge-Token.
+// - ZERO headless password typing, ZERO CAPTCHA/MFA bypass.
+// - ZERO persistent credentials or sessions written to container disk.
+// - Per-region sequential execution mutex + Chromium WebRTC non-proxied UDP off.
+
+import http from 'node:http';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { startNoVncGate } from './novnc-gate.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const SELECTORS = JSON.parse(readFileSync(join(__dirname, 'selectors.json'), 'utf8'));
+
+const LISTEN_HOST = process.env.MUSE_BRIDGE_HOST || '127.0.0.1';
+const LISTEN_PORT = Number(process.env.MUSE_BRIDGE_PORT || 3461);
+const NOVNC_PORT = Number(process.env.MUSE_NOVNC_PORT || 6081);
+const BRIDGE_SECRET = (process.env.MUSE_BRIDGE_SECRET || '').trim();
+const GLUETUN_CONTROL_URL = (process.env.MUSE_GLUETUN_CONTROL_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const NOVNC_WEB_ROOT = process.env.NOVNC_WEB_ROOT || '/usr/share/novnc';
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+const CHROMIUM_ARGS = [
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-gpu',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
+  '--disable-features=WebRtcHideLocalIpsWithMdns',
+];
+
+/** @type {Map<string, Promise<any>>} */
+const regionMutexes = new Map();
+/** @type {any} */
+let activeLoginSession = null;
+
+function safeSecretEqual(presented) {
+  if (!BRIDGE_SECRET) return false;
+  if (typeof presented !== 'string') return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(BRIDGE_SECRET);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new Error('body_too_large');
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8');
+  return raw ? JSON.parse(raw) : {};
+}
+
+async function verifyLocalUsVpn() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${GLUETUN_CONTROL_URL}/v1/publicip/ip`, { signal: controller.signal });
+    if (!res.ok) return { ok: false, reason: `gluetun_http_${res.status}` };
+    const data = await res.json();
+    const country = String(data?.country || '').trim().toUpperCase();
+    const ip = String(data?.public_ip || '').trim();
+    const isUs = country === 'US' || country === 'USA' || country === 'UNITED STATES' || country === 'UNITED STATES OF AMERICA';
+    if (!ip || !isUs) return { ok: false, ip: ip || null, country: country || null, reason: 'non_us_country' };
+    return { ok: true, ip, country: 'US' };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'gluetun_unreachable' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function withRegionMutex(regionId, fn) {
+  const prev = regionMutexes.get(regionId) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  regionMutexes.set(regionId, run);
+  return run;
+}
+
+function looksLikeLoginRequired(url, bodyText) {
+  const u = String(url || '').toLowerCase();
+  for (const pat of SELECTORS.loginUrlPatterns || []) {
+    if (u.includes(pat.toLowerCase())) return true;
+  }
+  const t = String(bodyText || '').toLowerCase();
+  for (const pat of SELECTORS.loginTextPatterns || []) {
+    if (t.includes(pat.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function looksLikeTokenLimited(bodyText) {
+  const t = String(bodyText || '').toLowerCase();
+  for (const pat of SELECTORS.tokenLimitTextPatterns || []) {
+    if (t.includes(pat.toLowerCase())) return true;
+  }
+  return false;
+}
+
+async function findFirstVisible(page, selectors, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const sel of selectors) {
+      const loc = page.locator(sel).first();
+      if (await loc.isVisible().catch(() => false)) return loc;
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return null;
+}
+
+function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
+  /** @type {any} */
+  const opts = {
+    locale: 'en-US',
+    timezoneId: timezone || 'America/New_York',
+    viewport: { width: 1366, height: 860 },
+  };
+  if (sessionBlob && typeof sessionBlob === 'object') {
+    opts.storageState = sessionBlob;
+  }
+  if (bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(bridgeProxyUrl)) {
+    opts.proxy = { server: bridgeProxyUrl };
+  }
+  return opts;
+}
+
+async function handleSend(body) {
+  const vpn = await verifyLocalUsVpn();
+  if (!vpn.ok) {
+    return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
+  }
+  const regionId = String(body.regionId || 'us-east');
+  return withRegionMutex(regionId, async () => {
+    const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    try {
+      const ctx = await browser.newContext(contextOptions(body));
+      const page = await ctx.newPage();
+      const targetUrl = body.threadId
+        ? `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat/${encodeURIComponent(body.threadId)}`
+        : (SELECTORS.chatUrl || `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat`);
+
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(body.timeoutMs || 60000, 60000) });
+      await page.waitForTimeout(1500);
+
+      const initialText = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
+      if (looksLikeLoginRequired(page.url(), initialText)) {
+        return { status: 200, data: { ok: false, loginRequired: true, error: 'login_required' } };
+      }
+      if (looksLikeTokenLimited(initialText)) {
+        return { status: 200, data: { ok: false, tokenLimited: true, error: 'token_limited' } };
+      }
+
+      const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ['textarea'], 12000);
+      if (!composer) {
+        const textAgain = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
+        if (looksLikeLoginRequired(page.url(), textAgain)) {
+          return { status: 200, data: { ok: false, loginRequired: true, error: 'login_required' } };
+        }
+        return { status: 502, data: { ok: false, error: 'chat_composer_not_found' } };
+      }
+
+      await composer.click();
+      await composer.fill(String(body.prompt || ''));
+
+      const sendBtn = await findFirstVisible(page, SELECTORS.sendButtonSelectors || ["button[type='submit']"], 3000);
+      if (sendBtn) await sendBtn.click();
+      else await page.keyboard.press('Enter');
+
+      // Wait briefly for acknowledgement / token-limit banner / thread URL update
+      await page.waitForTimeout(4000);
+      const postText = await page.evaluate(() => document.body?.innerText?.slice(0, 6000) || '').catch(() => '');
+      if (looksLikeTokenLimited(postText)) {
+        return { status: 200, data: { ok: false, tokenLimited: true, error: 'token_limited' } };
+      }
+
+      const refreshedSessionBlob = await ctx.storageState();
+      const finalUrl = page.url();
+      const threadMatch = finalUrl.match(/\/chat\/([a-zA-Z0-9_-]+)/);
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          threadId: threadMatch ? threadMatch[1] : (body.threadId || null),
+          replyText: 'dispatched',
+          tokenLimited: false,
+          loginRequired: false,
+          refreshedSessionBlob,
+        },
+      };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  });
+}
+
+async function handleCheckSession(body) {
+  const vpn = await verifyLocalUsVpn();
+  if (!vpn.ok) {
+    return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
+  }
+  const regionId = String(body.regionId || 'us-east');
+  return withRegionMutex(regionId, async () => {
+    const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    try {
+      const ctx = await browser.newContext(contextOptions(body));
+      const page = await ctx.newPage();
+      await page.goto(SELECTORS.chatUrl || 'https://muse.ai/chat', { waitUntil: 'domcontentloaded', timeout: 25000 });
+      await page.waitForTimeout(1500);
+      const txt = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
+      if (looksLikeLoginRequired(page.url(), txt)) {
+        return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
+      }
+      if (looksLikeTokenLimited(txt)) {
+        return { status: 200, data: { state: 'token_limited', detail: 'token_limit_banner' } };
+      }
+      const refreshedSessionBlob = await ctx.storageState();
+      return { status: 200, data: { state: 'healthy', refreshedSessionBlob } };
+    } finally {
+      await browser.close().catch(() => {});
+    }
+  });
+}
+
+async function teardownLoginSession() {
+  const sess = activeLoginSession;
+  if (!sess) return;
+  activeLoginSession = null;
+  await sess.gate?.stop?.().catch(() => {});
+  await sess.context?.close?.().catch(() => {});
+  for (const proc of sess.procs || []) {
+    try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+  }
+  if (sess.profileDir) {
+    rmSync(sess.profileDir, { recursive: true, force: true });
+  }
+  rmSync('/tmp/.X99-lock', { force: true });
+}
+
+async function handleStartLoginSession(body) {
+  const vpn = await verifyLocalUsVpn();
+  if (!vpn.ok) {
+    return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
+  }
+  if (activeLoginSession) {
+    return { status: 409, data: { ok: false, error: 'login_session_already_active' } };
+  }
+
+  const ttlSeconds = Math.max(60, Math.min(1800, Number(body.ttlSeconds) || 600));
+  const novncBindIp = String(body.novncBindIp || '100.87.39.48').trim();
+  const novncPort = NOVNC_PORT;
+  const display = ':99';
+  const profileDir = mkdtempSync(join(tmpdir(), 'muse-login-'));
+  const procs = [];
+  let context = null;
+
+  try {
+    rmSync('/tmp/.X99-lock', { force: true });
+    const xvfb = spawn('Xvfb', [display, '-screen', '0', '1366x860x24', '-ac'], { stdio: 'ignore' });
+    xvfb.on('error', () => {});
+    procs.push(xvfb);
+    await new Promise((r) => setTimeout(r, 800));
+
+    const vnc = spawn('x11vnc', ['-display', display, '-localhost', '-rfbport', '5900', '-nopw', '-forever', '-shared'], { stdio: 'ignore' });
+    vnc.on('error', () => {});
+    procs.push(vnc);
+    const ws = spawn('websockify', ['--web', NOVNC_WEB_ROOT, '127.0.0.1:6080', '127.0.0.1:5900'], { stdio: 'ignore' });
+    ws.on('error', () => {});
+    procs.push(ws);
+    await new Promise((r) => setTimeout(r, 600));
+
+    const launchOpts = {
+      headless: false,
+      args: CHROMIUM_ARGS,
+      env: { ...process.env, DISPLAY: display },
+      locale: 'en-US',
+      timezoneId: body.timezone || 'America/New_York',
+      viewport: { width: 1366, height: 860 },
+    };
+    if (body.bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(body.bridgeProxyUrl)) {
+      launchOpts.proxy = { server: body.bridgeProxyUrl };
+    }
+
+    context = await chromium.launchPersistentContext(profileDir, launchOpts);
+    const page = context.pages()[0] || await context.newPage();
+    await page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'domcontentloaded', timeout: 30000 });
+
+    const sessionId = randomBytes(16).toString('hex');
+    const gate = await startNoVncGate({
+      listenPort: novncPort,
+      upstreamPort: 6080,
+      ttlSeconds,
+      allowedOrigin: `http://${novncBindIp}:${novncPort}`,
+      onExpire: () => { teardownLoginSession().catch(() => {}); },
+    });
+
+    activeLoginSession = {
+      sessionId,
+      accountName: body.accountName,
+      context,
+      page,
+      gate,
+      procs,
+      profileDir,
+      expiresAt: gate.expiresAt,
+    };
+
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        sessionId,
+        novncUrl: `http://${novncBindIp}:${novncPort}/?token=${gate.token}`,
+        expiresAt: gate.expiresAt,
+      },
+    };
+  } catch (err) {
+    if (context) await context.close().catch(() => {});
+    for (const p of procs) {
+      try { p.kill('SIGTERM'); } catch { /* ignore */ }
+    }
+    rmSync(profileDir, { recursive: true, force: true });
+    return { status: 500, data: { ok: false, error: err?.message || 'login_session_start_failed' } };
+  }
+}
+
+async function handleCompleteLoginSession(sessionId) {
+  if (!activeLoginSession || activeLoginSession.sessionId !== sessionId) {
+    return { status: 404, data: { ok: false, error: 'login_session_not_found' } };
+  }
+  try {
+    const sess = activeLoginSession;
+    const sessionBlob = await sess.context.storageState();
+    const url = sess.page.url();
+    const threadMatch = url.match(/\/chat\/([a-zA-Z0-9_-]+)/);
+    await teardownLoginSession();
+    return {
+      status: 200,
+      data: {
+        ok: true,
+        sessionBlob,
+        threadId: threadMatch ? threadMatch[1] : null,
+      },
+    };
+  } catch (err) {
+    await teardownLoginSession();
+    return { status: 500, data: { ok: false, error: err?.message || 'login_complete_failed' } };
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  if (!safeSecretEqual(req.headers['x-muse-bridge-token'])) {
+    sendJson(res, 401, { ok: false, error: 'unauthorized' });
+    return;
+  }
+
+  try {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      sendJson(res, 400, { ok: false, error: 'invalid_url' });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/health') {
+      const vpn = await verifyLocalUsVpn();
+      sendJson(res, vpn.ok ? 200 : 503, {
+        ok: vpn.ok,
+        vpn,
+        browserReady: true,
+        activeLoginSession: Boolean(activeLoginSession),
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/send') {
+      const body = await readJsonBody(req);
+      const out = await handleSend(body);
+      sendJson(res, out.status, out.data);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/check-session') {
+      const body = await readJsonBody(req);
+      const out = await handleCheckSession(body);
+      sendJson(res, out.status, out.data);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/login-sessions') {
+      const body = await readJsonBody(req);
+      const out = await handleStartLoginSession(body);
+      sendJson(res, out.status, out.data);
+      return;
+    }
+    const completeMatch = url.pathname.match(/^\/login-sessions\/([^/]+)\/complete$/);
+    if (req.method === 'POST' && completeMatch) {
+      const out = await handleCompleteLoginSession(decodeURIComponent(completeMatch[1]));
+      sendJson(res, out.status, out.data);
+      return;
+    }
+    const cancelMatch = url.pathname.match(/^\/login-sessions\/([^/]+)\/cancel$/);
+    if (req.method === 'POST' && cancelMatch) {
+      if (activeLoginSession && activeLoginSession.sessionId === decodeURIComponent(cancelMatch[1])) {
+        await teardownLoginSession();
+      }
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+    sendJson(res, 404, { ok: false, error: 'not_found' });
+  } catch (err) {
+    sendJson(res, err?.message === 'body_too_large' ? 413 : 500, {
+      ok: false,
+      error: err?.message || 'internal_error',
+    });
+  }
+});
+
+if (!BRIDGE_SECRET) {
+  console.error('[muse-browser-bridge] FATAL: MUSE_BRIDGE_SECRET must be set');
+  process.exit(1);
+}
+
+server.listen(LISTEN_PORT, LISTEN_HOST, () => {
+  console.log(`[muse-browser-bridge] listening on ${LISTEN_HOST}:${LISTEN_PORT}`);
+});

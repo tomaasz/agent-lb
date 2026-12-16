@@ -299,3 +299,65 @@ export function sanitizeAgyForViewer(payload) {
     accounts: anonAccounts,
   };
 }
+
+/**
+ * Produce a strict read-only, secret-free, PII-free view of `/api/muse/accounts`
+ * for `viewer` role sessions (anonymizes account names, emails, vaultRefs,
+ * exchangeDirs, and raw error details).
+ */
+export function sanitizeMuseForViewer(payload) {
+  const accounts = Array.isArray(payload?.accounts) ? payload.accounts : [];
+  const anonAccounts = accounts.map((a, idx) => ({
+    name: `Muse #${idx + 1}`,
+    label: `Muse #${idx + 1}`,
+    email: null,
+    vaultRef: null,
+    vpnRegion: a.vpnRegion || 'us',
+    exchangeDir: null,
+    batchPrefix: null,
+    enabled: a.enabled !== false,
+    state: a.state || 'unknown',
+    hasSession: Boolean(a.hasSession),
+    tokenLimitReportedAt: a.tokenLimitReportedAt || null,
+    tokenLimitResetAt: a.tokenLimitResetAt || null,
+    lastActivityAt: a.lastActivityAt || null,
+    egress: a.egress
+      ? { ok: Boolean(a.egress.ok), country: a.egress.country || null, stale: Boolean(a.egress.stale) }
+      : null,
+  }));
+
+  const regions = {};
+  for (const [id, r] of Object.entries(payload?.regions || {})) {
+    regions[id] = {
+      regionId: id,
+      label: r?.label || id,
+      ok: Boolean(r?.ok),
+      country: r?.country || null,
+      stale: Boolean(r?.stale),
+    };
+  }
+
+  const rawSum = payload?.summary && typeof payload.summary === 'object' ? payload.summary : null;
+  const summary = rawSum
+    ? {
+        total: Number(rawSum.total) || 0,
+        enabled: Number(rawSum.enabled) || 0,
+        healthy: Number(rawSum.healthy) || 0,
+        tokenLimited: Number(rawSum.tokenLimited) || 0,
+        loginRequired: Number(rawSum.loginRequired) || 0,
+        vpnUnavailable: Number(rawSum.vpnUnavailable) || 0,
+        vpnTotalRegions: Number(rawSum.vpnTotalRegions) || 0,
+        vpnHealthyRegions: Number(rawSum.vpnHealthyRegions) || 0,
+      }
+    : null;
+
+  return {
+    ok: true,
+    viewerMode: true,
+    enabled: Boolean(payload?.enabled),
+    defaultRegion: payload?.defaultRegion || 'us-east',
+    regions,
+    summary,
+    accounts: anonAccounts,
+  };
+}

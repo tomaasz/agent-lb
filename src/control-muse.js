@@ -1,0 +1,716 @@
+// @ts-check
+// Phase 34 (MUSE-34-04): Authorized REST API handler for `/api/muse/*`.
+//
+// Security invariants:
+// - Two-tier authorization:
+//   * Agent/client keys (with `allowedProviders` including `'muse'` or unrestricted) + admin + operator:
+//     GET /api/muse/accounts, POST /api/muse/accounts/:name/send, POST /api/muse/send,
+//     POST /api/muse/broadcast, POST /api/muse/accounts/:name/token-limit.
+//   * Admin & operator ONLY (explicitly 403 for station/client keys and viewers):
+//     POST /api/muse/accounts/:name/login-session (+ /complete, /cancel).
+//   * Admin ONLY:
+//     POST /api/muse/accounts, PATCH /api/muse/accounts/:name, DELETE /api/muse/accounts/:name.
+//   * Viewer ONLY:
+//     GET /api/muse/accounts (sanitized via `sanitizeMuseForViewer`, zero PII/emails/vaultRefs).
+// - Per-account RPM limiting (`SlidingWindowRpmLimiter`) + max prompt bytes cap (default 64 KiB).
+// - Fail-closed US VPN check (`503 muse_us_vpn_unavailable`) on every send/broadcast/login-session.
+
+import { readControlBody } from './control-body.js';
+import { SlidingWindowRpmLimiter } from './routing-policy.js';
+import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
+import { normalizeMuseAccountName } from './muse-accounts.js';
+import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
+import { syncTokenLimitToAkta } from './muse-akta-sync.js';
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * @param {any} value
+ * @param {number} [depth]
+ * @returns {boolean}
+ */
+function hasForbiddenKeys(value, depth = 0) {
+  if (!value || typeof value !== 'object') return false;
+  if (depth > 8) return true; // fail-closed on overly nested payloads
+  if (Array.isArray(value)) return value.some((v) => hasForbiddenKeys(v, depth + 1));
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+    if (hasForbiddenKeys(value[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+/**
+ * @param {any} res
+ * @param {number} status
+ * @param {any} payload
+ * @param {Record<string, string>} [extraHeaders]
+ */
+function sendJson(res, status, payload, extraHeaders = {}) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(payload));
+}
+
+/**
+ * Check whether a client-key entry is permitted to access provider `muse`.
+ *
+ * @param {any} entry
+ * @returns {boolean}
+ */
+export function isClientKeyAllowedForMuse(entry) {
+  if (!entry) return true;
+  if (!Array.isArray(entry.allowedProviders) || entry.allowedProviders.length === 0) return true;
+  return entry.allowedProviders.includes('muse');
+}
+
+/**
+ * Whether a `/api/muse/*` path is allowed for a station/client key with `muse` access.
+ *
+ * @param {string} method
+ * @param {string} normApiPath
+ * @returns {boolean}
+ */
+export function isMuseAgentAllowedPath(method, normApiPath) {
+  if (method === 'GET' && normApiPath === '/api/muse/accounts') return true;
+  if (method === 'POST' && (normApiPath === '/api/muse/send' || normApiPath === '/api/muse/broadcast')) return true;
+  if (method === 'POST' && /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|token-limit)$/.test(normApiPath)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {any} req
+ * @param {number} maxBytes
+ */
+async function parseJsonObject(req, maxBytes) {
+  const raw = await readControlBody(req, maxBytes);
+  const parsed = JSON.parse(raw || '{}');
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const err = new Error('invalid request body');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (hasForbiddenKeys(parsed)) {
+    const err = new Error('forbidden object key');
+    err.statusCode = 400;
+    throw err;
+  }
+  return parsed;
+}
+
+/**
+ * Create a stateful `/api/muse/*` handler bound to the running server's Muse subsystem.
+ *
+ * @param {{
+ *   getMuseConfig: () => any,
+ *   getMuseStore: () => any,
+ *   getMuseVpnGuard: () => any,
+ *   getMuseTransport: () => any,
+ *   sleep?: (ms: number) => Promise<void>,
+ *   syncToAkta?: typeof syncTokenLimitToAkta,
+ *   now?: () => number,
+ * }} deps
+ */
+export function createMuseControlHandler({
+  getMuseConfig,
+  getMuseStore,
+  getMuseVpnGuard,
+  getMuseTransport,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  syncToAkta = syncTokenLimitToAkta,
+  now = () => Date.now(),
+}) {
+  const rpmLimiter = new SlidingWindowRpmLimiter({ windowMs: 60_000, maxKeys: 256, now });
+  /** @type {Map<string, { accountName: string, expiresAtMs: number }>} */
+  const loginSessions = new Map();
+
+  function pruneExpiredLoginSessions() {
+    const ts = now();
+    for (const [sid, meta] of loginSessions) {
+      if (meta.expiresAtMs <= ts) loginSessions.delete(sid);
+    }
+  }
+
+  /**
+   * Parse optional positive bounded timeoutMs (`1000..600000`).
+   * @param {any} raw
+   */
+  function parseOptionalTimeoutMs(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    if (!Number.isInteger(raw) || raw < 1000 || raw > 600_000) {
+      const err = new Error('timeoutMs must be an integer between 1000 and 600000');
+      err.statusCode = 400;
+      throw err;
+    }
+    return raw;
+  }
+
+  /**
+   * Execute a single send against a named Muse account with fail-closed US VPN check,
+   * RPM check, encrypted session refresh, and akta-trans sync.
+   *
+   * @param {string} accountName
+   * @param {{ prompt: string, threadId?: string | null, timeoutMs?: number, inflightReserved?: boolean }} opts
+   */
+  async function executeSend(accountName, { prompt, threadId = null, timeoutMs = undefined, inflightReserved = false }) {
+    const cfg = getMuseConfig();
+    const store = getMuseStore();
+    const vpnGuard = getMuseVpnGuard();
+    const transport = getMuseTransport();
+    const releaseIfReserved = () => {
+      if (inflightReserved) {
+        inflightReserved = false;
+        store.endInflight(accountName);
+      }
+    };
+
+    const internal = store.getInternalAccount(accountName);
+    if (!internal) {
+      releaseIfReserved();
+      return { status: 404, body: { ok: false, error: `Muse account "${accountName}" not found` } };
+    }
+    if (!internal.enabled) {
+      releaseIfReserved();
+      return { status: 409, body: { ok: false, error: 'muse_account_disabled', account: accountName } };
+    }
+    if (!internal.sessionBlob || internal.state === 'login_required') {
+      releaseIfReserved();
+      return { status: 409, body: { ok: false, error: 'muse_login_required', account: accountName } };
+    }
+
+    // Hard fail-closed US VPN check BEFORE burning RPM budget
+    try {
+      await vpnGuard.assertUsEgress(internal.vpnRegion);
+    } catch (err) {
+      releaseIfReserved();
+      if (err instanceof MuseUsVpnUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: MUSE_US_VPN_ERROR_CODE,
+            region: err.regionId || internal.vpnRegion,
+            reason: err.reason,
+          },
+        };
+      }
+      throw err;
+    }
+
+    const rpmLimit = Number(cfg?.rateLimitPerAccountRpm) || 6;
+    const rpm = rpmLimiter.checkAndRecord(`muse:${accountName}`, rpmLimit);
+    if (!rpm.allowed) {
+      releaseIfReserved();
+      return {
+        status: 429,
+        headers: { 'Retry-After': String(rpm.retryAfterSec) },
+        body: {
+          ok: false,
+          error: 'muse_rate_limited',
+          account: accountName,
+          retryAfterSec: rpm.retryAfterSec,
+        },
+      };
+    }
+
+    if (!inflightReserved) {
+      store.beginInflight(accountName);
+      inflightReserved = true;
+    }
+    try {
+      const result = await transport.sendMessage({
+        account: internal,
+        sessionBlob: internal.sessionBlob,
+        prompt,
+        threadId,
+        timeoutMs,
+      });
+
+      const updatedPublic = await store.recordSendOutcome(accountName, result);
+
+      if (result.tokenLimited) {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'report',
+          source: 'agent-lb',
+        }).catch(() => {});
+      }
+
+      if (!result.ok) {
+        const status = result.loginRequired ? 409 : (result.tokenLimited ? 429 : (result.status || 502));
+        return {
+          status,
+          body: {
+            ok: false,
+            error: result.loginRequired
+              ? 'muse_login_required'
+              : (result.tokenLimited ? 'muse_token_limited' : (result.error || 'muse_send_failed')),
+            account: accountName,
+            state: updatedPublic?.state || null,
+            egressIp: result.egressIp || null,
+            egressCountry: result.egressCountry || null,
+            latencyMs: result.latencyMs || 0,
+          },
+        };
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          account: accountName,
+          vpnRegion: internal.vpnRegion,
+          exchangeDir: internal.exchangeDir,
+          threadId: result.threadId || internal.defaultThreadId || null,
+          replyText: result.replyText || null,
+          egressIp: result.egressIp || null,
+          egressCountry: result.egressCountry || 'US',
+          latencyMs: result.latencyMs || 0,
+        },
+      };
+    } catch (err) {
+      if (err instanceof MuseUsVpnUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: MUSE_US_VPN_ERROR_CODE,
+            region: err.regionId || internal.vpnRegion,
+            reason: err.reason,
+          },
+        };
+      }
+      await store.recordSendOutcome(accountName, { ok: false, error: err?.message || 'transport_error' });
+      return {
+        status: 502,
+        body: { ok: false, error: 'muse_transport_error', detail: err?.message || 'transport_error', account: accountName },
+      };
+    } finally {
+      store.endInflight(accountName);
+    }
+  }
+
+  /**
+   * Main route dispatcher for `/api/muse/*`.
+   *
+   * @param {{
+   *   req: any,
+   *   res: any,
+   *   normApiPath: string,
+   *   isAdmin: boolean,
+   *   isOperator: boolean,
+   *   isViewer: boolean,
+   *   clientEntry: any,
+   * }} ctx
+   * @returns {Promise<boolean>}
+   */
+  return async function handleMuseControl({
+    req,
+    res,
+    normApiPath,
+    isAdmin,
+    isOperator,
+    isViewer,
+    clientEntry,
+  }) {
+    if (normApiPath !== '/api/muse' && !normApiPath.startsWith('/api/muse/')) {
+      return false;
+    }
+
+    const cfg = getMuseConfig();
+    const store = getMuseStore();
+    const vpnGuard = getMuseVpnGuard();
+    const transport = getMuseTransport();
+    const isClientKeyCaller = Boolean(clientEntry);
+
+    // Enforce `allowedProviders` for station/client keys on every `/api/muse/*` route
+    if (isClientKeyCaller && !isClientKeyAllowedForMuse(clientEntry)) {
+      sendJson(res, 403, { ok: false, error: 'provider "muse" is not allowed for this client key' });
+      return true;
+    }
+
+    // 1. GET /api/muse/accounts (admin, operator, authorized client key, or sanitized viewer)
+    if (req.method === 'GET' && normApiPath === '/api/muse/accounts') {
+      const vpnSnapshot = vpnGuard ? vpnGuard.statusSnapshot() : {};
+      const accounts = store ? store.listPublic({ vpnStatusByRegion: vpnSnapshot }) : [];
+      const payload = {
+        ok: true,
+        enabled: Boolean(cfg?.enabled),
+        transport: cfg?.transport || 'browser-bridge',
+        defaultRegion: cfg?.defaultRegion || 'us-east',
+        regions: vpnSnapshot,
+        summary: store ? store.getReadOnlySummary(vpnSnapshot) : { total: 0, enabled: 0, healthy: 0, tokenLimited: 0, loginRequired: 0, vpnUnavailable: 0, vpnTotalRegions: 0, vpnHealthyRegions: 0 },
+        accounts,
+      };
+      if (isViewer) {
+        sendJson(res, 200, sanitizeMuseForViewer(payload));
+        return true;
+      }
+      sendJson(res, 200, payload);
+      return true;
+    }
+
+    // Viewer cannot invoke any write route
+    if (isViewer) {
+      sendJson(res, 403, { ok: false, error: 'viewer role is strictly read-only' });
+      return true;
+    }
+
+    if (!store || !vpnGuard || !transport) {
+      sendJson(res, 503, { ok: false, error: 'muse_provider_not_initialized' });
+      return true;
+    }
+
+    const maxPromptBytes = Number(cfg?.maxPromptBytes) || 64 * 1024;
+
+    // 2. Admin-only account CRUD: POST /api/muse/accounts
+    if (req.method === 'POST' && normApiPath === '/api/muse/accounts') {
+      if (!isAdmin) {
+        sendJson(res, 403, { ok: false, error: 'administrator role required' });
+        return true;
+      }
+      try {
+        const body = await parseJsonObject(req, 16 * 1024);
+        const created = await store.addAccount(body);
+        sendJson(res, 201, { ok: true, account: created });
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request' });
+      }
+      return true;
+    }
+
+    // PATCH /api/muse/accounts/:name & DELETE /api/muse/accounts/:name (Admin only)
+    const acctCrudMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)$/);
+    if (acctCrudMatch && (req.method === 'PATCH' || req.method === 'DELETE')) {
+      if (!isAdmin) {
+        sendJson(res, 403, { ok: false, error: 'administrator role required' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(acctCrudMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      if (req.method === 'DELETE') {
+        const deleted = await store.deleteAccount(name);
+        sendJson(res, deleted ? 200 : 404, { ok: deleted, ...(deleted ? { deleted: name } : { error: 'not found' }) });
+        return true;
+      }
+      try {
+        const body = await parseJsonObject(req, 16 * 1024);
+        const updated = await store.updateAccount(name, body);
+        sendJson(res, 200, { ok: true, account: updated });
+      } catch (err) {
+        sendJson(res, /not found/i.test(err?.message) ? 404 : (err?.statusCode || 400), {
+          ok: false,
+          error: err?.message || 'invalid update',
+        });
+      }
+      return true;
+    }
+
+    // 3. Guided Human Login (Admin or Operator ONLY — explicitly 403 for client keys!)
+    const loginStartMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/login-session$/);
+    if (req.method === 'POST' && loginStartMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for guided login' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(loginStartMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const internal = store.getInternalAccount(name);
+      if (!internal) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+      try {
+        pruneExpiredLoginSessions();
+        const body = await parseJsonObject(req, 8 * 1024);
+        const ttlSeconds = body.ttlSeconds !== undefined ? Number(body.ttlSeconds) : undefined;
+        const started = await transport.startLoginSession({ account: internal, ttlSeconds });
+        const expMs = Number.isFinite(Date.parse(started.expiresAt)) ? Date.parse(started.expiresAt) : (now() + 600_000);
+        loginSessions.set(started.sessionId, { accountName: name, expiresAtMs: expMs });
+        sendJson(res, 200, {
+          ok: true,
+          account: name,
+          sessionId: started.sessionId,
+          novncUrl: started.novncUrl,
+          expiresAt: started.expiresAt,
+          regionId: started.regionId,
+          egressIp: started.egressIp,
+          egressCountry: started.egressCountry,
+        });
+      } catch (err) {
+        if (err instanceof MuseUsVpnUnavailableError) {
+          sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, region: err.regionId, reason: err.reason });
+          return true;
+        }
+        sendJson(res, 502, { ok: false, error: err?.message || 'login_session_failed' });
+      }
+      return true;
+    }
+
+    const loginActionMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/login-session\/(complete|cancel)$/);
+    if (req.method === 'POST' && loginActionMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for guided login' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(loginActionMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const action = loginActionMatch[2];
+      try {
+        pruneExpiredLoginSessions();
+        const body = await parseJsonObject(req, 8 * 1024);
+        const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
+        if (!sessionId) {
+          sendJson(res, 400, { ok: false, error: 'sessionId is required' });
+          return true;
+        }
+        const tracked = loginSessions.get(sessionId);
+        if (!tracked) {
+          sendJson(res, 404, { ok: false, error: 'login session not found or expired' });
+          return true;
+        }
+        if (tracked.accountName !== name) {
+          sendJson(res, 409, { ok: false, error: 'sessionId does not belong to this account' });
+          return true;
+        }
+        if (action === 'cancel') {
+          await transport.cancelLoginSession({ sessionId });
+          loginSessions.delete(sessionId);
+          sendJson(res, 200, { ok: true, cancelled: true, account: name });
+          return true;
+        }
+        const completed = await transport.completeLoginSession({ sessionId });
+        const updated = await store.saveSession(name, completed.sessionBlob, {
+          email: completed.accountEmail,
+          threadId: completed.threadId,
+        });
+        loginSessions.delete(sessionId);
+        sendJson(res, 200, { ok: true, account: updated });
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: err?.message || 'login_session_action_failed' });
+      }
+      return true;
+    }
+
+    // 4. POST /api/muse/accounts/:name/token-limit (bidirectional sync with akta-trans)
+    const tokenLimitMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/token-limit$/);
+    if (req.method === 'POST' && tokenLimitMatch) {
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(tokenLimitMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      try {
+        const body = await parseJsonObject(req, 8 * 1024);
+        const action = String(body.action || '').trim().toLowerCase();
+        if (action !== 'report' && action !== 'clear') {
+          sendJson(res, 400, { ok: false, error: 'action must be "report" or "clear"' });
+          return true;
+        }
+        const updated = action === 'report'
+          ? await store.reportTokenLimit(name, { resetAt: body.resetAt, reason: body.reason })
+          : await store.clearTokenLimit(name);
+
+        const syncRes = await syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: name,
+          action,
+          source: typeof body.source === 'string' ? body.source : null,
+        });
+        sendJson(res, 200, { ok: true, account: updated, aktaSync: syncRes });
+      } catch (err) {
+        sendJson(res, /not found/i.test(err?.message) ? 404 : (err?.statusCode || 400), {
+          ok: false,
+          error: err?.message || 'token_limit_update_failed',
+        });
+      }
+      return true;
+    }
+
+    // 5. POST /api/muse/accounts/:name/send
+    const sendNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/send$/);
+    if (req.method === 'POST' && sendNamedMatch) {
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(sendNamedMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      let body;
+      try {
+        body = await parseJsonObject(req, maxPromptBytes + 4096);
+      } catch (err) {
+        const tooLarge = err?.message === 'body too large';
+        sendJson(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'prompt payload too large' : err.message });
+        return true;
+      }
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt) {
+        sendJson(res, 400, { ok: false, error: 'prompt must be a non-empty string' });
+        return true;
+      }
+      if (Buffer.byteLength(prompt, 'utf8') > maxPromptBytes) {
+        sendJson(res, 413, { ok: false, error: `prompt exceeds maximum size (${maxPromptBytes} bytes)` });
+        return true;
+      }
+      let timeoutMs;
+      try {
+        timeoutMs = parseOptionalTimeoutMs(body.timeoutMs);
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { ok: false, error: err.message });
+        return true;
+      }
+      const out = await executeSend(name, {
+        prompt,
+        threadId: typeof body.threadId === 'string' ? body.threadId.trim() : null,
+        timeoutMs,
+      });
+      sendJson(res, out.status, out.body, out.headers);
+      return true;
+    }
+
+    // 6. POST /api/muse/send (auto-select least-loaded healthy account with live US VPN)
+    if (req.method === 'POST' && normApiPath === '/api/muse/send') {
+      let body;
+      try {
+        body = await parseJsonObject(req, maxPromptBytes + 4096);
+      } catch (err) {
+        const tooLarge = err?.message === 'body too large';
+        sendJson(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'prompt payload too large' : err.message });
+        return true;
+      }
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt) {
+        sendJson(res, 400, { ok: false, error: 'prompt must be a non-empty string' });
+        return true;
+      }
+      if (Buffer.byteLength(prompt, 'utf8') > maxPromptBytes) {
+        sendJson(res, 413, { ok: false, error: `prompt exceeds maximum size (${maxPromptBytes} bytes)` });
+        return true;
+      }
+      let timeoutMs;
+      try {
+        timeoutMs = parseOptionalTimeoutMs(body.timeoutMs);
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { ok: false, error: err.message });
+        return true;
+      }
+      const vpnMap = await vpnGuard.probeAllRegions();
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && r.country === 'US');
+      if (!anyUsHealthy) {
+        sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
+        return true;
+      }
+      const chosen = store.selectHealthyAccount({ vpnStatusByRegion: vpnMap });
+      if (!chosen) {
+        sendJson(res, 503, { ok: false, error: 'muse_pool_exhausted', reason: 'no_healthy_muse_accounts' });
+        return true;
+      }
+      // Reserve inflight synchronously right after selection so concurrent /api/muse/send calls spread across accounts
+      store.beginInflight(chosen.name);
+      const out = await executeSend(chosen.name, {
+        prompt,
+        threadId: typeof body.threadId === 'string' ? body.threadId.trim() : null,
+        timeoutMs,
+        inflightReserved: true,
+      });
+      sendJson(res, out.status, out.body, out.headers);
+      return true;
+    }
+
+    // 7. POST /api/muse/broadcast (staggered region-interleaved delivery to all healthy accounts)
+    if (req.method === 'POST' && normApiPath === '/api/muse/broadcast') {
+      let body;
+      try {
+        body = await parseJsonObject(req, maxPromptBytes + 4096);
+      } catch (err) {
+        const tooLarge = err?.message === 'body too large';
+        sendJson(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'prompt payload too large' : err.message });
+        return true;
+      }
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+      if (!prompt) {
+        sendJson(res, 400, { ok: false, error: 'prompt must be a non-empty string' });
+        return true;
+      }
+      if (Buffer.byteLength(prompt, 'utf8') > maxPromptBytes) {
+        sendJson(res, 413, { ok: false, error: `prompt exceeds maximum size (${maxPromptBytes} bytes)` });
+        return true;
+      }
+
+      const vpnMap = await vpnGuard.probeAllRegions();
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && r.country === 'US');
+      if (!anyUsHealthy) {
+        sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
+        return true;
+      }
+      const targets = store.planBroadcastOrder({ vpnStatusByRegion: vpnMap });
+      if (targets.length === 0) {
+        sendJson(res, 503, { ok: false, error: 'muse_pool_exhausted', reason: 'no_healthy_muse_accounts' });
+        return true;
+      }
+
+      const defaultRange = Array.isArray(cfg?.broadcastDelayRangeMs) ? cfg.broadcastDelayRangeMs : [15_000, 30_000];
+      const minDelayMs = Number.isInteger(body.minDelayMs) && body.minDelayMs >= 0
+        ? Math.min(body.minDelayMs, 300_000)
+        : defaultRange[0];
+      const maxDelayMs = Number.isInteger(body.maxDelayMs) && body.maxDelayMs >= minDelayMs
+        ? Math.min(body.maxDelayMs, 300_000)
+        : Math.max(minDelayMs, defaultRange[1]);
+
+      const results = [];
+      for (let i = 0; i < targets.length; i++) {
+        if (i > 0 && maxDelayMs > 0) {
+          const jitter = minDelayMs + Math.floor(Math.random() * (maxDelayMs - minDelayMs + 1));
+          if (jitter > 0) await sleep(jitter);
+        }
+        const target = targets[i];
+        const out = await executeSend(target.name, { prompt });
+        results.push({
+          account: target.name,
+          vpnRegion: target.vpnRegion,
+          status: out.status,
+          ok: Boolean(out.body?.ok),
+          error: out.body?.error || null,
+          egressIp: out.body?.egressIp || null,
+        });
+      }
+      const succeeded = results.filter((r) => r.ok).length;
+      sendJson(res, 200, {
+        ok: succeeded > 0,
+        total: results.length,
+        succeeded,
+        failed: results.length - succeeded,
+        results,
+      });
+      return true;
+    }
+
+    sendJson(res, 404, { ok: false, error: 'unknown muse endpoint' });
+    return true;
+  };
+}

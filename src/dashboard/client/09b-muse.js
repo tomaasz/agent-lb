@@ -1,0 +1,216 @@
+/* global apiCall:readonly, dashboardAuthed:readonly, el:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
+/* exported loadMuseFleet */
+var museFleetModule = (function () {
+  var activeGuided = null;
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function clearEl(node) {
+    if (!node) return;
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function renderLoginBanner() {
+    var banner = byId('museLoginBanner');
+    if (!banner) return;
+    clearEl(banner);
+    if (!activeGuided) {
+      banner.classList.add('is-hidden');
+      return;
+    }
+    banner.classList.remove('is-hidden');
+    var info = el('span', '', activeGuided.account + ' (' + activeGuided.regionId + ' · ' + (activeGuided.egressCountry || 'US') + '): ');
+    banner.appendChild(info);
+    var safeHref = null;
+    try {
+      var u = new URL(String(activeGuided.novncUrl || ''));
+      if (u.protocol === 'http:' || u.protocol === 'https:') safeHref = u.href;
+    } catch { /* ignore */ }
+    if (safeHref) {
+      var link = document.createElement('a');
+      link.href = safeHref;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'btn btn-xs btn-accent';
+      link.textContent = 'noVNC (' + activeGuided.regionId + ')';
+      banner.appendChild(link);
+    }
+
+    var btnDone = el('button', 'btn btn-xs btn-ok', t('museLoginComplete'));
+    btnDone.type = 'button';
+    btnDone.addEventListener('click', function () {
+      apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(activeGuided.account) + '/login-session/complete', {
+        sessionId: activeGuided.sessionId,
+      }).then(function (r) {
+        if (r && r.ok) {
+          activeGuided = null;
+          renderLoginBanner();
+          loadMuseFleet();
+          note('Muse session saved');
+        } else {
+          note((r && r.error) || 'Failed to save Muse session', true);
+        }
+      });
+    });
+    banner.appendChild(btnDone);
+
+    var btnCancel = el('button', 'btn btn-xs', t('museLoginCancel'));
+    btnCancel.type = 'button';
+    btnCancel.addEventListener('click', function () {
+      var cur = activeGuided;
+      activeGuided = null;
+      renderLoginBanner();
+      apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/cancel', {
+        sessionId: cur.sessionId,
+      }).catch(function () {});
+    });
+    banner.appendChild(btnCancel);
+  }
+
+  function renderMusePayload(data) {
+    var sec = byId('museFleetSection');
+    var listEl = byId('listMuse');
+    var pillsEl = byId('museVpnPills');
+    var countEl = byId('countMuse');
+    if (!sec || !listEl || !pillsEl) return;
+
+    var accounts = (data && Array.isArray(data.accounts)) ? data.accounts : [];
+    var enabled = Boolean(data && data.enabled);
+    if (!enabled && accounts.length === 0) {
+      sec.classList.add('is-hidden');
+      return;
+    }
+    sec.classList.remove('is-hidden');
+    if (countEl) countEl.textContent = String(accounts.length);
+
+    clearEl(pillsEl);
+    var regions = (data && data.regions && typeof data.regions === 'object') ? data.regions : {};
+    Object.keys(regions).forEach(function (rid) {
+      var r = regions[rid] || {};
+      var ok = Boolean(r.ok && r.country === 'US');
+      var pill = el('span', 'badge ' + (ok ? 'badge-ok' : 'badge-bad'), (r.label || rid) + ': ' + (ok ? t('museVpnOk') : t('museVpnDown')));
+      pillsEl.appendChild(pill);
+    });
+
+    clearEl(listEl);
+    if (accounts.length === 0) {
+      listEl.appendChild(el('div', 'col-hint', t('museNoAccounts')));
+      return;
+    }
+
+    accounts.forEach(function (acc) {
+      var card = el('div', 'muse-card');
+      var head = el('div', 'row-wrap');
+      head.appendChild(el('strong', '', acc.name || acc.label || 'muse'));
+      var stateCls = acc.state === 'healthy' ? 'badge-ok' : (acc.state === 'token_limited' ? 'badge-warn' : 'badge-bad');
+      head.appendChild(el('span', 'badge ' + stateCls, acc.state || 'unknown'));
+      head.appendChild(el('span', 'badge', acc.vpnRegion || 'us-east'));
+      card.appendChild(head);
+
+      if (acc.exchangeDir) {
+        card.appendChild(el('div', 'col-hint', 'Drive: ' + acc.exchangeDir));
+      }
+      if (acc.egress && acc.egress.country) {
+        card.appendChild(el('div', 'col-hint', 'Egress: ' + acc.egress.country + (acc.egress.ip ? ' (' + acc.egress.ip + ')' : '')));
+      }
+
+      if (!data.viewerMode) {
+        var actions = el('div', 'muse-card-actions');
+
+        var btnLogin = el('button', 'btn btn-xs', t('museLoginBtn'));
+        btnLogin.type = 'button';
+        btnLogin.addEventListener('click', function () {
+          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', {}).then(function (r) {
+            if (r && r.ok && r.novncUrl) {
+              activeGuided = r;
+              renderLoginBanner();
+            } else {
+              note((r && r.error) || 'Guided login unavailable', true);
+            }
+          });
+        });
+        actions.appendChild(btnLogin);
+
+        var btnWake = el('button', 'btn btn-xs', t('museWakeBtn'));
+        btnWake.type = 'button';
+        btnWake.addEventListener('click', function () {
+          var promptText = window.prompt('Prompt for ' + acc.name + ':', 'Sprawdź inbox/ i przerób nowe paczki.');
+          if (!promptText || !promptText.trim()) return;
+          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/send', { prompt: promptText.trim() }).then(function (r) {
+            if (r && r.ok) {
+              note(acc.name + ': sent (' + (r.egressCountry || 'US') + ')');
+              loadMuseFleet();
+            } else {
+              note(acc.name + ': ' + ((r && r.error) || 'send failed'), true);
+              loadMuseFleet();
+            }
+          });
+        });
+        actions.appendChild(btnWake);
+
+        var isLimited = acc.state === 'token_limited';
+        var btnLimit = el('button', 'btn btn-xs', isLimited ? t('museTokenLimitClear') : t('museTokenLimitReport'));
+        btnLimit.type = 'button';
+        btnLimit.addEventListener('click', function () {
+          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/token-limit', {
+            action: isLimited ? 'clear' : 'report',
+            source: 'dashboard',
+          }).then(function (r) {
+            if (r && r.ok) loadMuseFleet();
+            else note((r && r.error) || 'Failed to update token limit', true);
+          });
+        });
+        actions.appendChild(btnLimit);
+
+        card.appendChild(actions);
+      }
+      listEl.appendChild(card);
+    });
+  }
+
+  function loadMuseFleet() {
+    if (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed) return;
+    apiCall('GET', '/api/muse/accounts').then(function (data) {
+      if (data && data.ok) renderMusePayload(data);
+    }).catch(function () {});
+  }
+
+  function bindEvents() {
+    var btnRef = byId('btnMuseRefresh');
+    if (btnRef) btnRef.addEventListener('click', loadMuseFleet);
+
+    var btnAdd = byId('btnMuseAdd');
+    if (btnAdd) {
+      btnAdd.addEventListener('click', function () {
+        var name = window.prompt('Muse account name (e.g. muse-4):', '');
+        if (!name || !name.trim()) return;
+        apiCall('POST', '/api/muse/accounts', { name: name.trim() }).then(function (r) {
+          if (r && r.ok) {
+            note('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');
+            loadMuseFleet();
+          } else {
+            note((r && r.error) || 'Failed to add Muse account', true);
+          }
+        });
+      });
+    }
+  }
+
+  bindEvents();
+  if (typeof registerDashboardHook === 'function') {
+    registerDashboardHook('authed', function () { loadMuseFleet(); });
+    registerDashboardHook('accountsUpdated', function () { loadMuseFleet(); });
+    registerDashboardHook('langChange', function () { loadMuseFleet(); });
+    registerDashboardHook('logout', function () {
+      activeGuided = null;
+      renderLoginBanner();
+      var sec = byId('museFleetSection');
+      if (sec) sec.classList.add('is-hidden');
+    });
+  }
+
+  return { loadMuseFleet: loadMuseFleet };
+})();
+var loadMuseFleet = museFleetModule.loadMuseFleet;

@@ -536,6 +536,7 @@ const CLIENT_FILES = [
   "07-analytics.js",
   "08-routing-editor.js",
   "09-alerts-and-bulk.js",
+  "09b-muse.js",
   "10-router-and-boot.js",
 ];
 

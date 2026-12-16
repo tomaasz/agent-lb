@@ -5,6 +5,7 @@
 // refresh tokens, API keys, SMTP passwords, or admin password hashes.
 
 import { maskSecret } from './access-control.js';
+import { redactMuseConfig } from './muse-config.js';
 
 const SENSITIVE_KEY_RE = /^(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|credential|credentials|password|password[_-]?hash|pass|salt|secret|session[_-]?secret|private[_-]?key|client[_-]?secret|token|authorization|cookie|cookies|smtp[_-]?pass|webhook[_-]?secret|signing[_-]?key|_deadRefreshToken|service[_-]?account[_-]?token|connect[_-]?token|vault[_-]?token)$/i;
 
@@ -272,6 +273,7 @@ export function buildRedactedBackup({
             hasApiToken: Boolean(config.brokerBridge.apiToken),
           }
         : null,
+      muse: config.muse ? redactMuseConfig(config.muse) : null,
     },
     accounts: poolAccounts,
     agy: {

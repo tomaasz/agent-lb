@@ -4,6 +4,7 @@ import { validateAdaptiveConfig } from './adaptive-distribution.js';
 import { validateAlertsConfig } from './alert-notifier.js';
 import { validateVaultConfig } from './vault-provider.js';
 import { validateBrokerBridgeConfig } from './broker-bridge.js';
+import { validateMuseConfig } from './muse-config.js';
 import { readFile, open, mkdir, chmod, rename, unlink, realpath, link, lstat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -301,6 +302,13 @@ export function validateConfigCandidate(candidate) {
   if (candidate.brokerBridge !== undefined) {
     try {
       validateBrokerBridgeConfig(candidate.brokerBridge);
+    } catch (err) {
+      throw invalidConfigError(err.message, err);
+    }
+  }
+  if (candidate.muse !== undefined) {
+    try {
+      validateMuseConfig(candidate.muse);
     } catch (err) {
       throw invalidConfigError(err.message, err);
     }

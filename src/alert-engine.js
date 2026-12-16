@@ -38,6 +38,7 @@ export class AlertEngine {
     getEventLoopStatus = null,
     getAgyReadOnly = null,
     getAgyQueueStats = null,
+    getMuseReadOnly = null,
     getClientUsage = null,
     includeExtendedRules = undefined,
     thresholds = {},
@@ -49,6 +50,7 @@ export class AlertEngine {
     this._getEventLoopStatus = getEventLoopStatus;
     this._getAgyReadOnly = getAgyReadOnly;
     this._getAgyQueueStats = getAgyQueueStats;
+    this._getMuseReadOnly = getMuseReadOnly;
     this._getClientUsage = getClientUsage;
     this._includeExtendedRules = includeExtendedRules === true;
     this._now = now;
@@ -880,6 +882,92 @@ export class AlertEngine {
     };
   }
 
+  _readMuseStateSafe() {
+    if (typeof this._getMuseReadOnly !== 'function') return null;
+    try {
+      const snap = this._getMuseReadOnly();
+      if (!snap || snap.enabled !== true) return null;
+      return snap;
+    } catch {
+      return null;
+    }
+  }
+
+  _evalMuseUsVpnDown(currentNow) {
+    const muse = this._readMuseStateSafe();
+    const regions = muse?.regions && typeof muse.regions === 'object' ? Object.values(muse.regions) : [];
+    const unhealthy = regions.filter((r) => !r || !r.ok || r.country !== 'US').map((r) => ({
+      regionId: r?.regionId || 'unknown',
+      country: r?.country || null,
+      reason: r?.reason || 'vpn_unavailable',
+    }));
+    const firing = Boolean(muse && regions.length > 0 && unhealthy.length > 0);
+    return {
+      id: 'muse_us_vpn_down',
+      name: 'muse_us_vpn_down',
+      severity: 'critical',
+      firing,
+      summary: firing
+        ? `Muse US VPN unavailable on ${unhealthy.length}/${regions.length} region(s): ${unhealthy.map((r) => r.regionId).join(', ')}`
+        : 'All Muse US VPN regions verified',
+      i18nKey: 'alert.muse_us_vpn_down',
+      since: this._trackSince('muse_us_vpn_down', firing, currentNow),
+      details: {
+        totalRegions: regions.length,
+        unhealthyCount: unhealthy.length,
+        unhealthyRegions: unhealthy,
+      },
+    };
+  }
+
+  _evalMuseLoginRequired(currentNow) {
+    const muse = this._readMuseStateSafe();
+    const summary = muse?.summary || null;
+    const count = Number(summary?.loginRequired) || 0;
+    const firing = Boolean(muse && count > 0);
+    return {
+      id: 'muse_login_required',
+      name: 'muse_login_required',
+      severity: 'warning',
+      firing,
+      summary: firing
+        ? `${count} Muse account(s) require guided login`
+        : 'All enabled Muse accounts have active sessions',
+      i18nKey: 'alert.muse_login_required',
+      since: this._trackSince('muse_login_required', firing, currentNow),
+      details: {
+        loginRequired: count,
+        enabled: Number(summary?.enabled) || 0,
+      },
+    };
+  }
+
+  _evalMusePoolExhausted(currentNow) {
+    const muse = this._readMuseStateSafe();
+    const summary = muse?.summary || null;
+    const enabled = Number(summary?.enabled) || 0;
+    const healthy = Number(summary?.healthy) || 0;
+    const firing = Boolean(muse && enabled > 0 && healthy === 0);
+    return {
+      id: 'muse_pool_exhausted',
+      name: 'muse_pool_exhausted',
+      severity: 'critical',
+      firing,
+      summary: firing
+        ? `Muse pool exhausted: 0/${enabled} healthy accounts (tokenLimited=${summary?.tokenLimited || 0}, loginRequired=${summary?.loginRequired || 0}, vpnUnavailable=${summary?.vpnUnavailable || 0})`
+        : `Muse pool healthy (${healthy}/${enabled} ready)`,
+      i18nKey: 'alert.muse_pool_exhausted',
+      since: this._trackSince('muse_pool_exhausted', firing, currentNow),
+      details: {
+        enabled,
+        healthy,
+        tokenLimited: Number(summary?.tokenLimited) || 0,
+        loginRequired: Number(summary?.loginRequired) || 0,
+        vpnUnavailable: Number(summary?.vpnUnavailable) || 0,
+      },
+    };
+  }
+
   evaluate(currentNow = this._now()) {
     const rules = [
       this._evalHighErrorRate(currentNow),
@@ -899,6 +987,13 @@ export class AlertEngine {
         this._evalPrepaidBalanceLow(currentNow),
         this._evalProviderPoolDegraded(currentNow),
         this._evalAccountAuthOrTosBlocked(currentNow),
+      );
+    }
+    if (this._getMuseReadOnly) {
+      rules.push(
+        this._evalMuseUsVpnDown(currentNow),
+        this._evalMuseLoginRequired(currentNow),
+        this._evalMusePoolExhausted(currentNow),
       );
     }
     return rules;

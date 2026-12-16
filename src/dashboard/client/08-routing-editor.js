@@ -1,7 +1,7 @@
 /* global apiCall:readonly, createAccountMultiPicker:readonly, dashboardAuthed:readonly, detectRouteConflicts:readonly, el:readonly, fmtNum:readonly, isAgyModelPattern:readonly, note:readonly, poll:readonly, pollGeneration:readonly, populateAccountSelect:readonly, registerDashboardHook:readonly, reorderArrayItem:readonly, t:readonly, validateFallbackPolicyDraft:readonly, validateKeyPolicyDraft:readonly, validateRouteDraft:readonly */
 /* exported loadRoutingEditor, resetRoutingEditorState */
   var routingEditorModule = (function () {
-  var ALLOWED_KEY_PROVIDERS = { anthropic: true, codex: true, agy: true, grok: true };
+  var ALLOWED_KEY_PROVIDERS = { anthropic: true, codex: true, agy: true, grok: true, muse: true };
 
   function isForbiddenKey(k) {
     return k === '__proto__' || k === 'constructor' || k === 'prototype';
@@ -1038,7 +1038,7 @@
     var errors = check.errors.slice();
     for (var i = 0; i < allowedProviders.length; i++) {
       if (!ALLOWED_KEY_PROVIDERS[allowedProviders[i]]) {
-        errors.push('allowedProviders contains invalid provider "' + allowedProviders[i] + '" (use anthropic, codex, agy, grok)');
+        errors.push('allowedProviders contains invalid provider "' + allowedProviders[i] + '" (use anthropic, codex, agy, grok, muse)');
       }
     }
 

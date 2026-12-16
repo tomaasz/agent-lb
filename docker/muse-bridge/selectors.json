@@ -1,0 +1,41 @@
+{
+  "baseUrl": "https://muse.ai",
+  "chatUrl": "https://muse.ai/chat",
+  "loginUrlPatterns": [
+    "auth.meta.com",
+    "accountscenter.meta.com",
+    "facebook.com/login",
+    "instagram.com/accounts/login"
+  ],
+  "loginTextPatterns": [
+    "Log in or create an account",
+    "Mobile number or email",
+    "Sign in to continue"
+  ],
+  "tokenLimitTextPatterns": [
+    "usage limit",
+    "message limit",
+    "token limit",
+    "reached your limit",
+    "try again later",
+    "out of credits",
+    "too many requests"
+  ],
+  "chatInputSelectors": [
+    "textarea[placeholder*='Ask']",
+    "textarea[placeholder*='Message']",
+    "textarea[data-testid*='composer']",
+    "div[contenteditable='true'][role='textbox']",
+    "textarea"
+  ],
+  "sendButtonSelectors": [
+    "button[type='submit']",
+    "button[aria-label*='Send']",
+    "button[data-testid*='send']"
+  ],
+  "replyContainerSelectors": [
+    "[data-testid*='assistant-message']",
+    "[data-role='assistant']",
+    "article"
+  ]
+}

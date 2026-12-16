@@ -238,12 +238,14 @@ function extractPoolAccountHeadroom(acct, accountManager, now) {
  * @param {{
  *   accountManager?: any,
  *   agyAccounts?: any[],
+ *   museSummary?: any,
  *   now?: number,
  * }} [params]
  */
 export function computeFleetCapacity({
   accountManager = null,
   agyAccounts = [],
+  museSummary = null,
   now = Date.now(),
 } = {}) {
   /** @type {Record<string, { tier: string, label: string, enabled: number, healthy: number, sum5h: number, sum24h: number, nextResetAt: number | null }>} */
@@ -325,6 +327,18 @@ export function computeFleetCapacity({
     status = 'degraded';
   }
 
+  const muse = museSummary && typeof museSummary === 'object' && museSummary.enabled > 0
+    ? {
+        enabled: Number(museSummary.enabled) || 0,
+        healthy: Number(museSummary.healthy) || 0,
+        tokenLimited: Number(museSummary.tokenLimited) || 0,
+        loginRequired: Number(museSummary.loginRequired) || 0,
+        vpnUnavailable: Number(museSummary.vpnUnavailable) || 0,
+        vpnHealthyRegions: Number(museSummary.vpnHealthyRegions) || 0,
+        vpnTotalRegions: Number(museSummary.vpnTotalRegions) || 0,
+      }
+    : null;
+
   return {
     computedAt: new Date(now).toISOString(),
     overall: {
@@ -338,5 +352,6 @@ export function computeFleetCapacity({
       nextResetAt: soonestResetAt,
     },
     tiers,
+    ...(muse ? { muse } : {}),
   };
 }

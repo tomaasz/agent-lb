@@ -1,0 +1,13 @@
+{
+  "name": "agent-lb-muse-browser-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Isolated Playwright + on-demand Tailscale noVNC sidecar for AgentLB Muse provider",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "playwright": "^1.52.0"
+  }
+}

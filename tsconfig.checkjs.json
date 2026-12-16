@@ -30,6 +30,14 @@
     "src/control-vault.js",
     "src/t3code-usage.js",
     "src/fleet-capacity.js",
-    "src/mcp-server.js"
+    "src/mcp-server.js",
+    "src/muse-config.js",
+    "src/muse-vpn-guard.js",
+    "src/muse-storage.js",
+    "src/muse-accounts.js",
+    "src/muse-transport.js",
+    "src/muse-transport-http.js",
+    "src/muse-akta-sync.js",
+    "src/control-muse.js"
   ]
 }

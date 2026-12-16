@@ -1,0 +1,370 @@
+// @ts-check
+// Phase 34 (MUSE-34-03): Pluggable `MuseTransport` abstraction and primary
+// loopback `BrowserBridgeTransport` talking to Docker sidecar `muse-browser-bridge`.
+//
+// Security invariants:
+// - Calls `vpnGuard.assertUsEgress(regionId)` BEFORE every operation (fail-closed 503).
+// - Talks to `muse-browser-bridge` strictly over loopback `127.0.0.1`/`localhost`
+//   with `X-Muse-Bridge-Token`.
+// - Verifies any returned `novncUrl` targets the configured Tailscale `novncBindIp`.
+// - Never includes `bridgeSecret` or `sessionBlob` in error messages.
+
+import http from 'node:http';
+import { validateLoopbackHttpUrl } from './muse-config.js';
+import { MuseUsVpnUnavailableError } from './muse-vpn-guard.js';
+import { HttpApiMuseTransport } from './muse-transport-http.js';
+
+const MAX_BRIDGE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB (accommodates Playwright storageState)
+
+/**
+ * Loopback JSON HTTP helper for `muse-browser-bridge`.
+ *
+ * @param {string} baseUrl
+ * @param {string} method
+ * @param {string} path
+ * @param {{ body?: any, secret?: string | null, timeoutMs?: number }} [opts]
+ */
+function bridgeRequest(baseUrl, method, path, { body = undefined, secret = null, timeoutMs = 120_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(baseUrl);
+    const payload = body !== undefined ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+    /** @type {Record<string, string | number>} */
+    const headers = {
+      accept: 'application/json',
+    };
+    if (payload) {
+      headers['content-type'] = 'application/json';
+      headers['content-length'] = payload.length;
+    }
+    if (secret) {
+      headers['x-muse-bridge-token'] = secret;
+    }
+
+    const req = http.request(
+      {
+        protocol: 'http:',
+        hostname: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : 80,
+        path,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > MAX_BRIDGE_RESPONSE_BYTES) {
+            req.destroy(new Error('muse bridge response too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          const status = res.statusCode || 0;
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          if (text) {
+            try {
+              json = JSON.parse(text);
+            } catch {
+              json = null;
+            }
+          }
+          resolve({ status, json, text: json ? null : text.slice(0, 256) });
+        });
+      },
+    );
+
+    const timer = setTimeout(() => {
+      req.destroy(new Error(`muse bridge request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    req.on('close', () => clearTimeout(timer));
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      reject(new Error(`muse bridge request failed: ${err?.message || 'unreachable'}`));
+    });
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+export class BrowserBridgeTransport {
+  /**
+   * @param {{ config: any, vpnGuard: any }} opts
+   */
+  constructor({ config, vpnGuard }) {
+    this.kind = 'browser-bridge';
+    this._config = config;
+    this._vpnGuard = vpnGuard;
+  }
+
+  /** @param {any} nextConfig */
+  updateConfig(nextConfig) {
+    this._config = nextConfig;
+  }
+
+  _bridgeBaseUrl() {
+    return validateLoopbackHttpUrl(this._config?.bridgeUrl || 'http://127.0.0.1:3461', 'muse.bridgeUrl');
+  }
+
+  _bridgeSecret() {
+    return this._config?.bridgeSecret || process.env.MUSE_BRIDGE_SECRET || null;
+  }
+
+  /** @param {string} regionId */
+  _regionConfig(regionId) {
+    const reg = this._config?.regions?.[regionId];
+    if (!reg) throw new Error(`Unknown Muse VPN region "${regionId}"`);
+    return reg;
+  }
+
+  /**
+   * Check bridge health alongside US VPN verification.
+   *
+   * @param {string} regionId
+   */
+  async health(regionId) {
+    const vpn = await this._vpnGuard.assertUsEgress(regionId);
+    const res = await bridgeRequest(this._bridgeBaseUrl(), 'GET', '/health', {
+      secret: this._bridgeSecret(),
+      timeoutMs: this._config?.vpnProbeTimeoutMs || 5_000,
+    });
+    return {
+      ok: res.status === 200 && Boolean(res.json?.ok),
+      vpnIp: vpn.ip,
+      country: vpn.country,
+      browserReady: Boolean(res.json?.browserReady),
+      activeLoginSession: Boolean(res.json?.activeLoginSession),
+    };
+  }
+
+  /**
+   * Send a natural-language prompt to a specific Muse account via the sidecar.
+   *
+   * @param {{
+   *   account: any,
+   *   sessionBlob: any,
+   *   prompt: string,
+   *   threadId?: string | null,
+   *   timeoutMs?: number,
+   * }} params
+   */
+  async sendMessage({ account, sessionBlob, prompt, threadId = null, timeoutMs = undefined }) {
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const region = this._regionConfig(regionId);
+    const vpn = await this._vpnGuard.assertUsEgress(regionId);
+    const startedAt = Date.now();
+
+    const effectiveTimeout = timeoutMs || this._config?.sendTimeoutMs || 120_000;
+    const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/send', {
+      secret: this._bridgeSecret(),
+      timeoutMs: effectiveTimeout,
+      body: {
+        accountName: account.name,
+        regionId,
+        bridgeProxyUrl: region.bridgeProxyUrl,
+        timezone: region.timezone || 'America/New_York',
+        baseUrl: this._config?.baseUrl || 'https://muse.ai',
+        threadId: threadId || account.defaultThreadId || null,
+        prompt,
+        sessionBlob,
+        timeoutMs: effectiveTimeout,
+      },
+    });
+
+    if (res.status === 503 && res.json?.error === 'muse_us_vpn_unavailable') {
+      await this._vpnGuard.verifyRegion(regionId, { forceRefresh: true }).catch(() => {});
+      throw new MuseUsVpnUnavailableError(
+        `US VPN egress rejected by muse-browser-bridge for region "${regionId}" (${res.json?.reason || 'bridge_503'})`,
+        {
+          regionId,
+          reason: res.json?.reason || 'bridge_us_vpn_unavailable',
+          country: res.json?.country ?? null,
+          ip: res.json?.ip ?? null,
+        },
+      );
+    }
+    if (res.status < 200 || res.status >= 300 || !res.json) {
+      return {
+        ok: false,
+        status: res.status || 502,
+        error: res.json?.error || `bridge_http_${res.status || 0}`,
+        replyText: null,
+        threadId: null,
+        tokenLimited: Boolean(res.json?.tokenLimited),
+        loginRequired: Boolean(res.json?.loginRequired),
+        refreshedSessionBlob: null,
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+
+    return {
+      ok: Boolean(res.json.ok),
+      status: res.status,
+      error: res.json.error || null,
+      replyText: typeof res.json.replyText === 'string' ? res.json.replyText : null,
+      threadId: typeof res.json.threadId === 'string' ? res.json.threadId : null,
+      tokenLimited: Boolean(res.json.tokenLimited),
+      loginRequired: Boolean(res.json.loginRequired),
+      refreshedSessionBlob: res.json.refreshedSessionBlob && typeof res.json.refreshedSessionBlob === 'object'
+        ? res.json.refreshedSessionBlob
+        : null,
+      egressIp: vpn.ip,
+      egressCountry: vpn.country,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  /**
+   * Check whether a stored session is still authenticated without sending a prompt.
+   *
+   * @param {{ account: any, sessionBlob: any }} params
+   */
+  async checkSession({ account, sessionBlob }) {
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const region = this._regionConfig(regionId);
+    await this._vpnGuard.assertUsEgress(regionId);
+
+    const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/check-session', {
+      secret: this._bridgeSecret(),
+      timeoutMs: 30_000,
+      body: {
+        accountName: account.name,
+        regionId,
+        bridgeProxyUrl: region.bridgeProxyUrl,
+        timezone: region.timezone || 'America/New_York',
+        baseUrl: this._config?.baseUrl || 'https://muse.ai',
+        sessionBlob,
+      },
+    });
+    if (res.status !== 200 || !res.json) {
+      return { state: 'error', detail: res.json?.error || `bridge_http_${res.status || 0}` };
+    }
+    return {
+      state: res.json.state || 'error',
+      detail: res.json.detail || null,
+      refreshedSessionBlob: res.json.refreshedSessionBlob || null,
+    };
+  }
+
+  /**
+   * Start a single-use Tailscale-bound noVNC guided human login session.
+   *
+   * @param {{ account: any, ttlSeconds?: number }} params
+   */
+  async startLoginSession({ account, ttlSeconds = undefined }) {
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const region = this._regionConfig(regionId);
+    const vpn = await this._vpnGuard.assertUsEgress(regionId);
+    const ttl = ttlSeconds || this._config?.loginSessionTtlSeconds || 600;
+    const expectedHost = this._config?.novncBindIp || '100.87.39.48';
+    const expectedPort = this._config?.novncPort || 6081;
+
+    const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/login-sessions', {
+      secret: this._bridgeSecret(),
+      timeoutMs: 30_000,
+      body: {
+        accountName: account.name,
+        regionId,
+        bridgeProxyUrl: region.bridgeProxyUrl,
+        timezone: region.timezone || 'America/New_York',
+        baseUrl: this._config?.baseUrl || 'https://muse.ai',
+        novncBindIp: expectedHost,
+        novncPort: expectedPort,
+        ttlSeconds: ttl,
+      },
+    });
+
+    if (res.status < 200 || res.status >= 300 || !res.json?.ok || !res.json?.novncUrl) {
+      throw new Error(res.json?.error || `Failed to start Muse guided login session (HTTP ${res.status})`);
+    }
+
+    // Strict Tailscale bind verification: refuse any non-Tailscale URL returned by sidecar.
+    let parsedNovnc;
+    try {
+      parsedNovnc = new URL(res.json.novncUrl);
+    } catch {
+      throw new Error('Bridge returned an invalid noVNC URL');
+    }
+    if (parsedNovnc.protocol !== 'http:' && parsedNovnc.protocol !== 'https:') {
+      throw new Error(`Bridge noVNC URL scheme "${parsedNovnc.protocol}" is forbidden (must be http: or https:)`);
+    }
+    if (parsedNovnc.hostname !== expectedHost) {
+      throw new Error(`Bridge noVNC URL host "${parsedNovnc.hostname}" does not match configured Tailscale IP "${expectedHost}"`);
+    }
+
+    return {
+      ok: true,
+      sessionId: String(res.json.sessionId),
+      novncUrl: res.json.novncUrl,
+      expiresAt: res.json.expiresAt,
+      regionId,
+      egressIp: vpn.ip,
+      egressCountry: vpn.country,
+    };
+  }
+
+  /** @param {{ sessionId: string }} params */
+  async completeLoginSession({ sessionId }) {
+    const res = await bridgeRequest(
+      this._bridgeBaseUrl(),
+      'POST',
+      `/login-sessions/${encodeURIComponent(sessionId)}/complete`,
+      { secret: this._bridgeSecret(), timeoutMs: 30_000, body: {} },
+    );
+    if (res.status < 200 || res.status >= 300 || !res.json?.ok || !res.json?.sessionBlob) {
+      throw new Error(res.json?.error || `Failed to complete Muse guided login session (HTTP ${res.status})`);
+    }
+    return {
+      ok: true,
+      sessionBlob: res.json.sessionBlob,
+      accountEmail: typeof res.json.accountEmail === 'string' ? res.json.accountEmail : null,
+      threadId: typeof res.json.threadId === 'string' ? res.json.threadId : null,
+    };
+  }
+
+  /** @param {{ sessionId: string }} params */
+  async cancelLoginSession({ sessionId }) {
+    await bridgeRequest(
+      this._bridgeBaseUrl(),
+      'POST',
+      `/login-sessions/${encodeURIComponent(sessionId)}/cancel`,
+      { secret: this._bridgeSecret(), timeoutMs: 10_000, body: {} },
+    );
+  }
+}
+
+/**
+ * Factory returning a transport dispatcher that supports both `browser-bridge`
+ * and `http-api` per-account or globally via a unified `MuseTransport` contract.
+ *
+ * @param {{ config: any, vpnGuard: any }} opts
+ */
+export function createMuseTransport({ config, vpnGuard }) {
+  const browserBridge = new BrowserBridgeTransport({ config, vpnGuard });
+  const httpApi = new HttpApiMuseTransport({ config, vpnGuard });
+
+  const pick = (account) => {
+    const kind = account?.transport || config?.transport || 'browser-bridge';
+    return kind === 'http-api' ? httpApi : browserBridge;
+  };
+
+  return {
+    browserBridge,
+    httpApi,
+    updateConfig(nextConfig) {
+      config = nextConfig;
+      browserBridge.updateConfig(nextConfig);
+      httpApi.updateConfig(nextConfig);
+    },
+    health: (regionId, kind) => (kind === 'http-api' ? httpApi.health(regionId) : browserBridge.health(regionId)),
+    sendMessage: (params) => pick(params.account).sendMessage(params),
+    checkSession: (params) => pick(params.account).checkSession(params),
+    startLoginSession: (params) => pick(params.account).startLoginSession(params),
+    completeLoginSession: (params) => browserBridge.completeLoginSession(params),
+    cancelLoginSession: (params) => browserBridge.cancelLoginSession(params),
+  };
+}

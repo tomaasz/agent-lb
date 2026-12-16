@@ -41,10 +41,35 @@ export function createVaultAdapter(vaultConfig, hooks = {}) {
  * @param {{ summary: any, secret: any }} classified
  * @param {any[]} poolAccounts
  * @param {any[]} agyAccounts
+ * @param {any[]} [museAccounts]
  */
-export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts = []) {
+export function matchCandidateInPool(classified, poolAccounts = [], agyAccounts = [], museAccounts = []) {
   const { summary, secret } = classified;
   const emailLower = summary.email ? String(summary.email).trim().toLowerCase() : null;
+
+  const findInMuse = () => {
+    for (const acc of museAccounts || []) {
+      if (!acc) continue;
+      const byRef = acc.vaultRef?.itemId && summary.itemId && acc.vaultRef.itemId === summary.itemId;
+      const byEmail = emailLower && typeof acc.email === 'string' && acc.email.trim().toLowerCase() === emailLower;
+      if (byRef || byEmail) {
+        const needsAttention = acc.state === 'login_required' || acc.state === 'vpn_unavailable';
+        return {
+          inPool: true,
+          poolType: 'muse',
+          accountId: acc.name || null,
+          accountName: acc.name || acc.email || null,
+          needsAttention,
+          matchReason: byRef ? 'vault_ref' : 'email',
+        };
+      }
+    }
+    return null;
+  };
+
+  if (summary.provider === 'muse') {
+    return findInMuse() || { inPool: false, poolType: null, accountId: null, accountName: null, needsAttention: false, matchReason: null };
+  }
 
   const findInAgy = () => {
     for (const acc of agyAccounts || []) {
@@ -347,6 +372,14 @@ export function evaluateVaultRecommendation({ summary, poolMatch, probeResult })
   }
 
   if (summary.credentialKind === 'login_only') {
+    if (summary.provider === 'muse') {
+      reasons.push('guided_muse_login_required');
+      if (poolMatch.needsAttention) {
+        reasons.push('pool_account_needs_relogin');
+        return { recommendation: 'needs_guided_login', score: 75, reasons, canDirectImport: false, action: 'start_muse_login' };
+      }
+      return { recommendation: 'needs_guided_login', score: 65, reasons, canDirectImport: false, action: 'start_muse_login' };
+    }
     reasons.push('guided_oauth_required');
     if (poolMatch.needsAttention) {
       reasons.push('pool_account_needs_relogin');
@@ -439,6 +472,7 @@ export function evaluateVaultRecommendation({ summary, poolMatch, probeResult })
  *   vaultConfig: any,
  *   poolAccounts?: any[],
  *   agyAccounts?: any[],
+ *   museAccounts?: any[],
  *   probe?: boolean,
  *   vaults?: string[],
  *   tag?: string | null,
@@ -450,6 +484,7 @@ export async function discoverVaultCandidates({
   vaultConfig,
   poolAccounts = [],
   agyAccounts = [],
+  museAccounts = [],
   probe = false,
   vaults = undefined,
   tag = undefined,
@@ -477,7 +512,7 @@ export async function discoverVaultCandidates({
       const idx = cursor++;
       if (idx >= classifiedList.length) break;
       const classified = classifiedList[idx];
-      const poolMatch = matchCandidateInPool(classified, poolAccounts, agyAccounts);
+      const poolMatch = matchCandidateInPool(classified, poolAccounts, agyAccounts, museAccounts);
       const shouldProbe = Boolean(
         probe &&
         (classified.summary.credentialKind === 'api_key' || classified.summary.credentialKind === 'oauth_token') &&
@@ -512,6 +547,7 @@ export async function discoverVaultCandidates({
     recommended: 0,
     update_recommended: 0,
     needs_oauth: 0,
+    needs_guided_login: 0,
     quota_limited: 0,
     already_in_pool: 0,
     invalid: 0,
