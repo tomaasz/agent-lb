@@ -17,6 +17,8 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    volumes:
+      - gluetun-servers:/gluetun
     networks:
       muse-vpn-net:
         ipv4_address: 172.30.34.11
@@ -24,23 +26,25 @@ services:
       - TZ=America/New_York
       - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
       - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - OPENVPN_PROTOCOL=${MUSE_OPENVPN_PROTOCOL:-tcp}
       - WIREGUARD_IMPLEMENTATION=userspace
       - OPENVPN_USER=${MUSE_VPN_USER}
       - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
       - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_EAST:-}
       - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_EAST:-}
-      - SERVER_COUNTRIES=United States
-      - SERVER_CITIES=${MUSE_US_EAST_CITIES:-New York,Miami}
+      - SERVER_COUNTRIES=${MUSE_VPN_COUNTRY:-USA}
+      - SERVER_HOSTNAMES=${MUSE_US_EAST_HOSTS:-us-ny.jumptoserver.com,us-mia.jumptoserver.com,us-ash.jumptoserver.com}
+      - UPDATER_PERIOD=24h
       - FIREWALL=on
       - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
       - FIREWALL_INPUT_PORTS=8000,8888,3461,6081
-      - DOT=on
-      - DOT_PROVIDERS=cloudflare
+      - DNS_SERVER=on
+      - DNS_UPSTREAM_RESOLVERS=cloudflare
       - HTTPPROXY=on
       - HTTPPROXY_LISTENING_ADDRESS=:8888
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
-      - PUBLICIP_PERIOD=5m
-      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+      - PUBLICIP_ENABLED=yes
+      - HEALTH_TARGET_ADDRESSES=cloudflare.com:443
     ports:
       # Loopback-only ports for agent-lb on debian-lite
       - "127.0.0.1:8011:8000"
@@ -49,11 +53,11 @@ services:
       # Tailscale-only on-demand one-time-token noVNC guided login port
       - "${MUSE_TAILSCALE_IP:-100.87.39.48}:6081:6081"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
-      interval: 30s
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 15s
       timeout: 10s
-      retries: 3
-      start_period: 30s
+      retries: 5
+      start_period: 25s
 
   gluetun-us-central:
     image: qmcgaw/gluetun:v3
@@ -64,6 +68,8 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    volumes:
+      - gluetun-servers:/gluetun:ro
     networks:
       muse-vpn-net:
         ipv4_address: 172.30.34.12
@@ -71,32 +77,33 @@ services:
       - TZ=America/Chicago
       - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
       - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - OPENVPN_PROTOCOL=${MUSE_US_CENTRAL_PROTOCOL:-udp}
       - WIREGUARD_IMPLEMENTATION=userspace
       - OPENVPN_USER=${MUSE_VPN_USER}
       - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
       - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_CENTRAL:-}
       - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_CENTRAL:-}
-      - SERVER_COUNTRIES=United States
-      - SERVER_CITIES=${MUSE_US_CENTRAL_CITIES:-Dallas,Chicago,Houston}
+      - SERVER_COUNTRIES=${MUSE_VPN_COUNTRY:-USA}
+      - SERVER_HOSTNAMES=${MUSE_US_CENTRAL_HOSTS:-us-ch.jumptoserver.com}
       - FIREWALL=on
       - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
       - FIREWALL_INPUT_PORTS=8000,8888
-      - DOT=on
-      - DOT_PROVIDERS=cloudflare
+      - DNS_SERVER=on
+      - DNS_UPSTREAM_RESOLVERS=cloudflare
       - HTTPPROXY=on
       - HTTPPROXY_LISTENING_ADDRESS=:8888
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
-      - PUBLICIP_PERIOD=5m
-      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+      - PUBLICIP_ENABLED=yes
+      - HEALTH_TARGET_ADDRESSES=cloudflare.com:443
     ports:
       - "127.0.0.1:8012:8000"
       - "127.0.0.1:8882:8888"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
-      interval: 30s
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 15s
       timeout: 10s
-      retries: 3
-      start_period: 30s
+      retries: 5
+      start_period: 25s
 
   gluetun-us-west:
     image: qmcgaw/gluetun:v3
@@ -107,6 +114,8 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
+    volumes:
+      - gluetun-servers:/gluetun:ro
     networks:
       muse-vpn-net:
         ipv4_address: 172.30.34.13
@@ -114,32 +123,33 @@ services:
       - TZ=America/Los_Angeles
       - VPN_SERVICE_PROVIDER=${MUSE_VPN_PROVIDER:-fastestvpn}
       - VPN_TYPE=${MUSE_VPN_TYPE:-openvpn}
+      - OPENVPN_PROTOCOL=${MUSE_OPENVPN_PROTOCOL:-tcp}
       - WIREGUARD_IMPLEMENTATION=userspace
       - OPENVPN_USER=${MUSE_VPN_USER}
       - OPENVPN_PASSWORD=${MUSE_VPN_PASSWORD}
       - WIREGUARD_PRIVATE_KEY=${MUSE_WG_PRIVATE_KEY_WEST:-}
       - WIREGUARD_ADDRESSES=${MUSE_WG_ADDRESSES_WEST:-}
-      - SERVER_COUNTRIES=United States
-      - SERVER_CITIES=${MUSE_US_WEST_CITIES:-Los Angeles,Seattle}
+      - SERVER_COUNTRIES=${MUSE_VPN_COUNTRY:-USA}
+      - SERVER_HOSTNAMES=${MUSE_US_WEST_HOSTS:-us-se.jumptoserver.com}
       - FIREWALL=on
       - FIREWALL_OUTBOUND_SUBNETS=172.30.34.0/24
       - FIREWALL_INPUT_PORTS=8000,8888
-      - DOT=on
-      - DOT_PROVIDERS=cloudflare
+      - DNS_SERVER=on
+      - DNS_UPSTREAM_RESOLVERS=cloudflare
       - HTTPPROXY=on
       - HTTPPROXY_LISTENING_ADDRESS=:8888
       - HTTP_CONTROL_SERVER_ADDRESS=:8000
-      - PUBLICIP_PERIOD=5m
-      - HEALTH_TARGET_ADDRESS=cloudflare.com:443
+      - PUBLICIP_ENABLED=yes
+      - HEALTH_TARGET_ADDRESSES=cloudflare.com:443
     ports:
       - "127.0.0.1:8013:8000"
       - "127.0.0.1:8883:8888"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/v1/publicip/ip | grep -qi '\"United States\"'"]
-      interval: 30s
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 15s
       timeout: 10s
-      retries: 3
-      start_period: 30s
+      retries: 5
+      start_period: 25s
 
   muse-browser-bridge:
     build:
@@ -158,7 +168,7 @@ services:
       - /tmp:rw,noexec,nosuid,size=512m
       - /home/pwuser/.cache:rw,nosuid,size=128m
     environment:
-      - MUSE_BRIDGE_HOST=127.0.0.1
+      - MUSE_BRIDGE_HOST=0.0.0.0
       - MUSE_BRIDGE_PORT=3461
       - MUSE_NOVNC_PORT=6081
       - MUSE_GLUETUN_CONTROL_URL=http://127.0.0.1:8000
@@ -170,3 +180,6 @@ networks:
     ipam:
       config:
         - subnet: 172.30.34.0/24
+
+volumes:
+  gluetun-servers:

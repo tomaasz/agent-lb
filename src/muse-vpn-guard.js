@@ -119,6 +119,7 @@ function fetchLoopbackJson(urlStr, { timeoutMs = 5_000, token = null } = {}) {
         port: parsed.port ? Number(parsed.port) : 80,
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
+        agent: false,
         headers,
       },
       (res) => {

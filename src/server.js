@@ -6108,8 +6108,12 @@ export function createProxyServer(
     museTransport?.updateConfig?.(museConfig);
     museStore?.updateRegions?.(Object.keys(museConfig.regions || { "us-east": true }), museConfig.defaultRegion || "us-east");
     if (!hooks.museVpnGuard) {
-      if (museConfig.enabled) museVpnGuard?.start?.();
-      else museVpnGuard?.stop?.();
+      if (museConfig.enabled) {
+        museVpnGuard?.start?.();
+        museVpnGuard?.probeAllRegions?.({ forceRefresh: true })?.catch?.(() => {});
+      } else {
+        museVpnGuard?.stop?.();
+      }
     }
   };
   server.once('listening', () => {
