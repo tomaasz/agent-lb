@@ -12,7 +12,7 @@
 import { upstreamFetch } from './upstream-fetch.js';
 import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, validateByokUpstreamUrl } from './provider.js';
 import { isCursorGrokSession } from './grok-auth.js';
-import { fetchBackendQuota, hasBackendQuota } from './backend-quota.js';
+import { fetchBackendQuota, hasBackendQuota, isBackendQuotaExhausted } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
 import { createConnectLookup } from './vault-1password.js';
 
@@ -357,20 +357,30 @@ export class FleetHealthChecker {
       };
     }
 
-    // 2b. Codex OAuth zero-token usage probe (wham/usage) succeeded recently and account
-    //     has no active error -> skip generation micro-ping to avoid spurious overload noise.
+    // 2b. OAuth zero-token usage probe (Codex wham/usage, Anthropic /api/oauth/usage,
+    //     Grok billing) succeeded recently and account has no active error -> skip
+    //     active micro-ping to preserve tokens and avoid spurious overload noise.
+    const lastUsageOkAt = Math.max(account._lastUsageProbeOkAt || 0, account._lastCodexUsageOkAt || 0);
     if (
       !this.isAccountErrored(account)
-      && providerOf(account) === 'codex'
       && account.type === 'oauth'
       && !account.upstream
-      && account._lastCodexUsageOkAt > 0
-      && (now - account._lastCodexUsageOkAt) < this.trafficGracePeriodMs
+      && lastUsageOkAt > 0
+      && (now - lastUsageOkAt) < this.trafficGracePeriodMs
     ) {
       return {
         shouldProbe: false,
         reason: 'recent_usage_probe',
-        lastUsageProbeAgoMs: now - account._lastCodexUsageOkAt,
+        lastUsageProbeAgoMs: now - lastUsageOkAt,
+      };
+    }
+
+    // 2c. Third-party backend account with confirmed exhausted balance/invalid key ->
+    //     skip probing until Prober detects balance restoration.
+    if (isBackendQuotaExhausted(account.quota?.backend)) {
+      return {
+        shouldProbe: false,
+        reason: 'backend_quota_exhausted',
       };
     }
 
@@ -458,34 +468,84 @@ export class FleetHealthChecker {
     }
     const upstreamUrl = `${upstreamFor(account)}/v1/models`;
     const reqHeaders = { accept: 'application/json' };
-    applyAuthHeaders(reqHeaders, account);
-    const res = await this.fetchFn(upstreamUrl, {
+    const sendGrokProbe = () => this.fetchFn(upstreamUrl, {
       method: 'GET',
       signal,
       redirect: 'manual',
       headers: reqHeaders,
     });
+    const sentCredential = account.credential;
+    applyAuthHeaders(reqHeaders, account);
+    let res = await sendGrokProbe();
+
+    // 401 with an OAuth session/refresh token: force re-mint/refresh and retry once.
+    let recoveredFrom401 = false;
+    if (res.status === 401 && account.type === 'oauth' && (account.refreshToken || isCursorGrokSession(account))) {
+      try {
+        await this.am.ensureTokenFresh(account.index, true);
+      } catch { /* handled by retry check below */ }
+      if (account.credential && account.credential !== sentCredential) {
+        await res.body?.cancel?.().catch(() => {});
+        signal.throwIfAborted();
+        applyAuthHeaders(reqHeaders, account);
+        res = await sendGrokProbe();
+        if (res.ok) recoveredFrom401 = true;
+      }
+    }
+
+    // Retry once on transient 503/529 overload before reporting an error.
+    if ((res.status === 503 || res.status === 529) && !signal.aborted) {
+      await res.body?.cancel?.().catch(() => {});
+      await waitAbortable(this.overloadRetryDelayMs, signal);
+      res = await sendGrokProbe();
+    }
+
     const durationMs = Date.now() - startTime;
     await res.body?.cancel?.().catch(() => {});
     if (res.ok) {
-      account.lastError = null;
-      if (account.status === 'error' || account.status === 'auth') account.status = 'active';
+      signal.throwIfAborted();
+      this.am.clearRateLimited?.(account.index);
+      this.am.recordAccountSuccess?.(account);
+      this._clearRecoveryBackoff(account);
       account.lastTest = {
         ok: true,
         status: res.status,
+        durationMs,
         timestamp: Date.now(),
         source: 'auto-health-check',
       };
-      return { ok: true, status: res.status, durationMs, tokensUsed: 0 };
+      if (recoveredFrom401) {
+        this._recordRecoveryEvent({
+          account: account.name,
+          provider: 'grok',
+          source: 'token-refresh-401',
+          outcome: 'recovered',
+          status: res.status,
+          reason: 'token_refreshed',
+          durationMs,
+        });
+      }
+      return { ok: true, status: res.status, durationMs, tokensUsed: 0, recoveredFrom401 };
     }
-    const reason = res.status === 401 || res.status === 403 ? 'auth' : 'error';
-    const errorMsg = `Grok health check failed (${res.status})`;
-    account.lastError = {
-      reason,
-      status: res.status,
-      error: errorMsg,
-      timestamp: Date.now(),
-    };
+    const isOverloaded = res.status === 503 || res.status === 529;
+    const reason = isOverloaded
+      ? 'overloaded'
+      : (res.status === 401 || res.status === 403 ? 'auth' : (res.status >= 500 ? 'server_error' : 'error'));
+    const errorMsg = isOverloaded
+      ? `Grok upstream overloaded (${res.status})`
+      : `Grok health check failed (${res.status})`;
+    this._recordRecoveryFailure(account);
+    if (res.status >= 500 && !isOverloaded) {
+      this.am.recordAccountFailure?.(account);
+    }
+    if (!isOverloaded) {
+      account.lastError = {
+        reason,
+        status: res.status,
+        error: errorMsg,
+        timestamp: Date.now(),
+      };
+    }
     account.lastTest = {
       ok: false,
       status: res.status,
@@ -494,7 +554,15 @@ export class FleetHealthChecker {
       timestamp: Date.now(),
       source: 'auto-health-check',
     };
-    return { ok: false, status: res.status, durationMs, tokensUsed: 0, error: errorMsg, reason };
+    return {
+      ok: false,
+      status: res.status,
+      durationMs,
+      tokensUsed: 0,
+      error: errorMsg,
+      reason,
+      deadRefreshToken: this._hasDeadRefreshToken(account),
+    };
   }
 
   async _probeAccount(account, signal) {
@@ -570,10 +638,7 @@ export class FleetHealthChecker {
           'x-app': 'cli',
           'accept': 'application/json'
         };
-        const sentCredential = account.credential;
-        applyAuthHeaders(reqHeaders, account);
-
-        let res = await this.fetchFn(upstreamUrl, {
+        const sendAnthropicProbe = () => this.fetchFn(upstreamUrl, {
           method: 'POST',
           signal,
           redirect: 'manual',
@@ -581,6 +646,10 @@ export class FleetHealthChecker {
           headers: reqHeaders,
           body: JSON.stringify(payload)
         });
+        const sentCredential = account.credential;
+        applyAuthHeaders(reqHeaders, account);
+
+        let res = await sendAnthropicProbe();
 
         // 401 with an OAuth refresh token: force-refresh and retry once to auto-recover stale access tokens.
         let recoveredFrom401 = false;
@@ -592,16 +661,16 @@ export class FleetHealthChecker {
             await res.body?.cancel?.().catch(() => {});
             signal.throwIfAborted();
             applyAuthHeaders(reqHeaders, account);
-            res = await this.fetchFn(upstreamUrl, {
-              method: 'POST',
-              signal,
-              redirect: 'manual',
-              ...(pinnedLookup ? { lookup: pinnedLookup } : {}),
-              headers: reqHeaders,
-              body: JSON.stringify(payload)
-            });
+            res = await sendAnthropicProbe();
             if (res.ok) recoveredFrom401 = true;
           }
+        }
+
+        // Retry once on transient 529/503 overload before painting an account unhealthy.
+        if ((res.status === 529 || res.status === 503) && !signal.aborted) {
+          await res.body?.cancel?.().catch(() => {});
+          await waitAbortable(this.overloadRetryDelayMs, signal);
+          res = await sendAnthropicProbe();
         }
 
         const durationMs = Date.now() - startTime;
@@ -722,6 +791,10 @@ export class FleetHealthChecker {
               error: `Odmowa dostępu OAuth (403 Organization Block) dla organizacji konta "${account.name}".`,
               timestamp: Date.now()
             };
+          } else if (res.status === 529 || res.status === 503) {
+            errorReason = 'overloaded';
+            this._recordRecoveryFailure(account);
+            errorMsg = `Anthropic upstream overloaded (${res.status}): ${errorMsg}`;
           } else if (res.status >= 500) {
             errorReason = 'server_error';
             this.am.recordAccountFailure(account);
@@ -1166,21 +1239,20 @@ export class FleetHealthChecker {
     }
     const now = Date.now();
     const accounts = Array.isArray(this.am?.accounts) ? this.am.accounts : [];
-    // Attempt throttled local auth recovery (~/.codex/auth.json) for any dead-token
-    // Codex OAuth accounts so re-authenticating via Codex CLI heals AgentLB automatically.
+    // Attempt throttled local auth recovery for any dead-token OAuth account
+    // (Codex, Anthropic, Grok) so re-authenticating via local CLI heals AgentLB automatically.
     for (const account of accounts) {
       if (
         !account.disabled
-        && providerOf(account) === 'codex'
         && account.type === 'oauth'
         && !account.upstream
         && this._hasDeadRefreshToken(account)
       ) {
-        const localRec = await this.am.tryRecoverCodexFromLocalAuth?.(account.index).catch(() => null);
+        const localRec = await this.am.tryRecoverAccountFromLocalAuth?.(account.index).catch(() => null);
         if (localRec?.recovered) {
           this._recordRecoveryEvent({
             account: account.name,
-            provider: 'codex',
+            provider: providerOf(account),
             source: 'local-auth-sync',
             outcome: 'recovered',
             status: 200,

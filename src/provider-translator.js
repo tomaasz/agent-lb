@@ -1327,3 +1327,34 @@ export function codexStreamFailure(headText) {
   }
   return null;
 }
+
+/**
+ * A retryable upstream failure at the head of an Anthropic 200 SSE stream
+ * (`event: error` with `overloaded_error`, `api_error`, or `server_error`).
+ * Ignores client 4xx errors and normal content/message_start events.
+ */
+export function anthropicStreamFailure(headText) {
+  for (const line of String(headText || '').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    let payload;
+    try { payload = JSON.parse(trimmed.slice(5).trim()); } catch { continue; }
+    if (payload.type !== 'error') continue;
+    const err = payload.error || payload;
+    const type = String(err.type || '').trim();
+    const message = String(err.message || 'Upstream stream error');
+    const isOverloaded =
+      /overloaded_error|overloaded|service_unavailable/i.test(type)
+      || /\boverloaded\b/i.test(message);
+    const isServerError =
+      isOverloaded
+      || /api_error|server_error|internal_error/i.test(type);
+    if (!isServerError) continue;
+    return {
+      type: type || (isOverloaded ? 'overloaded_error' : 'api_error'),
+      message,
+      isOverloaded,
+    };
+  }
+  return null;
+}

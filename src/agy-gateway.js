@@ -707,10 +707,15 @@ export async function handleAgyCompletion(req, res, {
         if (!queued) store.markFailure?.(account.id, reason);
         event(reason, errStatus);
         pushAttempt(account, errStatus, reason, started);
-        if (usedSticky && queued && !lease) {
-          lastFailure = { status: errStatus, reason, retrySeconds: 5 };
-          failoverCount += 1;
-          continue;
+        if (queued && !lease) {
+          const hasAlternate = Boolean(
+            store.pick(excluded, resolved, id => pool.busy?.(id) || 0, null),
+          );
+          if (usedSticky || hasAlternate) {
+            lastFailure = { status: errStatus, reason, retrySeconds: 5 };
+            failoverCount += 1;
+            continue;
+          }
         }
         // No transparent replay after an ambiguous network failure.
         sendError(res, errStatus, {

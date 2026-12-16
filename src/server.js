@@ -268,6 +268,7 @@ import {
   codexModelCapacity,
   codexStreamLimit,
   codexStreamFailure,
+  anthropicStreamFailure,
   nextLowerCapacityModel,
 } from "./provider-translator.js";
 import { FairShareController } from "./fair-share.js";
@@ -9703,6 +9704,75 @@ export async function forwardRequest(
                   route,
                 );
               }
+            }
+          }
+        }
+        upstreamRes = {
+          status: upstreamRes.status,
+          headers: upstreamRes.headers,
+          body: peeked.body,
+        };
+      }
+    }
+
+    // Anthropic can also report an overloaded_error or api_error at the head of
+    // a 200 SSE stream before any content arrives. Peek the first event (stops
+    // immediately on message_start for healthy streams) and fail over before
+    // writing headers if upstream failed immediately.
+    if (
+      !isCodexAccount &&
+      providerOf(account) === "anthropic" &&
+      upstreamRes.status === 200 &&
+      isStreaming &&
+      upstreamRes.body
+    ) {
+      const peeked = await peekSseHead(upstreamRes.body).catch(() => null);
+      if (peeked) {
+        const anthFailure = anthropicStreamFailure(peeked.head);
+        if (anthFailure) {
+          attemptCodexFailed = true;
+          accountManager.recordCircuitFailure?.(account, ctx.model, {
+            status: anthFailure.isOverloaded ? 529 : 502,
+            sseErrorType: anthFailure.type || "server_error",
+            provider: "anthropic",
+          });
+          if (retryCount < codexRetryLimit) {
+            const alt = pickCodexFailoverAlternate();
+            if (alt) {
+              bodyHandedOff = true;
+              await peeked.body.cancel().catch(() => {});
+              recordAttemptHop(ctx, {
+                account,
+                status: anthFailure.isOverloaded ? 529 : 502,
+                reason: anthFailure.isOverloaded
+                  ? "anthropic-overloaded"
+                  : "anthropic-stream-error",
+                startedAt: attemptStart,
+              });
+              ctx.tried.add(account.index);
+              ctx.hopTo = alt.index;
+              console.log(
+                `[AgentLB] Anthropic stream failure on "${account.name}" (${safeLine(anthFailure.type)}) — failing over to "${alt.name}"`,
+              );
+              getLog()?.end();
+              if (clientGone(res)) {
+                ctx.abandoned = true;
+                return;
+              }
+              return forwardRequest(
+                req,
+                res,
+                body,
+                accountManager,
+                upstream,
+                retryCount + 1,
+                hooks,
+                reqId,
+                ctx,
+                logDir,
+                sx,
+                route,
+              );
             }
           }
         }

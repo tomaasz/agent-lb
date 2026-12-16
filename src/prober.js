@@ -79,18 +79,17 @@ export class Prober {
     this.lastRunStartedAt = Date.now();
     this.nextRunAt = this.intervalMs > 0 ? this.lastRunStartedAt + this.intervalMs : null;
     try {
-      // Check whether any dead-token Codex OAuth account can auto-recover from
-      // local Codex CLI auth (~/.codex/auth.json) before building the probe list.
+      // Check whether any dead-token OAuth account (Codex, Anthropic, Grok) can
+      // auto-recover from local CLI credentials before building the probe list.
       for (const account of this.am.accounts) {
         if (
           !account.disabled
-          && providerOf(account) === 'codex'
           && account.type === 'oauth'
           && !account.upstream
           && account._deadRefreshToken
           && account._deadRefreshToken === account.refreshToken
         ) {
-          await this.am.tryRecoverCodexFromLocalAuth?.(account.index).catch(() => {});
+          await this.am.tryRecoverAccountFromLocalAuth?.(account.index).catch(() => {});
         }
       }
       const accounts = this.am.accounts.filter(account =>
@@ -157,7 +156,8 @@ export class Prober {
     if (this._isBackendTarget(account)) return this._probeBackend(account, startedAt);
     if (account.provider === 'codex') return this._probeCodex(account, startedAt);
     try {
-      await this.am.ensureTokenFresh(account.index);
+      const proactive = Boolean(this.am.isTokenDueForProactiveRefresh?.(account));
+      await this.am.ensureTokenFresh(account.index, proactive);
       let usage = await this._withTimeout(this.probeFn(account.credential));
       if (usage?.status === 401) {
         // Token rejected: force refresh and retry once.
@@ -224,7 +224,8 @@ export class Prober {
       });
     };
     try {
-      await this.am.ensureTokenFresh(account.index);
+      const proactive = Boolean(this.am.isTokenDueForProactiveRefresh?.(account));
+      await this.am.ensureTokenFresh(account.index, proactive);
       const isCursor = isCursorGrokSession(account);
       if (isCursor && (!account._grokMint || account.credential !== account._grokMint.accessToken)) {
         finish('error', 'Grok usage is not ready');

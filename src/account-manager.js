@@ -1,7 +1,7 @@
-import { refreshAccessToken, isTokenExpiringSoon, isTokenExpired, formatMoney } from './oauth.js';
+import { refreshAccessToken, isTokenExpiringSoon, isTokenExpired, formatMoney, tryRecoverAnthropicAccountFromLocalAuth } from './oauth.js';
 import { providerOf, DEFAULT_PROVIDER, isGrokAccount, isGrokModel, isSubscriptionAccount } from './provider.js';
-import { refreshGrokToken, mintGrokAccessToken, isCursorGrokSession } from './grok-auth.js';
-import { hasBackendQuota } from './backend-quota.js';
+import { refreshGrokToken, mintGrokAccessToken, isCursorGrokSession, tryRecoverGrokAccountFromLocalAuth } from './grok-auth.js';
+import { hasBackendQuota, isBackendQuotaExhausted } from './backend-quota.js';
 import { refreshCodexToken, tryRecoverCodexAccountFromLocalAuth } from './codex-auth.js';
 import { parseCodexQuota, parseCodexPlanType } from './codex-quota.js';
 import { sameIdentity } from './identity.js';
@@ -84,6 +84,7 @@ const MAX_CODEX_MODEL_BUCKETS = 32;
 // access-token cliff so rotating refresh tokens stay alive and any revocation
 // is detected well ahead of real traffic.
 export const DEFAULT_CODEX_PROACTIVE_REFRESH_MARGIN_MS = 48 * 60 * 60 * 1000;
+export const DEFAULT_OAUTH_PROACTIVE_REFRESH_MARGIN_MS = 30 * 60 * 1000;
 const LOCAL_AUTH_RECOVERY_THROTTLE_MS = 60_000;
 
 // Quota initialization, bounded usage tracking, and ring buffer extracted to src/account-usage.js.
@@ -217,7 +218,7 @@ function sampleModelFor(route) {
 }
 
 export class AccountManager {
-  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, codexLocalRecoveryFn = tryRecoverCodexAccountFromLocalAuth, codexProactiveRefreshMarginMs = null, grokRefreshFn = refreshGrokToken, grokMintFn = mintGrokAccessToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin, quotaPacing } = {}) {
+  constructor(accounts, switchThreshold = 0.98, { refreshFn = refreshAccessToken, codexRefreshFn = refreshCodexToken, codexLocalRecoveryFn = tryRecoverCodexAccountFromLocalAuth, anthropicLocalRecoveryFn = tryRecoverAnthropicAccountFromLocalAuth, grokLocalRecoveryFn = tryRecoverGrokAccountFromLocalAuth, codexProactiveRefreshMarginMs = null, oauthProactiveRefreshMarginMs = null, grokRefreshFn = refreshGrokToken, grokMintFn = mintGrokAccessToken, throttleProbeFloorMs, familyStaleMs, statusStaleMs, forcedRefreshFloorMs = FORCED_REFRESH_FLOOR_MS, routes, ramp, distributeSessions = false, adaptive, sessionTracker, expiryRouting, crossProviderFallback = false, autoResetCredits = true, codexReset, circuitBreaker, latencyRouting, autoDrainMargin, quotaPacing } = {}) {
     // Cross-provider fallback when all accounts of a primary provider are exhausted
     this.crossProviderFallback = !!crossProviderFallback;
     this.autoResetCredits = autoResetCredits;
@@ -230,6 +231,8 @@ export class AccountManager {
     this._refreshFn = refreshFn;
     this._codexRefreshFn = codexRefreshFn;
     this._codexLocalRecoveryFn = codexLocalRecoveryFn;
+    this._anthropicLocalRecoveryFn = anthropicLocalRecoveryFn;
+    this._grokLocalRecoveryFn = grokLocalRecoveryFn;
     const envRefreshHours = Number(process.env.AGENT_LB_CODEX_REFRESH_MARGIN_HOURS);
     this._codexProactiveRefreshMarginMs =
       codexProactiveRefreshMarginMs != null
@@ -237,6 +240,13 @@ export class AccountManager {
         : (Number.isFinite(envRefreshHours) && envRefreshHours >= 0
             ? envRefreshHours * 3600_000
             : DEFAULT_CODEX_PROACTIVE_REFRESH_MARGIN_MS);
+    const envOauthRefreshMins = Number(process.env.AGENT_LB_OAUTH_REFRESH_MARGIN_MINUTES);
+    this._oauthProactiveRefreshMarginMs =
+      oauthProactiveRefreshMarginMs != null
+        ? Math.max(0, Number(oauthProactiveRefreshMarginMs) || 0)
+        : (Number.isFinite(envOauthRefreshMins) && envOauthRefreshMins >= 0
+            ? envOauthRefreshMins * 60_000
+            : DEFAULT_OAUTH_PROACTIVE_REFRESH_MARGIN_MS);
     this._grokRefreshFn = grokRefreshFn;
     this._grokMintFn = grokMintFn;
     this.accounts = accounts.map((acct, index) => makeAccount(acct, index));
@@ -2034,6 +2044,7 @@ export class AccountManager {
     // whose token is broken — those are hard states, not stale guesses.
     if (account.disabled) return false;
     if (account.status === 'error' || account.status === 'exhausted') return false;
+    if (isBackendQuotaExhausted(account.quota?.backend)) return false;
     // A live entitlement cooldown is evidence, not a stale quota estimate. Do
     // not let the all-unavailable probe path defeat it immediately.
     if (this._entitlementDenied(account) || account.lastError?.reason === 'entitlement') return false;
@@ -2289,6 +2300,7 @@ export class AccountManager {
         return 'exhausted';
       }
     }
+    if (isBackendQuotaExhausted(account.quota?.backend)) return 'exhausted';
     if (account.status === 'error') return 'error';
     // Model-scoped: _isNearQuota checks the shared 5h bucket plus only the weekly
     // bucket that governs this model, so a spent Fable/Sonnet bucket bars just
@@ -4221,7 +4233,25 @@ export class AccountManager {
       account.planType = usage.planType;
       q.planType = usage.planType;
     }
+    account._lastUsageProbeOkAt = Date.now();
     if (account.probing && q.unified7dReset != null) account.probing = false;
+    const hasHeadroom = usage.utilization < this.switchThreshold;
+    const isQuotaThrottle = account.status === 'throttled' && (
+      account.lastError?.reason === 'usage-limit'
+      || account.lastError?.reason === 'quota'
+      || (account.rateLimitedUntil && (account.rateLimitedUntil - Date.now()) > 5 * 60_000)
+    );
+    if ((account.status === 'exhausted' || isQuotaThrottle) && hasHeadroom) {
+      const prevStatus = account.status;
+      account.status = 'active';
+      account.exhaustedUntil = null;
+      account.rateLimitedUntil = null;
+      account.throttledAt = null;
+      if (account.lastError?.reason === 'quota' || account.lastError?.reason === 'usage-limit') {
+        account.lastError = null;
+      }
+      console.log(`[AgentLB] Account "${account.name}" recovered from ${prevStatus} state (Grok utilization: ${Math.round(usage.utilization * 100)}%)`);
+    }
     const pct = Math.round(usage.utilization * 100);
     console.log(`[AgentLB] Grok usage for "${account.name}": ${pct}% ${usage.period || 'weekly'}`);
     this._emitStateChange();
@@ -4257,6 +4287,7 @@ export class AccountManager {
       };
     }
     account._lastCodexUsageOkAt = Date.now();
+    account._lastUsageProbeOkAt = Date.now();
     if (account.probing && q.unified7dReset != null) {
       account.probing = false;
       account.requalify = true;
@@ -4455,6 +4486,27 @@ export class AccountManager {
       account.probing = false;
       account.requalify = true;
     }
+    account._lastUsageProbeOkAt = now;
+    // Auto-recover from exhausted or long quota-induced throttled status when
+    // /api/oauth/usage confirms headroom has returned on both shared windows.
+    const has5hHeadroom = q.unified5h == null || q.unified5h < this.switchThreshold;
+    const has7dHeadroom = q.unified7d == null || q.unified7d < this.switchThreshold;
+    const isQuotaThrottle = account.status === 'throttled' && (
+      account.lastError?.reason === 'usage-limit'
+      || account.lastError?.reason === 'quota'
+      || (account.rateLimitedUntil && (account.rateLimitedUntil - now) > 5 * 60_000)
+    );
+    if ((account.status === 'exhausted' || isQuotaThrottle) && has5hHeadroom && has7dHeadroom && q.unifiedStatus !== 'rejected') {
+      const prevStatus = account.status;
+      account.status = 'active';
+      account.exhaustedUntil = null;
+      account.rateLimitedUntil = null;
+      account.throttledAt = null;
+      if (account.lastError?.reason === 'quota' || account.lastError?.reason === 'usage-limit' || account.lastError?.reason === 'rate-limit') {
+        account.lastError = null;
+      }
+      console.log(`[AgentLB] Account "${account.name}" recovered from ${prevStatus} state (utilization: ${q.unified5h != null ? Math.round(q.unified5h * 100) + '%' : 'headroom available'})`);
+    }
     this._emitStateChange();
   }
 
@@ -4476,7 +4528,23 @@ export class AccountManager {
   applyBackendQuota(accountIndex, reading) {
     const account = this.accounts[accountIndex];
     if (!account || !reading || reading.error) return;
+    const wasExhausted = isBackendQuotaExhausted(account.quota?.backend);
     account.quota.backend = reading;
+    account._lastBackendQuotaOkAt = Date.now();
+    const nowExhausted = isBackendQuotaExhausted(reading);
+    if (!nowExhausted && (wasExhausted || account.status === 'exhausted' || account.entitlementDeniedUntil || account.lastError?.reason === 'entitlement' || account.lastError?.reason === 'quota')) {
+      if (account.status === 'exhausted') {
+        account.status = 'active';
+        account.exhaustedUntil = null;
+      }
+      if (wasExhausted && (account.entitlementDeniedUntil || account.lastError?.reason === 'entitlement' || account.lastError?.reason === 'quota')) {
+        account.entitlementDeniedUntil = null;
+        account.lastError = null;
+      }
+      if (wasExhausted) {
+        console.log(`[AgentLB] Account "${account.name}" backend balance restored (${reading.text || 'available'}) — marking active`);
+      }
+    }
     this._emitStateChange();
   }
 
@@ -4567,6 +4635,39 @@ export class AccountManager {
         if (err.status === 401 || err.status === 403) {
           account._deadRefreshToken = session;
           if ((account._grokSession || account.refreshToken) !== session) return;
+          const localRec = await this.tryRecoverAccountFromLocalAuth(accountIndex, { force: true }).catch(() => null);
+          if (localRec?.recovered) {
+            const recoveredSession = account._grokSession || account.refreshToken;
+            try {
+              const mintedNext = await this._grokMintFn(recoveredSession);
+              if ((account._grokSession || account.refreshToken) !== recoveredSession) return;
+              account._grokSession = recoveredSession;
+              account._grokMint = mintedNext;
+              account.credential = mintedNext.accessToken;
+              account._lastRefreshAt = Date.now();
+              account._deadRefreshToken = null;
+              account.refreshRejected = false;
+              if (account.lastError && (account.lastError.reason === 'auth' || account.lastError.reason === 'unauthorized' || account.lastError.reason === 'error')) {
+                account.lastError = null;
+              }
+              if (account.status === 'error' || account.status === 'auth') {
+                account.status = 'active';
+              }
+              account._recoveryFailures = 0;
+              account._recoveryBackoffUntil = null;
+              console.log(`[AgentLB] Grok access token minted after local auth recovery for "${account.name}"`);
+              return;
+            } catch (mintErr) {
+              console.error(`[AgentLB] Grok mint after local auth recovery failed for "${account.name}": ${mintErr.message}`);
+              if (mintErr.status === 401 || mintErr.status === 403) {
+                account._deadRefreshToken = recoveredSession;
+                if ((account._grokSession || account.refreshToken) !== recoveredSession) return;
+              } else {
+                // Transient mint failure: keep the newly recovered session active for the next retry.
+                return;
+              }
+            }
+          }
           account.status = 'error';
           account.refreshRejected = true;
           this._onRefreshRejected?.(accountIndex);
@@ -4705,12 +4806,10 @@ export class AccountManager {
             console.log(`[AgentLB] Account "${account.name}" received new tokens while its old refresh token was being rejected — keeping the new ones`);
             return;
           }
-          // Before sidelining a Codex account, check whether a newer token for
-          // the same account already exists in local Codex CLI auth (~/.codex/auth.json).
-          if (providerOf(account) === 'codex') {
-            const localRec = await this.tryRecoverCodexFromLocalAuth(accountIndex, { force: true }).catch(() => null);
-            if (localRec?.recovered) return;
-          }
+          // Before sidelining an OAuth account, check whether a newer token for
+          // the same account already exists in local CLI auth (Codex / Claude / Grok).
+          const localRec = await this.tryRecoverAccountFromLocalAuth(accountIndex, { force: true }).catch(() => null);
+          if (localRec?.recovered) return;
           account.status = 'error';
           account.refreshRejected = true;
           this._onRefreshRejected?.(accountIndex);
@@ -4725,48 +4824,83 @@ export class AccountManager {
   }
 
   /**
-   * Whether a Codex OAuth account is due for proactive background token refresh
-   * (e.g. within 48h of its 10-day expiry) to keep rotating refresh tokens alive.
+   * Whether an OAuth account is due for proactive background token refresh
+   * before its access token expires (48h for 10-day Codex tokens, 30m for
+   * Anthropic and Grok OIDC tokens).
    */
   isTokenDueForProactiveRefresh(account, now = Date.now()) {
     if (!account || account.disabled || account.upstream) return false;
-    if (providerOf(account) !== 'codex' || account.type !== 'oauth' || !account.refreshToken) return false;
+    if (account.type !== 'oauth' || !account.refreshToken) return false;
     if (account._deadRefreshToken && account._deadRefreshToken === account.refreshToken) return false;
-    if (this._codexProactiveRefreshMarginMs <= 0) return false;
     if (account._lastRefreshAt != null && (now - account._lastRefreshAt) < this._forcedRefreshFloorMs) return false;
-    if (account.expiresAt == null) return true;
-    const exp = Number(account.expiresAt);
-    if (!Number.isFinite(exp)) return true;
-    return (exp - now) <= this._codexProactiveRefreshMarginMs;
+    const provider = providerOf(account);
+    if (provider === 'codex') {
+      if (this._codexProactiveRefreshMarginMs <= 0) return false;
+      if (account.expiresAt == null) return true;
+      const exp = Number(account.expiresAt);
+      if (!Number.isFinite(exp)) return true;
+      return (exp - now) <= this._codexProactiveRefreshMarginMs;
+    }
+    if (provider === 'grok' && isCursorGrokSession(account)) {
+      // Cursor Grok short tokens are minted on demand inside _mintGrokAccess (60s margin).
+      return false;
+    }
+    if (provider === 'anthropic' || provider === 'grok') {
+      if (this._oauthProactiveRefreshMarginMs <= 0) return false;
+      if (account.expiresAt == null) return false;
+      const exp = Number(account.expiresAt);
+      if (!Number.isFinite(exp)) return false;
+      return (exp - now) <= this._oauthProactiveRefreshMarginMs;
+    }
+    return false;
   }
 
   /**
-   * Attempt to heal a Codex OAuth account from local Codex CLI auth files
-   * (e.g. `~/.codex/auth.json` or `importFrom`). Throttled per account unless
-   * `force: true` is passed.
+   * Attempt to heal an OAuth account (Codex, Anthropic, or Grok) from local CLI
+   * credentials (`~/.codex/auth.json`, `~/.claude/.credentials.json`, `~/.grok/auth.json`,
+   * or explicit `importFrom`). Throttled per account unless `force: true`.
    */
-  async tryRecoverCodexFromLocalAuth(accountIndex, { force = false, now = Date.now() } = {}) {
+  async tryRecoverAccountFromLocalAuth(accountIndex, { force = false, now = Date.now() } = {}) {
     const account = this.accounts[accountIndex];
     if (!account || account.disabled || account.upstream) return { recovered: false };
-    if (providerOf(account) !== 'codex' || account.type !== 'oauth') return { recovered: false };
-    if (!this._codexLocalRecoveryFn) return { recovered: false };
+    if (account.type !== 'oauth') return { recovered: false };
+    const provider = providerOf(account);
+    const recoverFn = provider === 'codex'
+      ? this._codexLocalRecoveryFn
+      : provider === 'grok'
+        ? this._grokLocalRecoveryFn
+        : provider === 'anthropic'
+          ? this._anthropicLocalRecoveryFn
+          : null;
+    if (!recoverFn) return { recovered: false };
     if (!force && account._lastLocalAuthCheckAt && (now - account._lastLocalAuthCheckAt) < LOCAL_AUTH_RECOVERY_THROTTLE_MS) {
       return { recovered: false, throttled: true };
     }
     account._lastLocalAuthCheckAt = now;
-    const res = await this._codexLocalRecoveryFn(account);
+    const res = await recoverFn(account);
     if (!res?.recovered || !res.tokens?.accessToken) {
       return { recovered: false };
     }
     this.updateAccountTokens(accountIndex, res.tokens);
-    account._lastRefreshAt = Date.now();
+    // Reading tokens from local disk is not a live OAuth refresh; keep
+    // _lastRefreshAt clear so an immediate 401 can force-refresh right away.
+    account._lastRefreshAt = null;
     account._recoveryFailures = 0;
     account._recoveryBackoffUntil = null;
     if (account.lastError?.reason === 'auth' || account.lastError?.reason === 'unauthorized') {
       account.lastError = null;
     }
-    console.log(`[AgentLB] Auto-recovered Codex account "${account.name}" credentials from local auth (${safeLine(res.source || 'local')})`);
+    console.log(`[AgentLB] Auto-recovered ${provider} account "${account.name}" credentials from local auth (${safeLine(res.source || 'local')})`);
     return { recovered: true, source: res.source || null };
+  }
+
+  /**
+   * Backward-compatible alias for Codex local auth recovery.
+   */
+  async tryRecoverCodexFromLocalAuth(accountIndex, opts = {}) {
+    const account = this.accounts[accountIndex];
+    if (!account || providerOf(account) !== 'codex') return { recovered: false };
+    return this.tryRecoverAccountFromLocalAuth(accountIndex, opts);
   }
 
   /**

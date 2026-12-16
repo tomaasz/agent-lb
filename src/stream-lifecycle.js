@@ -79,7 +79,7 @@ export async function collectIdleBody(body) {
 
 
 // Events that say nothing about whether the response will succeed.
-const NEUTRAL_SSE_EVENTS = new Set(['response.created', 'response.in_progress']);
+const NEUTRAL_SSE_EVENTS = new Set(['response.created', 'response.in_progress', 'ping']);
 
 function hasDecisiveEvent(text) {
   const blocks = text.split(/\r?\n\r?\n/);

@@ -23,6 +23,23 @@ import { createConnectLookup } from './vault-1password.js';
 const RESPONSE_LIMIT = 64 * 1024;
 
 /**
+ * Whether a normalized third-party backend quota/balance reading indicates that
+ * the account cannot currently spend (zero/negative balance, invalid key, or
+ * explicit exhausted/unavailable state).
+ */
+export function isBackendQuotaExhausted(backend) {
+  if (!backend || typeof backend !== 'object') return false;
+  if (backend.exhausted === true) return true;
+  if (typeof backend.balance === 'number' && Number.isFinite(backend.balance) && backend.balance <= 0) {
+    return true;
+  }
+  if (typeof backend.text === 'string' && /\((?:exhausted|invalid|unavailable)\)/i.test(backend.text)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * A normalized reading. `text` is what the operator reads; `utilization` is set
  * only when a provider actually reports a 0-1 fraction, so a renderer can draw
  * a bar for it and fall back to text for everything else.

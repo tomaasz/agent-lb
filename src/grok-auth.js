@@ -7,11 +7,15 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { proxyFetch } from './upstream-fetch.js';
 import { tokenPairFromResponse } from './oauth.js';
+import { providerOf } from './provider.js';
+
+export const DEFAULT_GROK_CREDENTIALS_PATH = '~/.grok/auth.json';
 
 export const GROK_UPSTREAM = 'https://cli-chat-proxy.grok.com';
 export const GROK_TOKEN_ENDPOINT = 'https://auth.x.ai/oauth2/token';
@@ -86,6 +90,98 @@ export function parseGrokAuth(raw) {
     };
   }
   return null;
+}
+
+/**
+ * Attempt to recover a Grok OAuth account's credentials from local Grok CLI
+ * auth files (`account.importFrom`, `$GROK_HOME/auth.json`, `~/.grok/auth.json`).
+ *
+ * Matches strictly by `accountId` (preferred) or `email` on shared files so
+ * credentials are never mixed across accounts, and rejects any token matching
+ * `_deadRefreshToken`.
+ */
+export async function tryRecoverGrokAccountFromLocalAuth(account, {
+  authPaths = null,
+  readFn = (p) => readFile(p, 'utf8'),
+  home = homedir(),
+  env = process.env,
+} = {}) {
+  if (!account || providerOf(account) !== 'grok' || account.type !== 'oauth' || account.upstream) {
+    return { recovered: false };
+  }
+  const acctId = account.accountId ? String(account.accountId).trim() : '';
+  const acctEmail = account.email ? String(account.email).trim().toLowerCase() : '';
+  const explicitImport = typeof account.importFrom === 'string' && account.importFrom.trim()
+    ? account.importFrom.trim()
+    : null;
+  if (!acctId && !acctEmail && !explicitImport) {
+    return { recovered: false };
+  }
+
+  const candidates = [];
+  const addCandidate = (p) => {
+    if (typeof p === 'string' && p.trim() && !candidates.includes(p.trim())) {
+      candidates.push(p.trim());
+    }
+  };
+  if (Array.isArray(authPaths)) {
+    for (const p of authPaths) addCandidate(p);
+  } else {
+    addCandidate(explicitImport);
+    if (env?.GROK_HOME) addCandidate(join(env.GROK_HOME, 'auth.json'));
+    addCandidate(DEFAULT_GROK_CREDENTIALS_PATH);
+  }
+
+  const sharedPaths = new Set([DEFAULT_GROK_CREDENTIALS_PATH.replace(/^~/, home)]);
+  if (env?.GROK_HOME) sharedPaths.add(join(env.GROK_HOME, 'auth.json').replace(/^~/, home));
+
+  for (const path of candidates) {
+    const resolved = path.replace(/^~/, home);
+    let parsed;
+    try {
+      parsed = parseGrokAuth(JSON.parse(await readFn(resolved)));
+    } catch {
+      continue;
+    }
+    if (!parsed?.accessToken) continue;
+
+    // Always verify identity when the account carries stored identity fields,
+    // or whenever reading from a shared default Grok auth path.
+    const isDedicatedImport = Boolean(
+      explicitImport && path === explicitImport && !sharedPaths.has(resolved),
+    );
+    const mustVerifyIdentity = Boolean(acctId || acctEmail || !isDedicatedImport);
+    if (mustVerifyIdentity) {
+      if (!acctId && !acctEmail) continue;
+      const candId = parsed.accountId ? String(parsed.accountId).trim() : '';
+      const candEmail = parsed.email ? String(parsed.email).trim().toLowerCase() : '';
+      const matched = acctId
+        ? Boolean(candId && candId === acctId)
+        : Boolean(acctEmail && candEmail && candEmail === acctEmail);
+      if (!matched) continue;
+    }
+
+    const candRefresh = parsed.refreshToken || parsed.accessToken;
+    if (account._deadRefreshToken && (candRefresh === account._deadRefreshToken || parsed.accessToken === account._deadRefreshToken)) {
+      continue;
+    }
+    const currentSession = account._grokSession || account.refreshToken;
+    const isDifferent =
+      candRefresh !== currentSession
+      || parsed.accessToken !== account.credential;
+    if (!isDifferent) continue;
+
+    return {
+      recovered: true,
+      source: path,
+      tokens: {
+        accessToken: parsed.accessToken,
+        refreshToken: candRefresh,
+        expiresAt: parsed.expiresAt ?? (Date.now() + 3600_000),
+      },
+    };
+  }
+  return { recovered: false };
 }
 
 /**

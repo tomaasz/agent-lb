@@ -9,7 +9,7 @@ import { proxyFetch } from './upstream-fetch.js';
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_CREDENTIALS_PATH = '~/.claude/.credentials.json';
+export const DEFAULT_CREDENTIALS_PATH = '~/.claude/.credentials.json';
 const KEYCHAIN_SERVICE = 'Claude Code-credentials';
 
 /** The login name whose Keychain item to prefer, or null where there isn't one. */
@@ -124,6 +124,101 @@ export async function importCredentials(filePath, {
     subscriptionType: data.subscriptionType,
     rateLimitTier: data.rateLimitTier,
   };
+}
+
+/**
+ * Attempt to recover an Anthropic OAuth account's credentials from local Claude
+ * Code credentials (`account.importFrom`, or `~/.claude/.credentials.json` /
+ * macOS Keychain verified strictly against `accountUuid` / `orgUuid` / `email`).
+ */
+export async function tryRecoverAnthropicAccountFromLocalAuth(account, {
+  authPaths = null,
+  importFn = importCredentials,
+  profileFn = fetchProfile,
+  home = homedir(),
+  platform = process.platform,
+} = {}) {
+  if (!account || (account.provider && account.provider !== 'anthropic') || account.type !== 'oauth' || account.upstream) {
+    return { recovered: false };
+  }
+  const acctUuid = account.accountUuid ? String(account.accountUuid).trim() : '';
+  const acctOrg = account.orgUuid ? String(account.orgUuid).trim() : '';
+  const acctEmail = account.email ? String(account.email).trim().toLowerCase() : '';
+  const explicitImport = typeof account.importFrom === 'string' && account.importFrom.trim()
+    ? account.importFrom.trim()
+    : null;
+  if (!explicitImport && !acctUuid && !acctEmail) {
+    return { recovered: false };
+  }
+
+  const candidates = [];
+  const addCandidate = (p) => {
+    if (typeof p === 'string' && p.trim() && !candidates.includes(p.trim())) {
+      candidates.push(p.trim());
+    }
+  };
+  if (Array.isArray(authPaths)) {
+    for (const p of authPaths) addCandidate(p);
+  } else {
+    addCandidate(explicitImport);
+    addCandidate(DEFAULT_CREDENTIALS_PATH);
+  }
+
+  const resolvedDefault = DEFAULT_CREDENTIALS_PATH.replace(/^~/, home);
+  for (const path of candidates) {
+    let creds;
+    try {
+      creds = await importFn(path, { home, platform });
+    } catch {
+      continue;
+    }
+    if (!creds?.accessToken || !creds?.refreshToken) continue;
+    if (account._deadRefreshToken && creds.refreshToken === account._deadRefreshToken) {
+      continue;
+    }
+    const isDifferent =
+      creds.refreshToken !== account.refreshToken
+      || creds.accessToken !== account.credential;
+    if (!isDifferent) continue;
+
+    // Always verify identity when the account carries stored identity fields,
+    // or whenever reading from the shared default credentials path. Only a
+    // dedicated non-default `importFrom` on an account with no stored identity
+    // may skip profile verification.
+    const resolvedPath = path.replace(/^~/, home);
+    const isDedicatedImport = Boolean(
+      explicitImport && path === explicitImport && resolvedPath !== resolvedDefault,
+    );
+    const mustVerifyIdentity = Boolean(acctUuid || acctEmail || !isDedicatedImport);
+    if (mustVerifyIdentity) {
+      if (!profileFn || (!acctUuid && !acctEmail)) continue;
+      let profile;
+      try {
+        profile = await profileFn(creds.accessToken);
+      } catch {
+        continue;
+      }
+      if (!profile || profile.error) continue;
+      const candUuid = profile.accountUuid ? String(profile.accountUuid).trim() : '';
+      const candOrg = profile.orgUuid ? String(profile.orgUuid).trim() : '';
+      const candEmail = profile.email ? String(profile.email).trim().toLowerCase() : '';
+      const matched = acctUuid
+        ? Boolean(candUuid && candUuid === acctUuid && (!acctOrg || !candOrg || candOrg === acctOrg))
+        : Boolean(acctEmail && candEmail && candEmail === acctEmail);
+      if (!matched) continue;
+    }
+
+    return {
+      recovered: true,
+      source: path,
+      tokens: {
+        accessToken: creds.accessToken,
+        refreshToken: creds.refreshToken,
+        expiresAt: creds.expiresAt ?? (Date.now() + 3600_000),
+      },
+    };
+  }
+  return { recovered: false };
 }
 
 const PROFILE_URL = 'https://api.anthropic.com/api/oauth/profile';
