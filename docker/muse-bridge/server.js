@@ -9,6 +9,7 @@
 // - Per-region sequential execution mutex + Chromium WebRTC non-proxied UDP off.
 
 import http from 'node:http';
+import net from 'node:net';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -255,6 +256,25 @@ async function teardownLoginSession() {
   rmSync('/tmp/.X99-lock', { force: true });
 }
 
+function waitForTcpPort(port, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const attempt = () => {
+      const sock = net.connect(port, '127.0.0.1');
+      sock.once('connect', () => {
+        sock.destroy();
+        resolve(true);
+      });
+      sock.once('error', () => {
+        sock.destroy();
+        if (Date.now() >= deadline) return resolve(false);
+        setTimeout(attempt, 100);
+      });
+    };
+    attempt();
+  });
+}
+
 async function handleStartLoginSession(body) {
   const vpn = await verifyLocalUsVpn();
   if (!vpn.ok) {
@@ -285,7 +305,7 @@ async function handleStartLoginSession(body) {
     const ws = spawn('websockify', ['--web', NOVNC_WEB_ROOT, '127.0.0.1:6080', '127.0.0.1:5900'], { stdio: 'ignore' });
     ws.on('error', () => {});
     procs.push(ws);
-    await new Promise((r) => setTimeout(r, 600));
+    await waitForTcpPort(6080, 5000);
 
     const launchOpts = {
       headless: false,

@@ -112,13 +112,16 @@ export function startNoVncGate({ listenPort = 6081, upstreamPort = 6080, ttlSeco
       return;
     }
 
+    const fwdHeaders = { ...req.headers, host: `127.0.0.1:${upstreamPort}`, connection: 'close' };
+    delete fwdHeaders['keep-alive'];
     const proxyReq = http.request(
       {
         hostname: '127.0.0.1',
         port: upstreamPort,
         method: req.method,
         path: `${url.pathname}${url.search}`,
-        headers: { ...req.headers, host: `127.0.0.1:${upstreamPort}` },
+        headers: fwdHeaders,
+        agent: false,
       },
       (proxyRes) => {
         res.writeHead(proxyRes.statusCode || 502, {
