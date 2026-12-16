@@ -41,7 +41,7 @@ var museFleetModule = (function () {
     var btnDone = el('button', 'btn btn-xs btn-ok', t('museLoginComplete'));
     btnDone.type = 'button';
     btnDone.addEventListener('click', function () {
-      apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(activeGuided.account) + '/login-session/complete', {
+      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(activeGuided.account) + '/login-session/complete', 'POST', {
         sessionId: activeGuided.sessionId,
       }).then(function (r) {
         if (r && r.ok) {
@@ -62,7 +62,7 @@ var museFleetModule = (function () {
       var cur = activeGuided;
       activeGuided = null;
       renderLoginBanner();
-      apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/cancel', {
+      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/login-session/cancel', 'POST', {
         sessionId: cur.sessionId,
       }).catch(function () {});
     });
@@ -122,7 +122,7 @@ var museFleetModule = (function () {
         var btnLogin = el('button', 'btn btn-xs', t('museLoginBtn'));
         btnLogin.type = 'button';
         btnLogin.addEventListener('click', function () {
-          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', {}).then(function (r) {
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', 'POST', {}).then(function (r) {
             if (r && r.ok && r.novncUrl) {
               activeGuided = r;
               renderLoginBanner();
@@ -138,7 +138,7 @@ var museFleetModule = (function () {
         btnWake.addEventListener('click', function () {
           var promptText = window.prompt('Prompt for ' + acc.name + ':', 'Sprawdź inbox/ i przerób nowe paczki.');
           if (!promptText || !promptText.trim()) return;
-          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/send', { prompt: promptText.trim() }).then(function (r) {
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/send', 'POST', { prompt: promptText.trim() }).then(function (r) {
             if (r && r.ok) {
               note(acc.name + ': sent (' + (r.egressCountry || 'US') + ')');
               loadMuseFleet();
@@ -154,7 +154,7 @@ var museFleetModule = (function () {
         var btnLimit = el('button', 'btn btn-xs', isLimited ? t('museTokenLimitClear') : t('museTokenLimitReport'));
         btnLimit.type = 'button';
         btnLimit.addEventListener('click', function () {
-          apiCall('POST', '/api/muse/accounts/' + encodeURIComponent(acc.name) + '/token-limit', {
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/token-limit', 'POST', {
             action: isLimited ? 'clear' : 'report',
             source: 'dashboard',
           }).then(function (r) {
@@ -172,7 +172,7 @@ var museFleetModule = (function () {
 
   function loadMuseFleet() {
     if (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed) return;
-    apiCall('GET', '/api/muse/accounts').then(function (data) {
+    apiCall('/agent-lb/api/muse/accounts', 'GET').then(function (data) {
       if (data && data.ok) renderMusePayload(data);
     }).catch(function () {});
   }
@@ -186,7 +186,7 @@ var museFleetModule = (function () {
       btnAdd.addEventListener('click', function () {
         var name = window.prompt('Muse account name (e.g. muse-4):', '');
         if (!name || !name.trim()) return;
-        apiCall('POST', '/api/muse/accounts', { name: name.trim() }).then(function (r) {
+        apiCall('/agent-lb/api/muse/accounts', 'POST', { name: name.trim() }).then(function (r) {
           if (r && r.ok) {
             note('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');
             loadMuseFleet();
