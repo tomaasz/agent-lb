@@ -875,7 +875,12 @@
   .muse-panel { margin-top: var(--space-3); padding: var(--space-3); }
   .muse-vpn-pills { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
   .muse-accounts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: var(--space-2); }
-  .muse-card { border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-subtle); display: flex; flex-direction: column; gap: var(--space-1); }
+  .muse-card { border: 1px solid var(--line-subtle); border-left: 3px solid var(--line-subtle); border-radius: var(--radius-sm); padding: var(--space-2); background: var(--surface-subtle); display: flex; flex-direction: column; gap: var(--space-1); }
+  .muse-card.is-logged-in { border-left-color: var(--ok); }
+  .muse-card.is-limited { border-left-color: var(--warn); }
+  .muse-card.is-login-required { border-left-color: var(--bad); }
+  .muse-session-ok { color: var(--ok); font-weight: var(--fw-semibold); }
+  .muse-session-missing { color: var(--warn); }
   .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
   .muse-login-banner { margin-bottom: var(--space-2); padding: var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-subtle); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }
@@ -1091,9 +1096,9 @@
   .name { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tag { font-size: var(--fs-xs); color: var(--dim); }
   .badge { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); padding: 0 var(--space-2); border-radius: var(--radius-xs); border: 1px solid var(--line-subtle); white-space: nowrap; line-height: var(--lh-label); font-weight: var(--fw-regular); }
-  .badge.active { color: var(--ok); border-color: var(--ok-border); background: var(--ok-bg); }
-  .badge.throttled { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); }
-  .badge.error, .badge.exhausted, .badge.bad { color: var(--bad); border-color: var(--bad-border); background: var(--bad-bg); }
+  .badge.active, .badge-ok { color: var(--ok); border-color: var(--ok-border); background: var(--ok-bg); font-weight: var(--fw-semibold); }
+  .badge.throttled, .badge-warn { color: var(--warn); border-color: var(--warn-border); background: var(--warn-bg); font-weight: var(--fw-semibold); }
+  .badge.error, .badge.exhausted, .badge.bad, .badge-bad { color: var(--bad); border-color: var(--bad-border); background: var(--bad-bg); font-weight: var(--fw-semibold); }
   .badge.disabled { color: var(--dim); border-color: var(--line-subtle); background: var(--surface-subtle); }
   .badge.current { color: var(--accent); border-color: var(--accent-border); background: var(--accent-glow); font-weight: var(--fw-semibold); }
   .badge-healthy { color: var(--ok); border-color: var(--ok-border); background: var(--ok-bg); font-weight: var(--fw-semibold); }

@@ -578,7 +578,7 @@ export class MuseVpnGuard {
     const intervalMs = Math.max(5_000, Math.floor((this._config?.vpnCheckTtlMs ?? 30_000) * 0.8));
     this.probeAllRegions().catch(() => {});
     this._timer = setInterval(() => {
-      this.probeAllRegions().catch(() => {});
+      this.probeAllRegions({ forceRefresh: true }).catch(() => {});
     }, intervalMs);
     if (typeof this._timer.unref === 'function') this._timer.unref();
   }

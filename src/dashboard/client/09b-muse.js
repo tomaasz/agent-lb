@@ -107,14 +107,48 @@ var museFleetModule = (function () {
       return;
     }
 
+    function stateLabel(st) {
+      if (st === 'healthy') return t('museStateHealthy');
+      if (st === 'login_required') return t('museStateLoginRequired');
+      if (st === 'token_limited') return t('museStateTokenLimited');
+      if (st === 'vpn_unavailable') return t('museStateVpnDown');
+      if (st === 'disabled') return t('museStateDisabled');
+      return st || 'unknown';
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return '';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      } catch (_e) {
+        return '';
+      }
+    }
+
     accounts.forEach(function (acc) {
-      var card = el('div', 'muse-card');
+      var cardCls = 'muse-card ' + (
+        acc.state === 'healthy' ? 'is-logged-in'
+          : (acc.state === 'token_limited' ? 'is-limited' : 'is-login-required')
+      );
+      var card = el('div', cardCls);
       var head = el('div', 'row-wrap');
       head.appendChild(el('strong', '', acc.name || acc.label || 'muse'));
       var stateCls = acc.state === 'healthy' ? 'badge-ok' : (acc.state === 'token_limited' ? 'badge-warn' : 'badge-bad');
-      head.appendChild(el('span', 'badge ' + stateCls, acc.state || 'unknown'));
+      head.appendChild(el('span', 'badge ' + stateCls, stateLabel(acc.state)));
       head.appendChild(el('span', 'badge', acc.vpnRegion || 'us-east'));
       card.appendChild(head);
+
+      var sessLine;
+      if (acc.hasSession) {
+        var ts = fmtTime(acc.sessionUpdatedAt);
+        var sentPart = acc.sendCount > 0 ? ' · wysłane: ' + acc.sendCount : '';
+        sessLine = el('div', 'col-hint muse-session-ok', '✓ ' + t('museSessionSaved') + (ts ? ' (' + ts + ')' : '') + sentPart);
+      } else {
+        sessLine = el('div', 'col-hint muse-session-missing', '✗ ' + t('museSessionMissing'));
+      }
+      card.appendChild(sessLine);
 
       if (acc.exchangeDir) {
         card.appendChild(el('div', 'col-hint', 'Drive: ' + acc.exchangeDir));
@@ -126,7 +160,7 @@ var museFleetModule = (function () {
       if (!data.viewerMode) {
         var actions = el('div', 'muse-card-actions');
 
-        var btnLogin = el('button', 'btn btn-xs', t('museLoginBtn'));
+        var btnLogin = el('button', 'btn btn-xs', acc.hasSession ? t('museReloginBtn') : t('museLoginBtn'));
         btnLogin.type = 'button';
         btnLogin.addEventListener('click', function () {
           btnLogin.disabled = true;
