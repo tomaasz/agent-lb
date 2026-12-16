@@ -123,4 +123,40 @@ describe('muse-config fail-closed validation', () => {
       muse: { enabled: true, bridgeUrl: 'http://example.com:3461' },
     }), /loopback/i);
   });
+
+  it('validates, redacts, and preserves auth for egressType http-proxy regions (e.g. Webshare US)', () => {
+    const cfg = validateMuseConfig({
+      enabled: true,
+      defaultRegion: 'ws-dallas',
+      regions: {
+        'ws-dallas': {
+          label: 'Webshare Dallas',
+          egressType: 'http-proxy',
+          proxyUrl: 'http://wsuser:wspass@23.94.12.34:8080',
+          timezone: 'America/Chicago',
+        },
+      },
+    });
+    assert.equal(cfg.regions['ws-dallas'].egressType, 'http-proxy');
+    assert.equal(cfg.regions['ws-dallas'].controlUrl, null);
+    assert.equal(cfg.regions['ws-dallas'].bridgeProxyUrl, 'http://wsuser:wspass@23.94.12.34:8080');
+
+    const redacted = redactMuseConfig(cfg);
+    assert.equal(redacted.regions['ws-dallas'].hasProxyAuth, true);
+    assert.equal(redacted.regions['ws-dallas'].proxyUrl, 'http://23.94.12.34:8080');
+    assert.equal(redacted.regions['ws-dallas'].bridgeProxyUrl, 'http://23.94.12.34:8080');
+    assert.ok(!JSON.stringify(redacted).includes('wspass'));
+
+    const merged = mergeMuseConfigSecrets(cfg, {
+      enabled: true,
+      regions: {
+        'ws-dallas': {
+          egressType: 'http-proxy',
+          proxyUrl: 'http://23.94.12.34:8080',
+          bridgeProxyUrl: 'http://23.94.12.34:8080',
+        },
+      },
+    });
+    assert.equal(merged.regions['ws-dallas'].proxyUrl, 'http://wsuser:wspass@23.94.12.34:8080');
+  });
 });

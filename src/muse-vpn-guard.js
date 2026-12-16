@@ -348,6 +348,9 @@ export class MuseVpnGuard {
     const out = {};
     for (const [id, region] of Object.entries(this._regions())) {
       const cached = this._cache.get(id);
+      const regionTtlMs = (region.egressType === 'http-proxy' || !region.controlUrl)
+        ? Math.max(ttlMs, 180_000)
+        : ttlMs;
       if (!cached) {
         out[id] = {
           regionId: id,
@@ -361,7 +364,7 @@ export class MuseVpnGuard {
           verifiedAt: null,
         };
       } else {
-        const stale = (ts - cached.checkedAtMs) > ttlMs;
+        const stale = (ts - cached.checkedAtMs) > regionTtlMs;
         out[id] = {
           regionId: id,
           label: region.label || id,
@@ -400,7 +403,10 @@ export class MuseVpnGuard {
     }
 
     const ts = this._now();
-    const ttlMs = this._config?.vpnCheckTtlMs ?? 30_000;
+    const baseTtlMs = this._config?.vpnCheckTtlMs ?? 30_000;
+    const ttlMs = (region.egressType === 'http-proxy' || !region.controlUrl)
+      ? Math.max(baseTtlMs, 180_000)
+      : baseTtlMs;
     const cached = this._cache.get(regionId);
     if (!forceRefresh && cached && (ts - cached.checkedAtMs) <= ttlMs) {
       return {
@@ -448,6 +454,49 @@ export class MuseVpnGuard {
       this._cache.set(regionId, entry);
       return entry;
     };
+
+    // 0. Direct external US HTTP proxy regions (e.g. Webshare US static proxies):
+    //    No Gluetun control URL — verify strictly fail-closed via proxied GeoIP probe.
+    if (region.egressType === 'http-proxy' || !region.controlUrl) {
+      let geo;
+      try {
+        geo = this._geoIpProbe
+          ? await this._geoIpProbe(region)
+          : await probeGeoIpViaHttpProxy(
+              this._config?.geoIpCheckUrl || 'https://api.country.is/',
+              region.proxyUrl,
+              { timeoutMs },
+            );
+      } catch (err) {
+        return recordFailure(`proxy_geoip_failed:${err?.message || 'unreachable'}`);
+      }
+      const geoCountry = normalizeCountryCode(geo?.country);
+      const geoIp = geo?.ip && net.isIP(geo.ip) ? geo.ip : null;
+      const canonGeoIp = canonicalizeIp(geoIp);
+      if (!geoIp || !canonGeoIp) {
+        return recordFailure('proxy_geoip_empty_ip', { country: geoCountry });
+      }
+      if (this._disallowedHostIp && canonGeoIp === this._disallowedHostIp) {
+        return recordFailure('proxy_host_ip_leak_detected', { ip: geoIp, country: geoCountry });
+      }
+      if (geoCountry !== 'US') {
+        return recordFailure(`proxy_non_us_country:${geoCountry || 'unknown'}`, { ip: geoIp, country: geoCountry });
+      }
+      const checkedAtMs = this._now();
+      this._lastCrossCheckAt.set(regionId, checkedAtMs);
+      const okEntry = {
+        ok: true,
+        regionId,
+        ip: geoIp,
+        country: 'US',
+        city: region.label || null,
+        reason: null,
+        checkedAtMs,
+        verifiedAt: new Date(checkedAtMs).toISOString(),
+      };
+      this._cache.set(regionId, okEntry);
+      return okEntry;
+    }
 
     // 1. Primary Gluetun control check (/v1/publicip/ip)
     let ctrlData;
@@ -578,7 +627,17 @@ export class MuseVpnGuard {
     const intervalMs = Math.max(5_000, Math.floor((this._config?.vpnCheckTtlMs ?? 30_000) * 0.8));
     this.probeAllRegions().catch(() => {});
     this._timer = setInterval(() => {
-      this.probeAllRegions({ forceRefresh: true }).catch(() => {});
+      const regions = this._regions();
+      const ts = this._now();
+      for (const [id, region] of Object.entries(regions)) {
+        const isDirectProxy = region.egressType === 'http-proxy' || !region.controlUrl;
+        const cached = this._cache.get(id);
+        const proxyRefreshDue = !cached || (ts - cached.checkedAtMs) >= 120_000;
+        const shouldForce = !isDirectProxy || proxyRefreshDue;
+        if (shouldForce) {
+          this.verifyRegion(id, { forceRefresh: true }).catch(() => {});
+        }
+      }
     }, intervalMs);
     if (typeof this._timer.unref === 'function') this._timer.unref();
   }

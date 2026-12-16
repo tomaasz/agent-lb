@@ -96,6 +96,7 @@ const TOP_LEVEL_KEYS = new Set([
 const REGION_KEYS = new Set([
   'id',
   'label',
+  'egressType',
   'controlUrl',
   'controlToken',
   'proxyUrl',
@@ -103,6 +104,7 @@ const REGION_KEYS = new Set([
   'timezone',
   'requiredCountry',
 ]);
+const VALID_EGRESS_TYPES = new Set(['gluetun', 'http-proxy']);
 const AKTA_SYNC_KEYS = new Set(['enabled', 'baseUrl', 'allowPrivateTarget', 'timeoutMs']);
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const REGION_ID_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
@@ -226,6 +228,62 @@ function validateInternalBridgeProxyUrl(raw, path) {
     throw new Error(`${path} must target loopback, a private Docker subnet IP, or an internal service hostname`);
   }
   return parsed.origin;
+}
+
+/**
+ * Validate an external HTTP proxy URL (e.g. Webshare US static proxy) for `egressType: "http-proxy"`.
+ * Allows embedded Basic auth credentials (`http://user:pass@host:port`) while refusing metadata/link-local hosts.
+ *
+ * @param {any} raw
+ * @param {string} path
+ * @returns {string}
+ */
+function validateExternalHttpProxyUrl(raw, path) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error(`${path} must be a non-empty http:// proxy URL`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 512 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error(`${path} contains invalid characters`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${path} must be a valid URL`);
+  }
+  if (parsed.protocol !== 'http:') {
+    throw new Error(`${path} must use http://`);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) {
+    throw new Error(`${path} must include a hostname or IP`);
+  }
+  const loopback = host === 'localhost' || isLoopbackAddr(host);
+  if (!loopback && isForbiddenConnectHost(host, { allowPrivateConnect: false })) {
+    throw new Error(`${path} host is forbidden`);
+  }
+  const port = parsed.port ? Number(parsed.port) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${path} must include a valid port`);
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
+/**
+ * Strip embedded user:pass credentials from a proxy URL before logging or export.
+ *
+ * @param {string | null | undefined} raw
+ * @returns {string | null}
+ */
+function redactProxyUrl(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -478,18 +536,37 @@ export function validateMuseConfig(raw) {
       const label = typeof entry.label === 'string' && entry.label.trim()
         ? entry.label.trim().slice(0, 64)
         : (preset?.label || regionId);
-      const controlUrl = validateLoopbackHttpUrl(
-        entry.controlUrl ?? preset?.controlUrl,
-        `muse.regions.${regionId}.controlUrl`,
-      );
-      const proxyUrl = validateLoopbackHttpUrl(
-        entry.proxyUrl ?? preset?.proxyUrl,
-        `muse.regions.${regionId}.proxyUrl`,
-      );
-      const bridgeProxyUrl = validateInternalBridgeProxyUrl(
-        entry.bridgeProxyUrl ?? preset?.bridgeProxyUrl ?? 'http://127.0.0.1:8888',
-        `muse.regions.${regionId}.bridgeProxyUrl`,
-      );
+      const egressType = entry.egressType === undefined || entry.egressType === ''
+        ? 'gluetun'
+        : String(entry.egressType).trim().toLowerCase();
+      if (!VALID_EGRESS_TYPES.has(egressType)) {
+        throw new Error(`muse.regions.${regionId}.egressType must be one of: ${[...VALID_EGRESS_TYPES].join(', ')}`);
+      }
+      let controlUrl = null;
+      let proxyUrl;
+      let bridgeProxyUrl;
+      if (egressType === 'http-proxy') {
+        if (entry.controlUrl !== undefined && entry.controlUrl !== null && String(entry.controlUrl).trim() !== '') {
+          controlUrl = validateLoopbackHttpUrl(entry.controlUrl, `muse.regions.${regionId}.controlUrl`);
+        }
+        proxyUrl = validateExternalHttpProxyUrl(entry.proxyUrl, `muse.regions.${regionId}.proxyUrl`);
+        bridgeProxyUrl = entry.bridgeProxyUrl !== undefined && entry.bridgeProxyUrl !== null && String(entry.bridgeProxyUrl).trim() !== ''
+          ? validateExternalHttpProxyUrl(entry.bridgeProxyUrl, `muse.regions.${regionId}.bridgeProxyUrl`)
+          : proxyUrl;
+      } else {
+        controlUrl = validateLoopbackHttpUrl(
+          entry.controlUrl ?? preset?.controlUrl,
+          `muse.regions.${regionId}.controlUrl`,
+        );
+        proxyUrl = validateLoopbackHttpUrl(
+          entry.proxyUrl ?? preset?.proxyUrl,
+          `muse.regions.${regionId}.proxyUrl`,
+        );
+        bridgeProxyUrl = validateInternalBridgeProxyUrl(
+          entry.bridgeProxyUrl ?? preset?.bridgeProxyUrl ?? 'http://127.0.0.1:8888',
+          `muse.regions.${regionId}.bridgeProxyUrl`,
+        );
+      }
       const timezone = typeof entry.timezone === 'string' && entry.timezone.trim()
         ? entry.timezone.trim().slice(0, 64)
         : (preset?.timezone || 'America/New_York');
@@ -512,6 +589,7 @@ export function validateMuseConfig(raw) {
       regions[regionId] = {
         id: regionId,
         label,
+        egressType,
         controlUrl,
         controlToken,
         proxyUrl,
@@ -566,13 +644,21 @@ export function redactMuseConfig(museConfig) {
   /** @type {Record<string, any>} */
   const regions = {};
   for (const [id, r] of Object.entries(museConfig.regions || {})) {
+    let hasProxyAuth = false;
+    try {
+      const pu = r.proxyUrl ? new URL(r.proxyUrl) : null;
+      const bu = r.bridgeProxyUrl ? new URL(r.bridgeProxyUrl) : null;
+      hasProxyAuth = Boolean(pu?.username || pu?.password || bu?.username || bu?.password);
+    } catch { /* ignore */ }
     regions[id] = {
       id: r.id || id,
       label: r.label || id,
-      controlUrl: r.controlUrl,
+      egressType: r.egressType || 'gluetun',
+      controlUrl: r.controlUrl || null,
       hasControlToken: Boolean(r.controlToken),
-      proxyUrl: r.proxyUrl,
-      bridgeProxyUrl: r.bridgeProxyUrl,
+      hasProxyAuth,
+      proxyUrl: redactProxyUrl(r.proxyUrl),
+      bridgeProxyUrl: redactProxyUrl(r.bridgeProxyUrl),
       timezone: r.timezone,
       requiredCountry: 'US',
     };
@@ -626,8 +712,21 @@ export function mergeMuseConfigSecrets(prev, next) {
     for (const [id, r] of Object.entries(merged.regions)) {
       if (FORBIDDEN_KEYS.has(id) || !r || typeof r !== 'object' || Array.isArray(r)) continue;
       const prevRegion = prev.regions[id];
+      const restoreProxyAuth = (nextUrl, prevUrl) => {
+        if (!nextUrl || !prevUrl) return nextUrl;
+        try {
+          const nu = new URL(nextUrl);
+          const pu = new URL(prevUrl);
+          if (!nu.username && !nu.password && (pu.username || pu.password) && nu.host === pu.host) {
+            return prevUrl;
+          }
+        } catch { /* ignore */ }
+        return nextUrl;
+      };
       outRegions[id] = {
         ...r,
+        proxyUrl: restoreProxyAuth(r.proxyUrl, prevRegion?.proxyUrl),
+        bridgeProxyUrl: restoreProxyAuth(r.bridgeProxyUrl, prevRegion?.bridgeProxyUrl),
         controlToken: (r.controlToken === undefined || r.controlToken === null || r.controlToken === '') && prevRegion?.controlToken
           ? prevRegion.controlToken
           : r.controlToken,

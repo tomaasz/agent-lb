@@ -203,4 +203,37 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
       (err) => err instanceof MuseUsVpnUnavailableError && err.reason === 'geoip_crosscheck_empty_ip',
     );
   });
+
+  it('verifies egressType http-proxy regions strictly fail-closed via proxied GeoIP without Gluetun control', async () => {
+    const cfg = validateMuseConfig({
+      enabled: true,
+      defaultRegion: 'ws-dallas',
+      regions: {
+        'ws-dallas': {
+          label: 'Webshare Dallas',
+          egressType: 'http-proxy',
+          proxyUrl: 'http://u:p@23.94.12.42:8080',
+        },
+      },
+    });
+    let controlCalled = false;
+    const guardOk = new MuseVpnGuard({
+      config: cfg,
+      controlProbe: async () => { controlCalled = true; return {}; },
+      geoIpProbe: async () => ({ ip: '23.94.12.42', country: 'US' }),
+    });
+    const ok = await guardOk.assertUsEgress('ws-dallas');
+    assert.equal(controlCalled, false);
+    assert.equal(ok.country, 'US');
+    assert.equal(ok.ip, '23.94.12.42');
+
+    const guardNonUs = new MuseVpnGuard({
+      config: cfg,
+      geoIpProbe: async () => ({ ip: '23.94.12.42', country: 'PL' }),
+    });
+    await assert.rejects(
+      () => guardNonUs.assertUsEgress('ws-dallas'),
+      (err) => err instanceof MuseUsVpnUnavailableError && /proxy_non_us_country/i.test(err.reason),
+    );
+  });
 });
