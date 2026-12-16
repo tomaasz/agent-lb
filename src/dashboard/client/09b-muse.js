@@ -164,6 +164,7 @@ var museFleetModule = (function () {
         btnLogin.type = 'button';
         btnLogin.addEventListener('click', function () {
           btnLogin.disabled = true;
+          activeGuided = null;
           guidedStatusText = 'Uruchamianie sesji noVNC dla ' + acc.name + '...';
           guidedStatusIsError = false;
           renderLoginBanner();

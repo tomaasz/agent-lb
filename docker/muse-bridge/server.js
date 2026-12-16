@@ -281,7 +281,7 @@ async function handleStartLoginSession(body) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
   if (activeLoginSession) {
-    return { status: 409, data: { ok: false, error: 'login_session_already_active' } };
+    await teardownLoginSession().catch(() => {});
   }
 
   const ttlSeconds = Math.max(60, Math.min(1800, Number(body.ttlSeconds) || 600));
