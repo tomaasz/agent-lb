@@ -407,7 +407,7 @@ async function handleStartLoginSession(body) {
 
   try {
     rmSync('/tmp/.X99-lock', { force: true });
-    const xvfb = spawn('Xvfb', [display, '-screen', '0', '1366x860x24', '-ac'], { stdio: 'ignore' });
+    const xvfb = spawn('Xvfb', [display, '-screen', '0', '1440x960x24', '-ac'], { stdio: 'ignore' });
     xvfb.on('error', () => {});
     procs.push(xvfb);
     await new Promise((r) => setTimeout(r, 800));
@@ -422,11 +422,11 @@ async function handleStartLoginSession(body) {
 
     const launchOpts = {
       headless: false,
-      args: CHROMIUM_ARGS,
+      args: [...CHROMIUM_ARGS, '--window-position=0,0', '--window-size=1440,960'],
       env: { ...process.env, DISPLAY: display },
       locale: 'en-US',
       timezoneId: body.timezone || 'America/New_York',
-      viewport: { width: 1366, height: 860 },
+      viewport: null,
     };
     const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
     if (cleanProxy) {
