@@ -10,7 +10,9 @@
   "loginTextPatterns": [
     "Log in or create an account",
     "Mobile number or email",
-    "Sign in to continue"
+    "Sign in to continue",
+    "Muse is disconnected",
+    "We disconnected Muse"
   ],
   "tokenLimitTextPatterns": [
     "usage limit",

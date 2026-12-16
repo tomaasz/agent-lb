@@ -275,6 +275,7 @@ export class BrowserBridgeTransport {
         novncBindIp: expectedHost,
         novncPort: expectedPort,
         ttlSeconds: ttl,
+        sessionBlob: account.sessionBlob || null,
       },
     });
 

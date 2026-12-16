@@ -434,6 +434,9 @@ async function handleStartLoginSession(body) {
     }
 
     context = await chromium.launchPersistentContext(profileDir, launchOpts);
+    if (Array.isArray(body.sessionBlob?.cookies) && body.sessionBlob.cookies.length > 0) {
+      await context.addCookies(body.sessionBlob.cookies).catch(() => {});
+    }
     const page = context.pages()[0] || await context.newPage();
     // Navigate asynchronously so the Tailscale noVNC URL returns in ~2-3s without racing HTTP timeouts
     page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
