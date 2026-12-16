@@ -2,6 +2,8 @@
 /* exported loadMuseFleet */
 var museFleetModule = (function () {
   var activeGuided = null;
+  var guidedStatusText = null;
+  var guidedStatusIsError = false;
 
   function byId(id) {
     return document.getElementById(id);
@@ -16,11 +18,16 @@ var museFleetModule = (function () {
     var banner = byId('museLoginBanner');
     if (!banner) return;
     clearEl(banner);
-    if (!activeGuided) {
+    if (!activeGuided && !guidedStatusText) {
       banner.classList.add('is-hidden');
       return;
     }
     banner.classList.remove('is-hidden');
+    if (!activeGuided && guidedStatusText) {
+      var msg = el('span', guidedStatusIsError ? 'badge badge-bad' : 'col-hint', guidedStatusText);
+      banner.appendChild(msg);
+      return;
+    }
     var info = el('span', '', activeGuided.account + ' (' + activeGuided.regionId + ' · ' + (activeGuided.egressCountry || 'US') + '): ');
     banner.appendChild(info);
     var safeHref = null;
@@ -122,13 +129,28 @@ var museFleetModule = (function () {
         var btnLogin = el('button', 'btn btn-xs', t('museLoginBtn'));
         btnLogin.type = 'button';
         btnLogin.addEventListener('click', function () {
+          btnLogin.disabled = true;
+          guidedStatusText = 'Uruchamianie sesji noVNC dla ' + acc.name + '...';
+          guidedStatusIsError = false;
+          renderLoginBanner();
           apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/login-session', 'POST', {}).then(function (r) {
+            btnLogin.disabled = false;
             if (r && r.ok && r.novncUrl) {
+              guidedStatusText = null;
+              guidedStatusIsError = false;
               activeGuided = r;
               renderLoginBanner();
             } else {
+              guidedStatusText = 'Błąd logowania ' + acc.name + ': ' + ((r && r.error) || 'Guided login unavailable');
+              guidedStatusIsError = true;
+              renderLoginBanner();
               note((r && r.error) || 'Guided login unavailable', true);
             }
+          }).catch(function (err) {
+            btnLogin.disabled = false;
+            guidedStatusText = 'Błąd połączenia: ' + (err && err.message ? err.message : 'unknown');
+            guidedStatusIsError = true;
+            renderLoginBanner();
           });
         });
         actions.appendChild(btnLogin);
