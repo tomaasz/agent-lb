@@ -466,12 +466,8 @@ async function handleSend(body) {
       const autoApprovedActions = [];
       let sawMuseWorking = false;
       for (let pre = 0; pre < 2; pre++) {
-        const prePanelText = await page.evaluate(() => {
-          const el = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
-          return (el?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-        }).catch(() => '');
-        if (!/\bneeds\s+approval\b/i.test(prePanelText)) break;
         const preApprovalPanel = await inspectStatusPanelApprovals(page);
+        if (!preApprovalPanel.buttons.length) break;
         const preCheck = detectApprovalPrompt({
           bodyText: preApprovalPanel.text,
           visibleButtons: preApprovalPanel.buttons,
@@ -676,7 +672,7 @@ async function handleSend(body) {
           const el = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
           return (el?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
         }).catch(() => '');
-        const needsPanelCheck = /\bneeds\s+approval\b/i.test(panelTextNow);
+        const needsPanelCheck = /needs\s+approval/i.test(panelTextNow);
         const panelApproval = needsPanelCheck
           ? await inspectStatusPanelApprovals(page)
           : { text: '', buttons: [] };
