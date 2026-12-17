@@ -12,7 +12,8 @@
     "Mobile number or email",
     "Sign in to continue",
     "Muse is disconnected",
-    "We disconnected Muse"
+    "We disconnected Muse",
+    "To use Muse again"
   ],
   "tokenLimitTextPatterns": [
     "usage limit",
