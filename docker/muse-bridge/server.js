@@ -312,6 +312,50 @@ async function waitForMuseChatHydration(page, timeoutMs = 15000) {
   return null;
 }
 
+async function inspectStatusPanelApprovals(page) {
+  try {
+    const tab = page.locator('button[aria-label="Approvals"]').first();
+    if (!(await tab.isVisible().catch(() => false))) {
+      return { text: '', buttons: [] };
+    }
+    await tab.click().catch(() => {});
+    await page.waitForTimeout(800);
+    return await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
+      if (!panel) return { text: '', buttons: [] };
+      const parts = [];
+      const walker = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const p = node.parentElement;
+        if (p && /^(SCRIPT|STYLE|NOSCRIPT|SVG)$/.test(p.tagName)) continue;
+        const t = (node.nodeValue || '').trim();
+        if (t) parts.push(t);
+      }
+      const panelText = parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 1400);
+      const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+      const buttons = [];
+      let idx = 100;
+      for (const el of panel.querySelectorAll('button, [role="button"]')) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 16) continue;
+        const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!allowedRe.test(t)) continue;
+        buttons.push({
+          index: idx++,
+          text: t,
+          contextText: panelText.slice(0, 800),
+          x: Math.round(r.x + r.width / 2),
+          y: Math.round(r.y + r.height / 2),
+        });
+      }
+      return { text: panelText, buttons };
+    }).catch(() => ({ text: '', buttons: [] }));
+  } catch {
+    return { text: '', buttons: [] };
+  }
+}
+
 async function collectApprovalButtons(page) {
   return page.evaluate(() => {
     const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
@@ -573,9 +617,21 @@ async function handleSend(body) {
           };
         }
 
-        const visibleButtons = await collectApprovalButtons(page);
+        const panelTextNow = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
+          return (el?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+        }).catch(() => '');
+        const needsPanelCheck = /\bneeds\s+approval\b/i.test(panelTextNow);
+        const panelApproval = needsPanelCheck
+          ? await inspectStatusPanelApprovals(page)
+          : { text: '', buttons: [] };
+
+        const visibleButtons = [
+          ...panelApproval.buttons,
+          ...(await collectApprovalButtons(page)),
+        ];
         const approval = detectApprovalPrompt({
-          bodyText: [liveBanners, deltaLog].filter(Boolean).join(' '),
+          bodyText: [panelApproval.text, liveBanners, deltaLog].filter(Boolean).join(' '),
           latestReply,
           visibleButtons,
           exchangeDir,
@@ -587,7 +643,7 @@ async function handleSend(body) {
             approval.approvalType === 'ui'
             && approval.safeToAutoApprove
             && autoApproveDriveTools
-            && autoApprovedActions.length < 2
+            && autoApprovedActions.length < 3
           ) {
             const targetBtn = visibleButtons.find((b) => b.index === approval.buttonIndex) || visibleButtons[0];
             if (targetBtn) {
@@ -600,7 +656,8 @@ async function handleSend(body) {
                   exchangeDir,
                   outcome: 'approved',
                 });
-                await page.waitForTimeout(2000);
+                sawMuseWorking = true;
+                await page.waitForTimeout(2500);
                 prevReply = null;
                 stableTicks = 0;
                 continue;
@@ -886,14 +943,18 @@ async function handleCheckSession(body) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
 
-      // Passive check of ONLY live banners & the latest chat message (never old Dec 14 messages!)
+      // Passive check of ONLY live banners, Approvals tab, & the latest chat message (never old Dec 14 messages!)
       const liveBanners = await getLiveBannersText(page, 4000);
       const chatLog = await getChatLogText(page, 48000);
       const latestChatTail = chatLog.slice(-600);
       const bannerLimit = parseTokenLimitFromText(liveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
-      const visibleButtons = await collectApprovalButtons(page);
+      const panelApproval = await inspectStatusPanelApprovals(page);
+      const visibleButtons = [
+        ...panelApproval.buttons,
+        ...(await collectApprovalButtons(page)),
+      ];
       const pendingApproval = detectApprovalPrompt({
-        bodyText: [liveBanners, latestChatTail].filter(Boolean).join(' '),
+        bodyText: [panelApproval.text, liveBanners, latestChatTail].filter(Boolean).join(' '),
         latestReply: latestChatTail,
         visibleButtons,
         exchangeDir: typeof body.exchangeDir === 'string' ? body.exchangeDir : null,

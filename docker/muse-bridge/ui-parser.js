@@ -67,7 +67,7 @@ const DANGEROUS_APPROVAL_RE = new RegExp(
     'upgrade\\s+plan',
     'permanently\\s+delete',
     '\\bdelete\\b',
-    '\\bremove\\b',
+    '\\bremove\\s+(?:file|folder|document|account|access|all|item|permission)s?\\b',
     '\\btrash\\b',
     '\\bpurge\\b',
     '\\bdestroy\\b',
@@ -481,11 +481,12 @@ export function extractLatestReply(beforeText, afterText, prompt) {
 
   if (!tail || tail.length < 2) return null;
 
-  // 3. Hard self-echo guard: NEVER return a fragment of the user's own prompt as the assistant's reply
+  // 3. Hard self-echo guard: NEVER return a long fragment of the user's own prompt as the assistant's reply
+  // (allow short genuine answers like "OK" / "TAK" that may also be mentioned in the prompt)
   if (cleanPrompt) {
     const normPrompt = normalizeForEchoCheck(cleanPrompt);
     const normTail = normalizeForEchoCheck(tail);
-    if (normTail && normPrompt.includes(normTail)) {
+    if (normTail && normTail.length >= 24 && normPrompt.includes(normTail)) {
       return null;
     }
   }

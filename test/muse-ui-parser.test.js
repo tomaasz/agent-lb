@@ -156,5 +156,37 @@ describe('Muse UI parser & approval safety evaluator', () => {
       extractLatestReply(oldDec14, trimmedAfter, longPrompt),
       'Gotowe, paczka zapisana w outbox/.',
     );
+
+    // Case 4: Short genuine reply ("OK") mentioned in prompt is NOT filtered as self-echo
+    const shortPrompt = 'Krótki test łączności — odpowiedz proszę jednym słowem: OK';
+    const shortAfter = `${oldDec14} You:${shortPrompt}OK`;
+    assert.equal(extractLatestReply(oldDec14, shortAfter, shortPrompt), 'OK');
+  });
+
+  it('auto-approves real Meta Muse Approvals-tab Google Drive Update file (Remove parent folders) card for own exchangeDir', () => {
+    const realCard = [
+      'Muse Needs approval Needs review Allow Muse to manage sharing permissions, move files, or manage access requests and file approvals in Google Drive?',
+      'Muse wants to move a Google Drive file to a different folder in _akta_trans_exchange_muse-4.',
+      'Action Update file File batch_muse-4_extract_entries_20261217.json',
+      'Path Mój dysk / Genealogy / _akta_trans_exchange_muse-4 / inbox / batch_muse-4_extract_entries_20261217.json',
+      'Add parent folders 1fZeZThQqOSP Remove parent folders 1IYcufaGKSHw',
+    ].join(' ');
+    const res = detectApprovalPrompt({
+      visibleButtons: [{ index: 100, text: 'Allow', contextText: realCard }],
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(res.awaitingApproval, true);
+    assert.equal(res.approvalType, 'ui');
+    assert.equal(res.safeToAutoApprove, true);
+
+    // Same card targeting a DIFFERENT worker's exchangeDir MUST still be rejected!
+    const cross = detectApprovalPrompt({
+      visibleButtons: [{ index: 100, text: 'Allow', contextText: realCard }],
+      exchangeDir: '_akta_trans_exchange_muse-5',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(cross.awaitingApproval, true);
+    assert.equal(cross.safeToAutoApprove, false);
   });
 });
