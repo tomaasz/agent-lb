@@ -10,7 +10,7 @@
 
 import http from 'node:http';
 import net from 'node:net';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -56,7 +56,15 @@ const regionMutexes = new Map();
 const cleanProxyCache = new Map();
 /** @type {any} */
 let activeLoginSession = null;
+/** @type {Promise<any>} */
+let loginOpQueue = Promise.resolve();
 let activeHeadlessCount = 0;
+
+function withLoginLock(fn) {
+  const next = loginOpQueue.catch(() => {}).then(fn);
+  loginOpQueue = next.catch(() => {});
+  return next;
+}
 /** @type {Array<() => void>} */
 const headlessWaiters = [];
 
@@ -1151,6 +1159,26 @@ async function handleCheckSession(body) {
   }));
 }
 
+async function killProcAndWait(proc, timeoutMs = 3000) {
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    proc.once('exit', finish);
+    proc.once('close', finish);
+    try { proc.kill('SIGTERM'); } catch { finish(); return; }
+    const timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      setTimeout(finish, 300);
+    }, timeoutMs);
+  });
+}
+
 async function teardownLoginSession() {
   const sess = activeLoginSession;
   if (!sess) return;
@@ -1163,21 +1191,34 @@ async function teardownLoginSession() {
       new Promise((r) => setTimeout(r, 5000)),
     ]);
   }
-  for (const proc of sess.procs || []) {
-    try { proc.kill('SIGTERM'); } catch { /* ignore */ }
-  }
+  await Promise.all((sess.procs || []).map((proc) => killProcAndWait(proc, 3000)));
   if (sess.profileDir) {
     rmSync(sess.profileDir, { recursive: true, force: true });
   }
   rmSync('/tmp/.X99-lock', { force: true });
+  rmSync('/tmp/.X11-unix/X99', { force: true });
   const next = headlessWaiters.shift();
   if (next) next();
 }
 
-function waitForTcpPort(port, timeoutMs = 5000) {
+function waitForFile(path, proc, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve) => {
     const attempt = () => {
+      if (existsSync(path)) return resolve(true);
+      if (proc && (proc.exitCode !== null || proc.signalCode !== null)) return resolve(false);
+      if (Date.now() >= deadline) return resolve(false);
+      setTimeout(attempt, 100);
+    };
+    attempt();
+  });
+}
+
+function waitForTcpPort(port, timeoutMs = 15000, proc = null) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const attempt = () => {
+      if (proc && (proc.exitCode !== null || proc.signalCode !== null)) return resolve(false);
       const sock = net.connect(port, '127.0.0.1');
       sock.once('connect', () => {
         sock.destroy();
@@ -1186,7 +1227,7 @@ function waitForTcpPort(port, timeoutMs = 5000) {
       sock.once('error', () => {
         sock.destroy();
         if (Date.now() >= deadline) return resolve(false);
-        setTimeout(attempt, 100);
+        setTimeout(attempt, 150);
       });
     };
     attempt();
@@ -1194,145 +1235,161 @@ function waitForTcpPort(port, timeoutMs = 5000) {
 }
 
 async function handleStartLoginSession(body) {
-  const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
-  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
-  const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
-  if (!vpn.ok) {
-    return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
-  }
-  if (activeLoginSession) {
-    await teardownLoginSession().catch(() => {});
-  }
-
-  const ttlSeconds = Math.max(60, Math.min(1800, Number(body.ttlSeconds) || 600));
-  const novncBindIp = String(body.novncBindIp || '100.87.39.48').trim();
-  const novncPort = NOVNC_PORT;
-  const display = ':99';
-  const profileDir = createIsolatedAccountProfileDir(body.accountName, 'login');
-  const procs = [];
-
-  try {
-    rmSync('/tmp/.X99-lock', { force: true });
-    const xvfb = spawn('Xvfb', [display, '-screen', '0', '1440x960x24', '-ac'], { stdio: 'ignore' });
-    xvfb.on('error', () => {});
-    procs.push(xvfb);
-    await new Promise((r) => setTimeout(r, 800));
-
-    const vnc = spawn('x11vnc', ['-display', display, '-localhost', '-rfbport', '5900', '-nopw', '-forever', '-shared'], { stdio: 'ignore' });
-    vnc.on('error', () => {});
-    procs.push(vnc);
-    const ws = spawn('websockify', ['--web', NOVNC_WEB_ROOT, '127.0.0.1:6080', '127.0.0.1:5900'], { stdio: 'ignore' });
-    ws.on('error', () => {});
-    procs.push(ws);
-    await waitForTcpPort(6080, 5000);
-
-    const launchOpts = {
-      headless: false,
-      args: [...CHROMIUM_ARGS, '--window-position=0,0', '--window-size=1440,960'],
-      env: { ...process.env, DISPLAY: display },
-      locale: 'en-US',
-      timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
-      viewport: null,
-    };
-    const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
-    if (cleanProxy) {
-      launchOpts.proxy = { server: cleanProxy };
+  return withLoginLock(async () => {
+    const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
+    const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+    const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
+    if (!vpn.ok) {
+      return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
+    }
+    if (activeLoginSession) {
+      await teardownLoginSession().catch(() => {});
     }
 
-    const sessionId = randomBytes(16).toString('hex');
-    const gate = await startNoVncGate({
-      listenPort: novncPort,
-      upstreamPort: 6080,
-      ttlSeconds,
-      allowedOrigin: `http://${novncBindIp}:${novncPort}`,
-      onExpire: () => { teardownLoginSession().catch(() => {}); },
-    });
+    const ttlSeconds = Math.max(60, Math.min(1800, Number(body.ttlSeconds) || 600));
+    const novncBindIp = String(body.novncBindIp || '100.87.39.48').trim();
+    const novncPort = NOVNC_PORT;
+    const display = ':99';
+    const profileDir = createIsolatedAccountProfileDir(body.accountName, 'login');
+    const procs = [];
 
-    const sess = {
-      sessionId,
-      accountName: body.accountName,
-      context: null,
-      page: null,
-      gate,
-      procs,
-      profileDir,
-      expiresAt: gate.expiresAt,
-      cancelled: false,
-      launchError: null,
-      launchPromise: null,
-    };
-    activeLoginSession = sess;
-
-    // Launch headed Chromium asynchronously onto :99 so POST /login-sessions returns
-    // the Tailscale noVNC URL in ~1.5s even when host CPU load is high.
-    sess.launchPromise = (async () => {
-      try {
-        const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
-        if (sess.cancelled || activeLoginSession !== sess) {
-          await ctx.close().catch(() => {});
-          rmSync(profileDir, { recursive: true, force: true });
-          return;
-        }
-        sess.context = ctx;
-        await hydrateSessionIntoContext(ctx, body.sessionBlob);
-        if (sess.cancelled || activeLoginSession !== sess) return;
-        const page = ctx.pages()[0] || await ctx.newPage();
-        sess.page = page;
-        page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
-      } catch (launchErr) {
-        sess.launchError = launchErr?.message || 'chromium_launch_failed';
-        console.error(`[muse-browser-bridge] login Chromium launch failed for ${body.accountName}:`, sess.launchError);
+    try {
+      rmSync('/tmp/.X99-lock', { force: true });
+      rmSync('/tmp/.X11-unix/X99', { force: true });
+      const xvfb = spawn('Xvfb', [display, '-screen', '0', '1440x960x24', '-ac'], { stdio: 'ignore' });
+      xvfb.on('error', () => {});
+      procs.push(xvfb);
+      const xvfbReady = await waitForFile('/tmp/.X11-unix/X99', xvfb, 15000);
+      if (!xvfbReady) {
+        throw new Error('xvfb_start_failed');
       }
-    })();
 
-    return {
-      status: 200,
-      data: {
-        ok: true,
+      const vnc = spawn('x11vnc', ['-display', display, '-localhost', '-rfbport', '5900', '-nopw', '-forever', '-shared'], { stdio: 'ignore' });
+      vnc.on('error', () => {});
+      procs.push(vnc);
+      const vncReady = await waitForTcpPort(5900, 15000, vnc);
+      if (!vncReady) {
+        throw new Error('x11vnc_start_failed');
+      }
+
+      const ws = spawn('websockify', ['--web', NOVNC_WEB_ROOT, '127.0.0.1:6080', '127.0.0.1:5900'], { stdio: 'ignore' });
+      ws.on('error', () => {});
+      procs.push(ws);
+      const wsReady = await waitForTcpPort(6080, 25000, ws);
+      if (!wsReady) {
+        throw new Error('websockify_start_failed');
+      }
+
+      const launchOpts = {
+        headless: false,
+        args: [...CHROMIUM_ARGS, '--window-position=0,0', '--window-size=1440,960'],
+        env: { ...process.env, DISPLAY: display },
+        locale: 'en-US',
+        timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
+        viewport: null,
+      };
+      const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
+      if (cleanProxy) {
+        launchOpts.proxy = { server: cleanProxy };
+      }
+
+      const sessionId = randomBytes(16).toString('hex');
+      const gate = await startNoVncGate({
+        listenPort: novncPort,
+        upstreamPort: 6080,
+        ttlSeconds,
+        allowedOrigin: `http://${novncBindIp}:${novncPort}`,
+        onExpire: () => { withLoginLock(() => teardownLoginSession()).catch(() => {}); },
+      });
+
+      const sess = {
         sessionId,
-        novncUrl: `http://${novncBindIp}:${novncPort}/?token=${gate.token}`,
+        accountName: body.accountName,
+        context: null,
+        page: null,
+        gate,
+        procs,
+        profileDir,
         expiresAt: gate.expiresAt,
-      },
-    };
-  } catch (err) {
-    for (const p of procs) {
-      try { p.kill('SIGTERM'); } catch { /* ignore */ }
+        cancelled: false,
+        launchError: null,
+        launchPromise: null,
+      };
+      activeLoginSession = sess;
+
+      // Launch headed Chromium asynchronously onto :99 so POST /login-sessions returns
+      // the Tailscale noVNC URL immediately once Xvfb+x11vnc+websockify are verified ready.
+      sess.launchPromise = (async () => {
+        try {
+          const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
+          if (sess.cancelled || activeLoginSession !== sess) {
+            await ctx.close().catch(() => {});
+            rmSync(profileDir, { recursive: true, force: true });
+            return;
+          }
+          sess.context = ctx;
+          await hydrateSessionIntoContext(ctx, body.sessionBlob);
+          if (sess.cancelled || activeLoginSession !== sess) return;
+          const page = ctx.pages()[0] || await ctx.newPage();
+          sess.page = page;
+          page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
+        } catch (launchErr) {
+          sess.launchError = launchErr?.message || 'chromium_launch_failed';
+          console.error(`[muse-browser-bridge] login Chromium launch failed for ${body.accountName}:`, sess.launchError);
+        }
+      })();
+
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          sessionId,
+          novncUrl: `http://${novncBindIp}:${novncPort}/?token=${gate.token}`,
+          expiresAt: gate.expiresAt,
+        },
+      };
+    } catch (err) {
+      await Promise.all(procs.map((p) => killProcAndWait(p, 2000)));
+      rmSync(profileDir, { recursive: true, force: true });
+      rmSync('/tmp/.X99-lock', { force: true });
+      rmSync('/tmp/.X11-unix/X99', { force: true });
+      return { status: 500, data: { ok: false, error: err?.message || 'login_session_start_failed' } };
     }
-    rmSync(profileDir, { recursive: true, force: true });
-    return { status: 500, data: { ok: false, error: err?.message || 'login_session_start_failed' } };
-  }
+  });
 }
 
 async function handleCompleteLoginSession(sessionId) {
-  if (!activeLoginSession || activeLoginSession.sessionId !== sessionId) {
-    return { status: 404, data: { ok: false, error: 'login_session_not_found' } };
-  }
-  try {
-    const sess = activeLoginSession;
-    if (!sess.context && sess.launchPromise) {
-      await sess.launchPromise;
+  return withLoginLock(async () => {
+    if (!activeLoginSession || activeLoginSession.sessionId !== sessionId) {
+      return { status: 404, data: { ok: false, error: 'login_session_not_found' } };
     }
-    if (!sess.context) {
-      const errMsg = sess.launchError || 'login_browser_not_ready';
+    try {
+      const sess = activeLoginSession;
+      if (!sess.context && sess.launchPromise) {
+        await sess.launchPromise;
+      }
+      if (!sess.context) {
+        const errMsg = sess.launchError || 'login_browser_not_ready';
+        await teardownLoginSession();
+        return { status: 500, data: { ok: false, error: errMsg } };
+      }
+      const sessionBlob = await sess.context.storageState();
+      const url = sess.page ? sess.page.url() : '';
+      const threadMatch = url.match(/\/chat\/([a-zA-Z0-9_-]+)/);
       await teardownLoginSession();
-      return { status: 500, data: { ok: false, error: errMsg } };
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          sessionBlob,
+          threadId: threadMatch ? threadMatch[1] : null,
+        },
+      };
+    } catch (err) {
+      await teardownLoginSession();
+      return { status: 500, data: { ok: false, error: err?.message || 'login_complete_failed' } };
     }
-    const sessionBlob = await sess.context.storageState();
-    const url = sess.page ? sess.page.url() : '';
-    const threadMatch = url.match(/\/chat\/([a-zA-Z0-9_-]+)/);
-    await teardownLoginSession();
-    return {
-      status: 200,
-      data: {
-        ok: true,
-        sessionBlob,
-        threadId: threadMatch ? threadMatch[1] : null,
-      },
-    };
-  } catch (err) {
-    await teardownLoginSession();
-    return { status: 500, data: { ok: false, error: err?.message || 'login_complete_failed' } };
-  }
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1386,9 +1443,12 @@ const server = http.createServer(async (req, res) => {
     }
     const cancelMatch = url.pathname.match(/^\/login-sessions\/([^/]+)\/cancel$/);
     if (req.method === 'POST' && cancelMatch) {
-      if (activeLoginSession && activeLoginSession.sessionId === decodeURIComponent(cancelMatch[1])) {
-        await teardownLoginSession();
-      }
+      const targetId = decodeURIComponent(cancelMatch[1]);
+      await withLoginLock(async () => {
+        if (activeLoginSession && activeLoginSession.sessionId === targetId) {
+          await teardownLoginSession();
+        }
+      });
       sendJson(res, 200, { ok: true });
       return;
     }
