@@ -453,7 +453,7 @@ var museFleetModule = (function () {
           actions.appendChild(selEgress);
         }
 
-        var btnEmail = el('button', 'btn btn-xs', t('museEmailEditBtn'));
+        var btnEmail = el('button', 'btn btn-xs muse-admin-only', t('museEmailEditBtn'));
         btnEmail.type = 'button';
         btnEmail.addEventListener('click', function () {
           var nextEmail = window.prompt(t('museEmailLabel') + ' (' + acc.name + '):', acc.email || '');
@@ -471,6 +471,31 @@ var museFleetModule = (function () {
           });
         });
         actions.appendChild(btnEmail);
+
+        var btnDelete = el('button', 'btn btn-xs btn-bad muse-admin-only', t('museDeleteBtn'));
+        btnDelete.type = 'button';
+        btnDelete.addEventListener('click', function () {
+          var confirmMsg = t('museDeleteConfirm').replace('{name}', acc.name);
+          if (!window.confirm(confirmMsg)) return;
+          btnDelete.disabled = true;
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'DELETE').then(function (r) {
+            if (r && r.ok) {
+              if (activeGuided && activeGuided.account === acc.name) {
+                activeGuided = null;
+                guidedStatusText = null;
+                renderLoginBanner();
+              }
+              note(t('museDeletedMsg').replace('{name}', acc.name));
+              loadMuseFleet();
+            } else {
+              btnDelete.disabled = false;
+              note((r && r.error) || 'Failed to delete Muse account', true);
+            }
+          }).catch(function () {
+            btnDelete.disabled = false;
+          });
+        });
+        actions.appendChild(btnDelete);
 
         card.appendChild(actions);
       }
