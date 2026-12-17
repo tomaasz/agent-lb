@@ -40,6 +40,7 @@ data class WidgetSnapshot(
     val claudeActive: String? = null,
     val codexActive: String? = null,
     val agyActive: String? = null,
+    val museSummary: String? = null,
     val alertCount: Int = 0,
     val draining: Boolean = false,
     val updatedAtMs: Long = 0L,
@@ -74,6 +75,8 @@ data class StorageEncryptionInfo(
 data class CurrentByProvider(
     val anthropic: String? = null,
     val codex: String? = null,
+    val grok: String? = null,
+    val byok: String? = null,
 )
 
 @Serializable
@@ -641,4 +644,205 @@ data class InspectorResponse(
     val hasMore: Boolean = false,
     val nextBeforeId: Long? = null,
     val stats: InspectorStats? = null,
+)
+
+@Serializable
+data class MuseAccountsResponse(
+    val ok: Boolean = true,
+    val enabled: Boolean = false,
+    val transport: String = "browser-bridge",
+    val defaultRegion: String = "direct",
+    val regions: Map<String, MuseRegionStatus> = emptyMap(),
+    val summary: MuseSummary? = null,
+    val accounts: List<MuseAccount> = emptyList(),
+)
+
+@Serializable
+data class MuseRegionStatus(
+    val regionId: String = "",
+    val label: String? = null,
+    val ok: Boolean = false,
+    val mode: String? = null,
+    val ip: String? = null,
+    val country: String? = null,
+    val city: String? = null,
+    val reason: String? = null,
+    val verifiedAt: String? = null,
+    val stale: Boolean = false,
+)
+
+@Serializable
+data class MuseSummary(
+    val total: Int = 0,
+    val enabled: Int = 0,
+    val healthy: Int = 0,
+    val tokenLimited: Int = 0,
+    val loginRequired: Int = 0,
+    val awaitingApproval: Int = 0,
+    val vpnUnavailable: Int = 0,
+    val vpnTotalRegions: Int = 0,
+    val vpnHealthyRegions: Int = 0,
+)
+
+@Serializable
+data class MuseUsage(
+    val plan: String? = null,
+    val weeklyUsedPct: Int? = null,
+    val weeklyResetsText: String? = null,
+    val additionalUsedPct: Int? = null,
+    val additionalRemainingText: String? = null,
+    val additionalNeverExpires: Boolean = false,
+    val checkedAt: String? = null,
+)
+
+@Serializable
+data class MuseAccountEgress(
+    val ok: Boolean = false,
+    val mode: String? = null,
+    val country: String? = null,
+    val ip: String? = null,
+    val reason: String? = null,
+    val checkedAt: String? = null,
+)
+
+@Serializable
+data class MuseAccount(
+    val name: String = "",
+    val email: String? = null,
+    val vpnRegion: String = "direct",
+    val exchangeDir: String? = null,
+    val batchPrefix: String? = null,
+    val enabled: Boolean = true,
+    val hasSession: Boolean = false,
+    val state: String = "login_required",
+    val tokenLimitReportedAt: String? = null,
+    val tokenLimitResetAt: String? = null,
+    val tokenLimitReason: String? = null,
+    val awaitingApproval: Boolean = false,
+    val approvalType: String? = null,
+    val approvalPrompt: String? = null,
+    val autoApproveDriveTools: Boolean = true,
+    val autoApprovalCount: Int = 0,
+    val lastAutoApprovalAt: String? = null,
+    val usage: MuseUsage? = null,
+    val googleDriveConnected: Boolean? = null,
+    val connectedApps: List<String> = emptyList(),
+    val connectorsCheckedAt: String? = null,
+    val defaultThreadId: String? = null,
+    val sessionUpdatedAt: String? = null,
+    val lastActivityAt: String? = null,
+    val lastReplyAt: String? = null,
+    val lastReply: String? = null,
+    val lastCheckedAt: String? = null,
+    val lastError: String? = null,
+    val sendCount: Int = 0,
+    val activeInflight: Int = 0,
+    val egress: MuseAccountEgress? = null,
+) {
+    val hasProblem: Boolean
+        get() = enabled && (
+            state in PROBLEM_STATES ||
+                awaitingApproval ||
+                (egress != null && !egress.ok && vpnRegion != "direct")
+            )
+
+    companion object {
+        val PROBLEM_STATES = setOf(
+            "login_required",
+            "token_limited",
+            "awaiting_approval",
+            "vpn_unavailable",
+            "error",
+        )
+    }
+}
+
+@Serializable
+data class MuseAccountActionResponse(
+    val ok: Boolean = false,
+    val account: MuseAccount? = null,
+    val deleted: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseProbeResult(
+    val state: String = "error",
+    val detail: String? = null,
+    val tokenLimited: Boolean = false,
+    val tokenLimitResetAt: String? = null,
+    val tokenLimitReason: String? = null,
+    val awaitingApproval: Boolean = false,
+    val approvalType: String? = null,
+    val approvalPrompt: String? = null,
+    val usage: MuseUsage? = null,
+    val googleDriveConnected: Boolean? = null,
+    val connectedApps: List<String> = emptyList(),
+    val egressIp: String? = null,
+    val egressCountry: String? = null,
+)
+
+@Serializable
+data class MuseCheckResponse(
+    val ok: Boolean = false,
+    val account: MuseAccount? = null,
+    val probe: MuseProbeResult? = null,
+    val error: String? = null,
+    val detail: String? = null,
+)
+
+@Serializable
+data class MuseCheckAllResponse(
+    val ok: Boolean = false,
+    val total: Int = 0,
+    val succeeded: Int = 0,
+    val failed: Int = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseSendResponse(
+    val ok: Boolean = false,
+    val account: String? = null,
+    val vpnRegion: String? = null,
+    val state: String? = null,
+    val reply: String? = null,
+    val replyText: String? = null,
+    val tokenLimited: Boolean = false,
+    val tokenLimitResetAt: String? = null,
+    val tokenLimitReason: String? = null,
+    val awaitingApproval: Boolean = false,
+    val approvalType: String? = null,
+    val approvalPrompt: String? = null,
+    val egressIp: String? = null,
+    val egressCountry: String? = null,
+    val latencyMs: Long? = null,
+    val error: String? = null,
+) {
+    val displayReply: String
+        get() = reply?.takeIf { it.isNotBlank() }
+            ?: replyText?.takeIf { it.isNotBlank() && it != "dispatched" }
+            ?: if (ok) "Wysłano do Muse" else (error ?: "Błąd wysyłki")
+}
+
+@Serializable
+data class MuseBroadcastResponse(
+    val ok: Boolean = false,
+    val total: Int = 0,
+    val succeeded: Int = 0,
+    val failed: Int = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseLoginStartResponse(
+    val ok: Boolean = false,
+    val account: String? = null,
+    val sessionId: String? = null,
+    val novncUrl: String? = null,
+    val expiresAt: String? = null,
+    val regionId: String? = null,
+    val egressIp: String? = null,
+    val egressCountry: String? = null,
+    val error: String? = null,
 )

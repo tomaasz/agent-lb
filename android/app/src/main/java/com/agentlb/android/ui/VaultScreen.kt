@@ -470,14 +470,22 @@ private fun VaultCandidateCard(
                 Button(onClick = onImport, enabled = enabled) {
                     Text(if (candidate.action == "update") "Zaktualizuj konto" else "Dodaj do puli")
                 }
-            } else if (candidate.action == "start_oauth" && candidate.provider in setOf("agy", "codex", "anthropic")) {
-                if (candidate.provider == "agy" && onStartOAuth != null) {
-                    Text("Zaloguj się u dostawcy na to samo konto.")
+            } else if (candidate.action in setOf("start_oauth", "start_muse_login") && candidate.provider in setOf("agy", "codex", "anthropic", "muse")) {
+                if ((candidate.provider == "agy" || candidate.provider == "muse") && onStartOAuth != null) {
+                    Text(
+                        if (candidate.provider == "muse") {
+                            "Zaloguj konto Muse ręcznie przez noVNC w zakładce „Muse”."
+                        } else {
+                            "Zaloguj się u dostawcy na to samo konto."
+                        },
+                    )
                     OutlinedButton(onClick = { onStartOAuth(candidate.provider) }, enabled = enabled) {
-                        Text("Przejdź do logowania")
+                        Text(if (candidate.provider == "muse") "Przejdź do Muse" else "Przejdź do logowania")
                     }
                 } else if (candidate.provider == "agy") {
                     Text("Zaloguj się na to samo konto w zakładce „AGY Google”.")
+                } else if (candidate.provider == "muse") {
+                    Text("Zaloguj konto Muse w zakładce „Muse” przez noVNC.")
                 } else {
                     Text("Dodaj to konto przez logowanie OAuth w panelu WWW serwera.")
                 }
@@ -503,7 +511,10 @@ private fun vaultError(failure: Exception): String {
 private fun vaultProviderName(provider: String): String = when (provider) {
     "anthropic" -> "Claude"
     "codex" -> "Codex"
+    "grok" -> "Grok"
+    "byok" -> "BYOK"
     "agy" -> "Google / AGY"
+    "muse" -> "Meta Muse"
     else -> "Nieznany dostawca"
 }
 
@@ -518,6 +529,7 @@ private fun vaultRecommendation(recommendation: String): String = when (recommen
     "recommended" -> "Warto dodać"
     "update_recommended" -> "Warto zaktualizować"
     "needs_oauth" -> "Wymaga logowania"
+    "needs_guided_login" -> "Wymaga logowania noVNC"
     "already_in_pool" -> "Już w puli"
     "quota_limited" -> "Limit zapytań"
     "invalid" -> "Nieprawidłowy wpis"
@@ -528,6 +540,7 @@ private fun vaultReason(reason: String): String? = when (reason) {
     "live_probe_passed" -> "Test u dostawcy przeszedł"
     "not_probed_yet" -> "Klucz nie został sprawdzony u dostawcy"
     "guided_oauth_required" -> "Dostawca wymaga logowania"
+    "guided_muse_login_required" -> "Wymaga ręcznego logowania Muse (noVNC)"
     "missing_access_token_oauth_required" -> "Brak tokenu dostępu"
     "replaces_unhealthy_pool_account" -> "Może zastąpić konto z błędem"
     "pool_account_needs_attention", "pool_account_needs_relogin" -> "Konto w puli wymaga uwagi"

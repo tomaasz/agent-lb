@@ -145,8 +145,10 @@ fun FleetScreen(
         val hasProblem = !acc.disabled && (acc.unavailable != null || acc.status == "error" || acc.status == "auth" || acc.deadRefreshToken || acc.needsRelogin)
         matchesQuery && (!onlyProblems || hasProblem)
     }
-    val claudeAccounts = filteredAccounts.filter { it.provider != "codex" }
+    val claudeAccounts = filteredAccounts.filter { it.provider == "anthropic" }
     val codexAccounts = filteredAccounts.filter { it.provider == "codex" }
+    val grokAccounts = filteredAccounts.filter { it.provider == "grok" }
+    val byokAccounts = filteredAccounts.filter { it.provider !in setOf("anthropic", "codex", "grok") }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -258,6 +260,48 @@ fun FleetScreen(
                     )
                 }
             }
+
+            if (grokAccounts.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    SectionHeader("GROK (XAI)", grokAccounts.size, AgentLbColors.AccentBlue)
+                }
+                items(grokAccounts, key = { "grok:${it.stableId}" }) { account ->
+                    PoolAccountCard(
+                        account = account,
+                        isActive = status?.currentByProvider?.grok == account.name,
+                        isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                        onTest = { onTestAccount(account) },
+                        onProbe = { onProbeAccount(account) },
+                        onToggle = { onToggleAccount(account) },
+                        onPromote = { onPromoteAccount(account) },
+                        onResetCb = { onResetCb(account) },
+                        onRelogin = { onStartRelogin(account) },
+                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
+                    )
+                }
+            }
+
+            if (byokAccounts.isNotEmpty()) {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    SectionHeader("BYOK / INNE", byokAccounts.size, AgentLbColors.WarningAmber)
+                }
+                items(byokAccounts, key = { "byok:${it.stableId}" }) { account ->
+                    PoolAccountCard(
+                        account = account,
+                        isActive = status?.currentByProvider?.byok == account.name,
+                        isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                        onTest = { onTestAccount(account) },
+                        onProbe = { onProbeAccount(account) },
+                        onToggle = { onToggleAccount(account) },
+                        onPromote = { onPromoteAccount(account) },
+                        onResetCb = { onResetCb(account) },
+                        onRelogin = { onStartRelogin(account) },
+                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
+                    )
+                }
+            }
         }
     }
 }
@@ -317,6 +361,23 @@ private fun FleetSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (status?.currentByProvider?.codex != null) AgentLbColors.HealthyGreen else AgentLbColors.ErrorRed,
             )
+            if (status?.accounts?.any { it.provider == "grok" } == true) {
+                Text(
+                    text = "Grok: ${status.currentByProvider?.grok ?: "brak dostępnego"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (status.currentByProvider?.grok != null) AgentLbColors.HealthyGreen else AgentLbColors.WarningAmber,
+                )
+            }
+            val museAccounts = if (state.muse?.enabled == true) state.muse.accounts else emptyList()
+            if (museAccounts.isNotEmpty()) {
+                val museEnabled = museAccounts.filter { it.enabled }
+                val museHealthy = museEnabled.count { it.state == "healthy" && it.hasSession && !it.awaitingApproval }
+                Text(
+                    text = "Muse: $museHealthy/${museEnabled.size} sprawnych",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (museHealthy > 0) AgentLbColors.HealthyGreen else AgentLbColors.WarningAmber,
+                )
+            }
             FleetCapacityBlock(state.fleetCapacity)
             state.promptCacheLine?.let { line ->
                 Text(

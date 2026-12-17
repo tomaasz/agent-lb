@@ -1,0 +1,274 @@
+package com.agentlb.android
+
+import com.agentlb.android.core.AccountError
+import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.AlertSeverity
+import com.agentlb.android.core.AlertsResponse
+import com.agentlb.android.core.FleetAlertEvaluator
+import com.agentlb.android.core.MuseAccount
+import com.agentlb.android.core.MuseAccountsResponse
+import com.agentlb.android.core.PoolAccount
+import com.agentlb.android.core.ServerAlertRule
+import com.agentlb.android.core.ServerConfig
+import com.agentlb.android.core.ServerProfile
+import com.agentlb.android.core.StatusResponse
+import com.agentlb.android.ui.formatMuseRelativeTime
+import com.agentlb.android.ui.museStateBadge
+import com.agentlb.android.widget.AgentLbWidgetProvider
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MuseSupportTest {
+
+    @Test
+    fun parsesMuseEndpointsAndUsesExpectedHttpMethodsAndPaths() = runTest {
+        val calls = mutableListOf<String>()
+        val api = AgentLbApiClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                assertEquals("admin-secret", req.header("x-api-key"))
+                val key = "${req.method} ${req.url.encodedPath}"
+                calls += key
+                val payload = when (key) {
+                    "GET /api/muse/accounts" -> """
+                        {
+                          "ok": true,
+                          "enabled": true,
+                          "transport": "browser-bridge",
+                          "defaultRegion": "direct",
+                          "regions": {
+                            "direct": {"regionId":"direct","label":"Direct","ok":true,"mode":"direct","country":"PL","ip":"203.0.113.10"}
+                          },
+                          "summary": {
+                            "total": 2, "enabled": 2, "healthy": 1, "tokenLimited": 0,
+                            "loginRequired": 0, "awaitingApproval": 1, "vpnUnavailable": 0
+                          },
+                          "accounts": [
+                            {
+                              "name": "muse-7",
+                              "email": "u7@example.com",
+                              "vpnRegion": "direct",
+                              "exchangeDir": "_akta_trans_exchange_muse-7",
+                              "enabled": true,
+                              "hasSession": true,
+                              "state": "healthy",
+                              "autoApproveDriveTools": true,
+                              "googleDriveConnected": true,
+                              "connectedApps": ["Dysk Google"],
+                              "usage": {
+                                "plan": "Plan bezpłatny",
+                                "weeklyUsedPct": 6,
+                                "weeklyResetsText": "24 gru",
+                                "additionalUsedPct": 0,
+                                "additionalRemainingText": "pozostało 4 mld tokenów",
+                                "additionalNeverExpires": true
+                              },
+                              "lastReplyAt": "2026-12-17T17:50:00.000Z",
+                              "lastReply": "Zakończono paczkę",
+                              "sendCount": 3
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                    "POST /api/muse/accounts" -> """{"ok":true,"account":{"name":"muse-9","enabled":true,"state":"login_required"}}"""
+                    "PATCH /api/muse/accounts/muse-7" -> {
+                        val buf = Buffer()
+                        checkNotNull(req.body).writeTo(buf)
+                        assertTrue(buf.readUtf8().contains("\"enabled\":false"))
+                        """{"ok":true,"account":{"name":"muse-7","enabled":false,"state":"disabled"}}"""
+                    }
+                    "DELETE /api/muse/accounts/muse-9" -> """{"ok":true,"deleted":"muse-9"}"""
+                    "POST /api/muse/accounts/muse-7/check" -> """{"ok":true,"probe":{"state":"healthy","googleDriveConnected":true,"usage":{"weeklyUsedPct":6}}}"""
+                    "POST /api/muse/check-all" -> """{"ok":true,"total":2,"succeeded":2,"failed":0}"""
+                    "POST /api/muse/accounts/muse-7/send" -> """{"ok":true,"account":"muse-7","state":"healthy","reply":"OK gotowe","latencyMs":1200}"""
+                    "POST /api/muse/send" -> """{"ok":true,"account":"muse-7","state":"healthy","reply":"Auto OK","latencyMs":900}"""
+                    "POST /api/muse/broadcast" -> """{"ok":true,"total":2,"succeeded":2,"failed":0}"""
+                    "POST /api/muse/accounts/muse-7/token-limit" -> """{"ok":true,"account":{"name":"muse-7","state":"token_limited"}}"""
+                    "POST /api/muse/accounts/muse-7/login-session" -> """{"ok":true,"account":"muse-7","sessionId":"sess-1","novncUrl":"http://100.87.39.48:6081/?token=abc","regionId":"direct"}"""
+                    "POST /api/muse/accounts/muse-7/login-session/complete" -> """{"ok":true,"account":{"name":"muse-7","hasSession":true,"state":"healthy"}}"""
+                    "POST /api/muse/accounts/muse-7/login-session/cancel" -> """{"ok":true}"""
+                    else -> error("Unexpected request: $key")
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody())
+                    .build()
+            }.build(),
+        )
+        val cfg = ServerConfig(
+            profiles = listOf(ServerProfile("p1", "Prod", "https://lb.example.test", "admin-secret")),
+            activeProfileId = "p1",
+        )
+
+        val fetched = api.fetchMuseAccounts(cfg)
+        assertTrue(fetched.enabled)
+        assertEquals("direct", fetched.defaultRegion)
+        assertEquals(1, fetched.accounts.size)
+        assertEquals(6, fetched.accounts.single().usage?.weeklyUsedPct)
+        assertEquals(true, fetched.accounts.single().googleDriveConnected)
+
+        val created = api.addMuseAccount(cfg, "muse-9", email = "m9@example.com", vpnRegion = "direct")
+        assertTrue(created.ok)
+        assertEquals("muse-9", created.account?.name)
+
+        val updated = api.updateMuseAccount(cfg, "muse-7", enabled = false)
+        assertTrue(updated.ok)
+        assertFalse(updated.account?.enabled ?: true)
+
+        val deleted = api.deleteMuseAccount(cfg, "muse-9")
+        assertTrue(deleted.ok)
+        assertEquals("muse-9", deleted.deleted)
+
+        val checked = api.checkMuseAccount(cfg, "muse-7")
+        assertTrue(checked.ok)
+        assertEquals(true, checked.probe?.googleDriveConnected)
+
+        val checkedAll = api.checkAllMuseAccounts(cfg)
+        assertEquals(2, checkedAll.succeeded)
+
+        val sentNamed = api.sendMuseMessage(cfg, "muse-7", "Test")
+        assertTrue(sentNamed.ok)
+        assertEquals("OK gotowe", sentNamed.displayReply)
+
+        val sentAuto = api.sendMuseMessage(cfg, null, "Test auto")
+        assertTrue(sentAuto.ok)
+        assertEquals("Auto OK", sentAuto.displayReply)
+
+        val bc = api.broadcastMuseMessage(cfg, "Check inbox")
+        assertEquals(2, bc.succeeded)
+
+        val limit = api.setMuseTokenLimit(cfg, "muse-7", "report", "manual")
+        assertTrue(limit.ok)
+
+        val login = api.startMuseLoginSession(cfg, "muse-7")
+        assertTrue(login.ok)
+        assertEquals("sess-1", login.sessionId)
+        assertTrue(AgentLbApiClient.isSafeTailscaleNoVncUrl(login.novncUrl))
+
+        assertTrue(api.completeMuseLoginSession(cfg, "muse-7", "sess-1").ok)
+        assertTrue(api.cancelMuseLoginSession(cfg, "muse-7", "sess-1").ok)
+
+        assertEquals(13, calls.size)
+    }
+
+    @Test
+    fun validatesTailscaleAndLanNoVncUrlsStrictly() {
+        assertTrue(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://100.87.39.48:6081/?token=abc123"))
+        assertTrue(AgentLbApiClient.isSafeTailscaleNoVncUrl("https://192.168.1.20:6081/?token=abc"))
+        assertTrue(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://10.0.0.5:6081/"))
+        assertTrue(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://172.16.0.4:6081/"))
+
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl(null))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl(""))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("https://evil.example.com/?token=abc"))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://8.8.8.8:6081/?token=abc"))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://100.128.0.1:6081/?token=abc"))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://user:pass@100.87.39.48:6081/"))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("javascript:alert(1)"))
+        assertFalse(AgentLbApiClient.isSafeTailscaleNoVncUrl("http://100.87.39.48:6081/\nfoo"))
+    }
+
+    @Test
+    fun inspectorPathAllowsGrokByokAndMuseProviders() {
+        assertEquals(
+            "/api/inspector/requests?limit=80&provider=grok",
+            AgentLbApiClient.buildInspectorRequestsPath(provider = "grok"),
+        )
+        assertEquals(
+            "/api/inspector/requests?limit=80&provider=byok",
+            AgentLbApiClient.buildInspectorRequestsPath(provider = "byok"),
+        )
+        assertEquals(
+            "/api/inspector/requests?limit=80&provider=muse",
+            AgentLbApiClient.buildInspectorRequestsPath(provider = "muse"),
+        )
+    }
+
+    @Test
+    fun evaluatesMuseAndGrokAlertsAndBuildsWidgetMuseSummary() {
+        val status = StatusResponse(
+            accounts = listOf(
+                PoolAccount(
+                    id = "g1",
+                    name = "grok-main",
+                    provider = "grok",
+                    status = "error",
+                    unavailable = "auth",
+                    lastError = AccountError(reason = "auth", status = 401, error = "Unauthorized"),
+                ),
+            ),
+        )
+        val muse = MuseAccountsResponse(
+            enabled = true,
+            accounts = listOf(
+                MuseAccount(name = "muse-1", enabled = false, hasSession = false, state = "disabled"),
+                MuseAccount(name = "muse-4", enabled = true, hasSession = true, state = "healthy"),
+                MuseAccount(name = "muse-5", enabled = true, hasSession = true, state = "awaiting_approval", awaitingApproval = true, approvalPrompt = "Needs approval"),
+                MuseAccount(name = "muse-6", enabled = true, hasSession = false, state = "login_required"),
+                MuseAccount(name = "muse-7", enabled = true, hasSession = true, state = "token_limited", tokenLimitReason = "Weekly 100%"),
+            ),
+        )
+        val serverAlerts = AlertsResponse(
+            ok = true,
+            firingCount = 1,
+            alerts = listOf(
+                ServerAlertRule(id = "muse_pool_exhausted", severity = "critical", firing = true, summary = "No healthy Muse"),
+            ),
+        )
+
+        val alerts = FleetAlertEvaluator.evaluate(status, null, serverAlerts = serverAlerts, muse = muse)
+        assertTrue(alerts.any { it.key == "pool:g1:auth" && it.title.startsWith("Grok:") })
+        assertTrue(alerts.any { it.key == "muse:muse-5:awaiting_approval" && it.severity == AlertSeverity.WARNING })
+        assertTrue(alerts.any { it.key == "muse:muse-6:login_required" && it.severity == AlertSeverity.CRITICAL })
+        assertTrue(alerts.any { it.key == "muse:muse-7:token_limited" && it.severity == AlertSeverity.WARNING })
+        assertTrue(alerts.any { it.key == "server:muse_pool_exhausted" && it.title.contains("Muse") })
+        assertFalse(alerts.any { it.key.contains("muse-1") })
+
+        val widget = AgentLbWidgetProvider.buildSnapshot(
+            serverName = "Prod",
+            status = status,
+            agy = null,
+            serverAlerts = serverAlerts,
+            muse = muse,
+        )
+        assertEquals("1/4 OK", widget.museSummary)
+        assertEquals(alerts.size, widget.alertCount)
+
+        val widgetNoMuse = AgentLbWidgetProvider.buildSnapshot(
+            serverName = "Prod",
+            status = StatusResponse(),
+            agy = null,
+            muse = MuseAccountsResponse(enabled = false, accounts = emptyList()),
+        )
+        assertNull(widgetNoMuse.museSummary)
+    }
+
+    @Test
+    fun formatsMuseBadgesAndRelativeReplyTime() {
+        assertEquals("Wyłączone", museStateBadge(MuseAccount(name = "m1", enabled = false, state = "disabled")).first)
+        assertEquals("Zalogowane", museStateBadge(MuseAccount(name = "m2", enabled = true, hasSession = true, state = "healthy")).first)
+        assertEquals("Zatwierdzenie", museStateBadge(MuseAccount(name = "m3", enabled = true, hasSession = true, state = "awaiting_approval", awaitingApproval = true)).first)
+        assertEquals("Limit tokenów", museStateBadge(MuseAccount(name = "m4", enabled = true, hasSession = true, state = "token_limited")).first)
+        assertEquals("Wymaga logowania", museStateBadge(MuseAccount(name = "m5", enabled = true, hasSession = false, state = "login_required")).first)
+
+        val nowMs = java.time.Instant.parse("2026-12-17T18:00:00Z").toEpochMilli()
+        val rel5m = formatMuseRelativeTime("2026-12-17T17:55:00Z", nowMs)
+        assertNotNull(rel5m)
+        assertTrue(rel5m!!.contains("5 min temu"))
+        assertNull(formatMuseRelativeTime(null, nowMs))
+        assertNull(formatMuseRelativeTime("invalid-date", nowMs))
+    }
+}

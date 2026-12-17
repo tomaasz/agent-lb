@@ -47,6 +47,8 @@ private enum class InspectorQuickFilter(val label: String) {
     FAILOVER("Failover"),
     CLAUDE("Claude"),
     CODEX("Codex"),
+    GROK("Grok"),
+    BYOK("BYOK"),
     AGY("AGY"),
 }
 
@@ -88,6 +90,8 @@ fun InspectorScreen(
                 InspectorQuickFilter.FAILOVER -> ev.hasFailover
                 InspectorQuickFilter.CLAUDE -> ev.provider.equals("anthropic", ignoreCase = true)
                 InspectorQuickFilter.CODEX -> ev.provider.equals("codex", ignoreCase = true)
+                InspectorQuickFilter.GROK -> ev.provider.equals("grok", ignoreCase = true)
+                InspectorQuickFilter.BYOK -> ev.provider.equals("byok", ignoreCase = true)
                 InspectorQuickFilter.AGY -> ev.provider.equals("agy", ignoreCase = true)
             }
             val matchesQuery = needle.isEmpty() ||

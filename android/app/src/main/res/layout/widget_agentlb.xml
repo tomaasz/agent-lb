@@ -80,6 +80,18 @@
         android:textSize="12sp" />
 
     <TextView
+        android:id="@+id/widget_muse"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="Muse: —"
+        android:textColor="#E6EDF3"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <TextView
         android:id="@+id/widget_capacity"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

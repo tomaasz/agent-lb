@@ -25,6 +25,7 @@ object FleetAlertEvaluator {
         agy: AgyAccountsResponse?,
         nowMs: Long = System.currentTimeMillis(),
         serverAlerts: AlertsResponse? = null,
+        muse: MuseAccountsResponse? = null,
     ): List<FleetAlert> {
         val alerts = mutableListOf<FleetAlert>()
         val seenKeys = mutableSetOf<String>()
@@ -36,7 +37,13 @@ object FleetAlertEvaluator {
 
         status?.accounts?.forEach { acc ->
             if (acc.disabled) return@forEach
-            val providerLabel = if (acc.provider == "codex") "Codex" else "Claude"
+            val providerLabel = when (acc.provider.lowercase()) {
+                "codex" -> "Codex"
+                "grok" -> "Grok"
+                "byok" -> "BYOK"
+                "anthropic" -> "Claude"
+                else -> acc.provider.replaceFirstChar { it.uppercaseChar() }
+            }
             val reason = acc.unavailable ?: acc.lastError?.reason
 
             when {
@@ -117,6 +124,54 @@ object FleetAlertEvaluator {
             }
         }
 
+        if (muse?.enabled == true) {
+            muse.accounts.forEach { acc ->
+                if (!acc.enabled) return@forEach
+                when {
+                    acc.state == "login_required" || !acc.hasSession -> {
+                        alerts += FleetAlert(
+                            key = "muse:${acc.name}:login_required",
+                            title = "Muse: wymagane logowanie (${acc.name})",
+                            body = acc.lastError ?: "Sesja Muse wygasła lub nie została zapisana — zaloguj ponownie przez noVNC.",
+                            severity = AlertSeverity.CRITICAL,
+                        )
+                    }
+                    acc.state == "awaiting_approval" || acc.awaitingApproval -> {
+                        alerts += FleetAlert(
+                            key = "muse:${acc.name}:awaiting_approval",
+                            title = "Muse: wymaga zatwierdzenia (${acc.name})",
+                            body = acc.approvalPrompt?.take(180) ?: "Muse oczekuje na zatwierdzenie akcji w wątku.",
+                            severity = AlertSeverity.WARNING,
+                        )
+                    }
+                    acc.state == "token_limited" -> {
+                        alerts += FleetAlert(
+                            key = "muse:${acc.name}:token_limited",
+                            title = "Muse: wyczerpany limit (${acc.name})",
+                            body = acc.tokenLimitReason ?: "Osiągnięto limit tokenów Muse — oczekiwanie na reset.",
+                            severity = AlertSeverity.WARNING,
+                        )
+                    }
+                    acc.state == "vpn_unavailable" -> {
+                        alerts += FleetAlert(
+                            key = "muse:${acc.name}:vpn_unavailable",
+                            title = "Muse: niedostępne połączenie (${acc.name})",
+                            body = acc.egress?.reason ?: "Region wyjściowy ${acc.vpnRegion} jest niedostępny.",
+                            severity = AlertSeverity.CRITICAL,
+                        )
+                    }
+                    acc.state == "error" -> {
+                        alerts += FleetAlert(
+                            key = "muse:${acc.name}:error",
+                            title = "Muse: błąd konta (${acc.name})",
+                            body = acc.lastError ?: "Ostatnie sprawdzenie lub wysyłka zakończyła się błędem.",
+                            severity = AlertSeverity.WARNING,
+                        )
+                    }
+                }
+            }
+        }
+
         alerts.forEach { seenKeys.add(it.key) }
 
         serverAlerts?.alerts?.forEach { rule ->
@@ -150,6 +205,9 @@ object FleetAlertEvaluator {
         "expiring_oauth_tokens" -> "Serwer: wygasające tokeny OAuth"
         "expiring_client_keys" -> "Serwer: wygasające klucze klientów"
         "client_budget_status" -> "Serwer: przekroczony lub bliski budżet USD"
+        "muse_us_vpn_down" -> "Serwer: niedostępny tunel Muse VPN"
+        "muse_login_required" -> "Serwer: konta Muse wymagają logowania"
+        "muse_pool_exhausted" -> "Serwer: pula Muse wyczerpana"
         else -> "Serwer: alert ($ruleId)"
     }
 

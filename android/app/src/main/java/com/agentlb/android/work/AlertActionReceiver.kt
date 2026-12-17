@@ -62,7 +62,11 @@ class AlertActionReceiver : BroadcastReceiver() {
                 "test" -> {
                     val account = api.fetchStatus(config).accounts.firstOrNull { it.stableId == accountId }
                         ?: throw AgentLbApiException(404, "missing")
-                    val model = if (account.provider == "codex") "gpt-5.6-sol" else "claude-haiku-4-5-20251001"
+                    val model = when (account.provider) {
+                        "codex" -> "gpt-5.6-sol"
+                        "anthropic" -> "claude-haiku-4-5-20251001"
+                        else -> null
+                    }
                     val res = api.sendTestChat(
                         config,
                         TestChatRequest(

@@ -47,6 +47,177 @@ class AgentLbApiClient(
         return json.decodeFromString(body)
     }
 
+    suspend fun fetchMuseAccounts(config: ServerConfig): MuseAccountsResponse {
+        val body = executeGet(config, "/api/muse/accounts")
+        return json.decodeFromString(body)
+    }
+
+    suspend fun addMuseAccount(
+        config: ServerConfig,
+        name: String,
+        email: String? = null,
+        vpnRegion: String? = null,
+        exchangeDir: String? = null,
+        autoApproveDriveTools: Boolean = true,
+    ): MuseAccountActionResponse {
+        val payload = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+            if (!email.isNullOrBlank()) put("email", JsonPrimitive(email.trim()))
+            if (!vpnRegion.isNullOrBlank()) put("vpnRegion", JsonPrimitive(vpnRegion.trim()))
+            if (!exchangeDir.isNullOrBlank()) put("exchangeDir", JsonPrimitive(exchangeDir.trim()))
+            put("autoApproveDriveTools", JsonPrimitive(autoApproveDriveTools))
+        }
+        val raw = executePost(config, "/api/muse/accounts", payload.toString(), timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun updateMuseAccount(
+        config: ServerConfig,
+        name: String,
+        email: String? = null,
+        clearEmail: Boolean = false,
+        enabled: Boolean? = null,
+        vpnRegion: String? = null,
+        exchangeDir: String? = null,
+        autoApproveDriveTools: Boolean? = null,
+    ): MuseAccountActionResponse {
+        val payload = buildJsonObject {
+            if (clearEmail) {
+                put("email", JsonNull)
+            } else if (email != null) {
+                put("email", JsonPrimitive(email.trim()))
+            }
+            if (enabled != null) put("enabled", JsonPrimitive(enabled))
+            if (!vpnRegion.isNullOrBlank()) put("vpnRegion", JsonPrimitive(vpnRegion.trim()))
+            if (exchangeDir != null) put("exchangeDir", JsonPrimitive(exchangeDir.trim()))
+            if (autoApproveDriveTools != null) put("autoApproveDriveTools", JsonPrimitive(autoApproveDriveTools))
+        }
+        val raw = executePatch(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}",
+            payload.toString(),
+            timeoutSeconds = 30,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteMuseAccount(config: ServerConfig, name: String): MuseAccountActionResponse {
+        val raw = executeDelete(config, "/api/muse/accounts/${encodePathSegment(name)}", timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun checkMuseAccount(
+        config: ServerConfig,
+        name: String,
+        includeUsage: Boolean = true,
+    ): MuseCheckResponse {
+        val payload = buildJsonObject {
+            put("includeUsage", JsonPrimitive(includeUsage))
+        }
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/check",
+            payload.toString(),
+            timeoutSeconds = 90,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun checkAllMuseAccounts(config: ServerConfig): MuseCheckAllResponse {
+        val raw = executePost(config, "/api/muse/check-all", "{}", timeoutSeconds = 240)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun sendMuseMessage(
+        config: ServerConfig,
+        accountName: String?,
+        prompt: String,
+    ): MuseSendResponse {
+        val payload = buildJsonObject {
+            put("prompt", JsonPrimitive(prompt.trim()))
+        }
+        val path = if (accountName.isNullOrBlank()) {
+            "/api/muse/send"
+        } else {
+            "/api/muse/accounts/${encodePathSegment(accountName)}/send"
+        }
+        val raw = executePost(config, path, payload.toString(), timeoutSeconds = 135)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun broadcastMuseMessage(
+        config: ServerConfig,
+        prompt: String,
+    ): MuseBroadcastResponse {
+        val payload = buildJsonObject {
+            put("prompt", JsonPrimitive(prompt.trim()))
+        }
+        val raw = executePost(config, "/api/muse/broadcast", payload.toString(), timeoutSeconds = 240)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun setMuseTokenLimit(
+        config: ServerConfig,
+        name: String,
+        action: String,
+        reason: String? = null,
+    ): MuseAccountActionResponse {
+        val payload = buildJsonObject {
+            put("action", JsonPrimitive(action))
+            if (!reason.isNullOrBlank()) put("reason", JsonPrimitive(reason.trim()))
+        }
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/token-limit",
+            payload.toString(),
+            timeoutSeconds = 30,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun startMuseLoginSession(config: ServerConfig, name: String): MuseLoginStartResponse {
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/login-session",
+            "{}",
+            timeoutSeconds = 120,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun completeMuseLoginSession(
+        config: ServerConfig,
+        name: String,
+        sessionId: String,
+    ): MuseAccountActionResponse {
+        val payload = buildJsonObject {
+            put("sessionId", JsonPrimitive(sessionId.trim()))
+        }
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/login-session/complete",
+            payload.toString(),
+            timeoutSeconds = 45,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun cancelMuseLoginSession(
+        config: ServerConfig,
+        name: String,
+        sessionId: String,
+    ): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("sessionId", JsonPrimitive(sessionId.trim()))
+        }
+        return postJson(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/login-session/cancel",
+            payload,
+            timeoutSeconds = 20,
+        )
+    }
+
     suspend fun fetchChatModels(config: ServerConfig): List<ChatModel> =
         json.decodeFromString<ChatModelCatalog>(executeAdminRequest(config, "/v1/models")).data
 
@@ -374,6 +545,54 @@ class AgentLbApiClient(
         executeRequest(client, req)
     }
 
+    private suspend fun executePatch(
+        config: ServerConfig,
+        path: String,
+        jsonBody: String,
+        timeoutSeconds: Long = 30,
+    ): String = withContext(Dispatchers.IO) {
+        val url = buildUrl(config.baseUrl, path)
+        val client = if (timeoutSeconds != 30L) {
+            httpClient.newBuilder()
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds + 10, TimeUnit.SECONDS)
+                .build()
+        } else {
+            httpClient
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("x-api-key", config.apiKey.trim())
+            .patch(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        executeRequest(client, req)
+    }
+
+    private suspend fun executeDelete(
+        config: ServerConfig,
+        path: String,
+        timeoutSeconds: Long = 30,
+    ): String = withContext(Dispatchers.IO) {
+        val url = buildUrl(config.baseUrl, path)
+        val client = if (timeoutSeconds != 30L) {
+            httpClient.newBuilder()
+                .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
+                .callTimeout(timeoutSeconds + 10, TimeUnit.SECONDS)
+                .build()
+        } else {
+            httpClient
+        }
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("x-api-key", config.apiKey.trim())
+            .delete()
+            .build()
+        executeRequest(client, req)
+    }
+
     private fun executeRequest(client: OkHttpClient, req: Request, includeRawError: Boolean = true): String {
         client.newCall(req).execute().use { res ->
             val body = res.body?.string().orEmpty()
@@ -433,7 +652,7 @@ class AgentLbApiClient(
                 params += "statusClass=$cleanStatusClass"
             }
             val cleanProvider = provider?.trim()?.lowercase()
-            if (cleanProvider != null && cleanProvider in setOf("anthropic", "codex", "agy")) {
+            if (cleanProvider != null && cleanProvider in setOf("anthropic", "codex", "agy", "grok", "byok", "muse")) {
                 params += "provider=$cleanProvider"
             }
             val cleanAccount = account?.trim().orEmpty()
@@ -472,6 +691,30 @@ class AgentLbApiClient(
                 } else {
                     host == "claude.ai" || host == "console.anthropic.com"
                 }
+            }.getOrDefault(false)
+        }
+
+        private fun encodePathSegment(raw: String): String =
+            URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
+
+        fun isSafeTailscaleNoVncUrl(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank() || rawUrl.length > 2048) return false
+            if (rawUrl.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '\\' }) return false
+            return runCatching {
+                val uri = java.net.URI(rawUrl)
+                val schemeOk = uri.scheme.equals("http", ignoreCase = true) ||
+                    uri.scheme.equals("https", ignoreCase = true)
+                if (!schemeOk || uri.userInfo != null) return@runCatching false
+                val host = uri.host?.trim()?.lowercase() ?: return@runCatching false
+                val octets = host.split('.')
+                if (octets.size != 4) return@runCatching false
+                val nums = octets.map { it.toIntOrNull() ?: return@runCatching false }
+                if (nums.any { it !in 0..255 }) return@runCatching false
+                // Tailscale CGNAT 100.64.0.0/10 or RFC1918 private LAN only
+                (nums[0] == 100 && nums[1] in 64..127) ||
+                    nums[0] == 10 ||
+                    (nums[0] == 172 && nums[1] in 16..31) ||
+                    (nums[0] == 192 && nums[1] == 168)
             }.getOrDefault(false)
         }
 

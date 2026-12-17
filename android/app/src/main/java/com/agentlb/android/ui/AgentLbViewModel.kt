@@ -21,6 +21,8 @@ import com.agentlb.android.core.promptCacheLine
 import com.agentlb.android.core.InspectorEvent
 import com.agentlb.android.core.InspectorAccountFilter
 import com.agentlb.android.core.InstallLaunchResult
+import com.agentlb.android.core.MuseAccount
+import com.agentlb.android.core.MuseAccountsResponse
 import com.agentlb.android.core.PoolAccount
 import com.agentlb.android.core.SecureCredentialStore
 import com.agentlb.android.core.ServerConfig
@@ -70,6 +72,16 @@ data class PoolReloginSession(
     val deadRefreshToken: Boolean,
 )
 
+data class MuseLoginSession(
+    val accountName: String,
+    val sessionId: String,
+    val novncUrl: String,
+    val expiresAt: String?,
+    val regionId: String?,
+    val egressIp: String?,
+    val egressCountry: String?,
+)
+
 data class UpdateUiState(
     val currentVersion: String = BuildConfig.VERSION_NAME,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
@@ -98,6 +110,7 @@ data class AgentLbUiState(
     val connectionError: String? = null,
     val status: StatusResponse? = null,
     val agy: AgyAccountsResponse? = null,
+    val muse: MuseAccountsResponse? = null,
     val serverAlerts: AlertsResponse? = null,
     val alerts: List<FleetAlert> = emptyList(),
     val fleetCapacity: FleetCapacity? = null,
@@ -116,6 +129,8 @@ data class AgentLbUiState(
     val isAgyLoginBusy: Boolean = false,
     val poolReloginSession: PoolReloginSession? = null,
     val isPoolReloginBusy: Boolean = false,
+    val museLoginSession: MuseLoginSession? = null,
+    val isMuseLoginBusy: Boolean = false,
     val connectSuccessSeq: Int = 0,
     val update: UpdateUiState = UpdateUiState(),
 )
@@ -206,18 +221,26 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val status = api.verifyConnection(candidate)
                 val agy = fetchOptional { api.fetchAgyAccounts(candidate) }
+                val muse = fetchOptional { api.fetchMuseAccounts(candidate) }
                 val serverAlerts = fetchOptional { api.fetchAlerts(candidate) }
                 inspectorJob?.cancel()
                 inspectorJob = null
                 store.saveConfig(candidate)
                 FleetMonitorWorker.syncSchedule(getApplication(), candidate.backgroundAlertsEnabled)
-                val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
+                val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts, muse = muse)
                 val prevKeys = store.loadAlertSnapshot(profile.id)
                 store.saveAlertSnapshot(
                     mergeAlertSnapshotKeys(alerts, prevKeys, serverAlerts != null),
                     profile.id,
                 )
-                AgentLbWidgetProvider.saveAndUpdate(getApplication(), candidate.serverName, status, agy, serverAlerts)
+                AgentLbWidgetProvider.saveAndUpdate(
+                    getApplication(),
+                    candidate.serverName,
+                    status,
+                    agy,
+                    serverAlerts,
+                    muse = muse,
+                )
                 chatJob?.cancel()
                 _uiState.update {
                     it.copy(
@@ -226,6 +249,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         connectionError = null,
                         status = status,
                         agy = agy,
+                        muse = muse,
                         serverAlerts = serverAlerts,
                         alerts = alerts,
                         inspectorEvents = emptyList(),
@@ -237,6 +261,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         isSendingChat = false,
                         agyLoginSession = null,
                         poolReloginSession = null,
+                        museLoginSession = null,
                         lastUpdatedMs = System.currentTimeMillis(),
                         connectSuccessSeq = it.connectSuccessSeq + 1,
                         snackbarMessage = "Połączono z ${profile.name}",
@@ -270,6 +295,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 config = updated,
                 status = null,
                 agy = null,
+                muse = null,
                 serverAlerts = null,
                 alerts = emptyList(),
                 inspectorEvents = emptyList(),
@@ -281,6 +307,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 isSendingChat = false,
                 agyLoginSession = null,
                 poolReloginSession = null,
+                museLoginSession = null,
                 connectionError = null,
                 snackbarMessage = "Przełączono na ${target.name}",
             )
@@ -313,6 +340,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 config = updated,
                 status = if (switched) null else it.status,
                 agy = if (switched) null else it.agy,
+                muse = if (switched) null else it.muse,
                 serverAlerts = if (switched) null else it.serverAlerts,
                 alerts = if (switched) emptyList() else it.alerts,
                 inspectorEvents = if (switched) emptyList() else it.inspectorEvents,
@@ -324,6 +352,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 isSendingChat = if (switched) false else it.isSendingChat,
                 agyLoginSession = if (switched) null else it.agyLoginSession,
                 poolReloginSession = if (switched) null else it.poolReloginSession,
+                museLoginSession = if (switched) null else it.museLoginSession,
                 snackbarMessage = "Usunięto profil serwera",
             )
         }
@@ -450,11 +479,12 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         try {
             val status = api.fetchStatus(config)
             val agy = fetchOptional { api.fetchAgyAccounts(config) }
+            val muse = fetchOptional { api.fetchMuseAccounts(config) }
             val serverAlerts = fetchOptional { api.fetchAlerts(config) }
             val capacity = fetchOptional { api.fetchFleetCapacity(config) }
             val cacheSummary = fetchOptional { api.fetchPromptCacheSummary(config) }
             if (_uiState.value.config.activeProfileId != config.activeProfileId) return
-            val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
+            val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts, muse = muse)
             val prevKeys = store.loadAlertSnapshot(config.activeProfileId)
             store.saveAlertSnapshot(
                 mergeAlertSnapshotKeys(alerts, prevKeys, serverAlerts != null),
@@ -468,6 +498,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 serverAlerts = serverAlerts,
                 capacity = capacity,
                 previous = previousSnapshot,
+                muse = muse,
             ).let { snapshot ->
                 if (capacity == null && previousSnapshot != null) {
                     snapshot.copy(updatedAtMs = previousSnapshot.updatedAtMs)
@@ -484,6 +515,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                     connectionError = null,
                     status = status,
                     agy = agy,
+                    muse = muse,
                     serverAlerts = serverAlerts,
                     alerts = alerts,
                     fleetCapacity = capacity ?: it.fleetCapacity,
@@ -563,7 +595,11 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
 
     fun testPoolAccount(account: PoolAccount) =
         runAccountAction("test:${account.stableId}") { cfg ->
-            val model = if (account.provider == "codex") "gpt-5.6-sol" else "claude-haiku-4-5-20251001"
+            val model = when (account.provider) {
+                "codex" -> "gpt-5.6-sol"
+                "anthropic" -> "claude-haiku-4-5-20251001"
+                else -> null
+            }
             val res = api.sendTestChat(
                 cfg,
                 TestChatRequest(
@@ -872,6 +908,210 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(poolReloginSession = null, isPoolReloginBusy = false) }
     }
 
+    fun addMuseAccount(
+        name: String,
+        email: String?,
+        vpnRegion: String?,
+        exchangeDir: String?,
+        autoApproveDriveTools: Boolean,
+    ) = runAccountAction("muse:add") { cfg ->
+        val res = api.addMuseAccount(
+            config = cfg,
+            name = name,
+            email = email,
+            vpnRegion = vpnRegion,
+            exchangeDir = exchangeDir,
+            autoApproveDriveTools = autoApproveDriveTools,
+        )
+        if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się dodać konta Muse")
+        "Dodano konto Muse: ${res.account?.name ?: name.trim()}"
+    }
+
+    fun toggleMuseEnabled(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val nextEnabled = !account.enabled
+            val res = api.updateMuseAccount(cfg, account.name, enabled = nextEnabled)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zmienić stanu konta Muse")
+            if (nextEnabled) "Włączono ${account.name}" else "Wyłączono ${account.name}"
+        }
+
+    fun toggleMuseAutoApprove(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val nextAuto = !account.autoApproveDriveTools
+            val res = api.updateMuseAccount(cfg, account.name, autoApproveDriveTools = nextAuto)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zmienić auto-zatwierdzania")
+            if (nextAuto) "Włączono Auto-GD dla ${account.name}" else "Wyłączono Auto-GD dla ${account.name}"
+        }
+
+    fun updateMuseEmail(account: MuseAccount, email: String) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val trimmed = email.trim()
+            val res = api.updateMuseAccount(
+                config = cfg,
+                name = account.name,
+                email = trimmed.takeIf { it.isNotEmpty() },
+                clearEmail = trimmed.isEmpty(),
+            )
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zapisać e-maila")
+            "Zaktualizowano e-mail dla ${account.name}"
+        }
+
+    fun deleteMuseAccount(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = api.deleteMuseAccount(cfg, account.name)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się usunąć konta Muse")
+            "Usunięto konto Muse: ${account.name}"
+        }
+
+    fun checkMuseAccount(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = api.checkMuseAccount(cfg, account.name, includeUsage = true)
+            val probe = res.probe
+            val gdText = when (probe?.googleDriveConnected) {
+                true -> "GD OK"
+                false -> "brak GD"
+                null -> "GD ?"
+            }
+            val pctText = probe?.usage?.weeklyUsedPct?.let { "$it%" } ?: "—"
+            if (res.ok) {
+                "${account.name}: ${probe?.state ?: "OK"} · $pctText · $gdText"
+            } else {
+                "${account.name}: ${res.error ?: res.detail ?: probe?.detail ?: "błąd sprawdzenia"}"
+            }
+        }
+
+    fun checkAllMuseAccounts() =
+        runAccountAction("muse:check-all") { cfg ->
+            val res = api.checkAllMuseAccounts(cfg)
+            "Sprawdzono Muse: ${res.succeeded}/${res.total} OK" +
+                if (res.failed > 0) " (${res.failed} błędów)" else ""
+        }
+
+    fun setMuseTokenLimit(account: MuseAccount, report: Boolean) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val action = if (report) "report" else "clear"
+            val res = api.setMuseTokenLimit(cfg, account.name, action = action)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zaktualizować limitu Muse")
+            if (report) "Zgłoszono limit tokenów dla ${account.name}" else "Wyczyszczono limit tokenów dla ${account.name}"
+        }
+
+    fun sendMusePrompt(accountName: String?, prompt: String) =
+        runAccountAction("muse:send:${accountName ?: "auto"}") { cfg ->
+            val res = api.sendMuseMessage(cfg, accountName, prompt)
+            val target = res.account ?: accountName ?: "auto"
+            if (res.ok) {
+                "$target: ${res.displayReply.take(140)}"
+            } else {
+                "$target: ${res.error ?: "błąd wysyłki"}"
+            }
+        }
+
+    fun broadcastMusePrompt(prompt: String) =
+        runAccountAction("muse:broadcast") { cfg ->
+            val res = api.broadcastMuseMessage(cfg, prompt)
+            "Broadcast Muse: ${res.succeeded}/${res.total} dostarczono" +
+                if (res.failed > 0) " (${res.failed} błędów)" else ""
+        }
+
+    fun startMuseLogin(account: MuseAccount) {
+        val config = _uiState.value.config
+        if (!config.isConfigured || _uiState.value.isMuseLoginBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMuseLoginBusy = true) }
+            try {
+                val res = api.startMuseLoginSession(config, account.name)
+                if (!res.ok || res.sessionId.isNullOrBlank() || !AgentLbApiClient.isSafeTailscaleNoVncUrl(res.novncUrl)) {
+                    throw IllegalStateException(res.error ?: "Nieprawidłowy lub niebezpieczny adres noVNC Tailscale")
+                }
+                if (_uiState.value.config.activeProfileId != config.activeProfileId) {
+                    runCatching { api.cancelMuseLoginSession(config, account.name, res.sessionId) }
+                    return@launch
+                }
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) {
+                        it
+                    } else {
+                        it.copy(
+                            isMuseLoginBusy = false,
+                            museLoginSession = MuseLoginSession(
+                                accountName = account.name,
+                                sessionId = res.sessionId,
+                                novncUrl = res.novncUrl!!,
+                                expiresAt = res.expiresAt,
+                                regionId = res.regionId,
+                                egressIp = res.egressIp,
+                                egressCountry = res.egressCountry,
+                            ),
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) {
+                        it
+                    } else {
+                        it.copy(
+                            isMuseLoginBusy = false,
+                            snackbarMessage = e.message ?: "Błąd uruchamiania noVNC dla ${account.name}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun completeMuseLogin() {
+        val config = _uiState.value.config
+        val session = _uiState.value.museLoginSession ?: return
+        if (!config.isConfigured || _uiState.value.isMuseLoginBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMuseLoginBusy = true) }
+            try {
+                val res = api.completeMuseLoginSession(config, session.accountName, session.sessionId)
+                if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zapisać sesji Muse")
+                if (_uiState.value.config.activeProfileId != config.activeProfileId) return@launch
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) {
+                        it
+                    } else {
+                        it.copy(
+                            isMuseLoginBusy = false,
+                            museLoginSession = null,
+                            snackbarMessage = "Zapisano sesję Muse: ${session.accountName}",
+                        )
+                    }
+                }
+                fetchSnapshot(config, showSpinner = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) {
+                        it
+                    } else {
+                        it.copy(
+                            isMuseLoginBusy = false,
+                            snackbarMessage = e.message ?: "Błąd zapisywania sesji Muse",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelMuseLogin() {
+        val config = _uiState.value.config
+        val session = _uiState.value.museLoginSession
+        _uiState.update { it.copy(museLoginSession = null, isMuseLoginBusy = false) }
+        if (config.isConfigured && session != null) {
+            viewModelScope.launch {
+                runCatching { api.cancelMuseLoginSession(config, session.accountName, session.sessionId) }
+            }
+        }
+    }
+
     fun sendChat(provider: String, account: String?, model: String?, effort: String?, message: String) {
         val config = _uiState.value.config
         val trimmed = message.trim()
@@ -880,31 +1120,46 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         chatJob = viewModelScope.launch {
             _uiState.update { it.copy(isSendingChat = true) }
             try {
-                val response = api.sendTestChat(
-                    config,
-                    TestChatRequest(
-                        provider = provider,
-                        account = account?.takeIf { it.isNotBlank() },
-                        model = model?.takeIf { it.isNotBlank() },
-                        message = trimmed,
-                        effort = effort,
-                    ),
-                )
-                val entry = ChatEntry(
-                    id = System.currentTimeMillis(),
-                    provider = response.provider ?: provider,
-                    accountLabel = response.account ?: account ?: "auto",
-                    modelLabel = response.model ?: model ?: "domyślny",
-                    prompt = trimmed,
-                    reply = if (response.ok) {
-                        response.reply.orEmpty().ifBlank { "(pusta odpowiedź)" }
-                    } else {
-                        response.error ?: "Błąd HTTP ${response.status ?: 500}"
-                    },
-                    ok = response.ok,
-                    durationMs = response.durationMs,
-                    totalTokens = response.usage?.totalTokens,
-                )
+                val entry = if (provider == "muse") {
+                    val res = api.sendMuseMessage(config, account?.takeIf { it.isNotBlank() }, trimmed)
+                    ChatEntry(
+                        id = System.currentTimeMillis(),
+                        provider = "muse",
+                        accountLabel = res.account ?: account ?: "auto",
+                        modelLabel = res.vpnRegion ?: "direct",
+                        prompt = trimmed,
+                        reply = res.displayReply,
+                        ok = res.ok,
+                        durationMs = res.latencyMs,
+                        totalTokens = null,
+                    )
+                } else {
+                    val response = api.sendTestChat(
+                        config,
+                        TestChatRequest(
+                            provider = provider,
+                            account = account?.takeIf { it.isNotBlank() },
+                            model = model?.takeIf { it.isNotBlank() },
+                            message = trimmed,
+                            effort = effort,
+                        ),
+                    )
+                    ChatEntry(
+                        id = System.currentTimeMillis(),
+                        provider = response.provider ?: provider,
+                        accountLabel = response.account ?: account ?: "auto",
+                        modelLabel = response.model ?: model ?: "domyślny",
+                        prompt = trimmed,
+                        reply = if (response.ok) {
+                            response.reply.orEmpty().ifBlank { "(pusta odpowiedź)" }
+                        } else {
+                            response.error ?: "Błąd HTTP ${response.status ?: 500}"
+                        },
+                        ok = response.ok,
+                        durationMs = response.durationMs,
+                        totalTokens = response.usage?.totalTokens,
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isSendingChat = false,

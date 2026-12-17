@@ -19,6 +19,7 @@ import com.agentlb.android.core.AlertsResponse
 import com.agentlb.android.core.CAPACITY_SEPARATOR_COLOR
 import com.agentlb.android.core.FleetAlertEvaluator
 import com.agentlb.android.core.FleetCapacity
+import com.agentlb.android.core.MuseAccountsResponse
 import com.agentlb.android.core.SecureCredentialStore
 import com.agentlb.android.core.StatusResponse
 import com.agentlb.android.core.WidgetSnapshot
@@ -58,18 +59,21 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
             serverAlerts: AlertsResponse? = null,
             capacity: FleetCapacity? = null,
             previous: WidgetSnapshot? = null,
+            muse: MuseAccountsResponse? = null,
         ): WidgetSnapshot {
-            val alerts = FleetAlertEvaluator.evaluate(status, agy, nowMs, serverAlerts)
+            val alerts = FleetAlertEvaluator.evaluate(status, agy, nowMs, serverAlerts, muse)
             val agyActive = agy?.accounts
                 ?.firstOrNull { it.enabled && !it.isRestricted && (it.pinned || it.usedBy.isNotEmpty()) }
                 ?.displayName
                 ?: agy?.accounts?.firstOrNull { it.enabled && !it.isRestricted }?.displayName
+            val museSummary = buildMuseSummary(muse)
             val kept = if (capacity == null) previous else null
             return WidgetSnapshot(
                 serverName = serverName.ifBlank { "Agent LB" },
                 claudeActive = status?.currentByProvider?.anthropic,
                 codexActive = status?.currentByProvider?.codex,
                 agyActive = agyActive,
+                museSummary = museSummary,
                 alertCount = alerts.size,
                 draining = status?.draining == true,
                 updatedAtMs = nowMs,
@@ -78,6 +82,15 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
                 remaining24hPct = capacity?.remaining24hPct ?: kept?.remaining24hPct,
                 enabledAccounts = capacity?.enabledAccounts ?: kept?.enabledAccounts ?: 0,
             )
+        }
+
+        private fun buildMuseSummary(muse: MuseAccountsResponse?): String? {
+            if (muse?.enabled != true) return null
+            val accounts = muse.accounts
+            if (accounts.isEmpty()) return null
+            val enabled = accounts.filter { it.enabled }
+            val healthy = enabled.count { it.state == "healthy" && it.hasSession && !it.awaitingApproval }
+            return "$healthy/${enabled.size} OK"
         }
 
         fun formatAlertBadge(count: Int): String = when {
@@ -95,6 +108,7 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
             serverAlerts: AlertsResponse? = null,
             capacity: FleetCapacity? = null,
             previous: WidgetSnapshot? = null,
+            muse: MuseAccountsResponse? = null,
         ) {
             val snapshot = buildSnapshot(
                 serverName,
@@ -103,6 +117,7 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
                 serverAlerts = serverAlerts,
                 capacity = capacity,
                 previous = previous,
+                muse = muse,
             )
             SecureCredentialStore(context).saveWidgetSnapshot(snapshot)
             updateAllWidgets(context, snapshot)
@@ -145,6 +160,7 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
                 views.setTextViewText(R.id.widget_alerts, "—")
                 views.setTextColor(R.id.widget_alerts, Color.parseColor("#8B949E"))
                 views.setTextViewText(R.id.widget_updated, "Dotknij ↻ aby pobrać stan")
+                views.setViewVisibility(R.id.widget_muse, View.GONE)
                 views.setViewVisibility(R.id.widget_capacity, View.GONE)
                 return views
             }
@@ -170,6 +186,12 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_claude, "Claude: ${snapshot.claudeActive ?: "brak"}")
             views.setTextViewText(R.id.widget_codex, "Codex: ${snapshot.codexActive ?: "brak"}")
             views.setTextViewText(R.id.widget_agy, "AGY: ${snapshot.agyActive ?: "brak"}")
+            if (!snapshot.museSummary.isNullOrBlank()) {
+                views.setViewVisibility(R.id.widget_muse, View.VISIBLE)
+                views.setTextViewText(R.id.widget_muse, "Muse: ${snapshot.museSummary}")
+            } else {
+                views.setViewVisibility(R.id.widget_muse, View.GONE)
+            }
             bindCapacityLine(context, views, snapshot)
 
             val footer = snapshot.errorText ?: if (snapshot.updatedAtMs > 0L) {

@@ -44,7 +44,14 @@ import com.agentlb.android.ui.theme.AgentLbColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
-private val chatProviders = mapOf("anthropic" to "Claude", "codex" to "Codex", "agy" to "AGY Gemini")
+private val chatProviders = mapOf(
+    "anthropic" to "Claude",
+    "codex" to "Codex",
+    "grok" to "Grok",
+    "byok" to "BYOK",
+    "agy" to "AGY Gemini",
+    "muse" to "Muse",
+)
 private const val CUSTOM_MODEL_OPTION = ""
 private val codexEfforts = mapOf(
     "" to "Domyślne",
@@ -90,7 +97,8 @@ fun TestChatScreen(
 ) {
     var preferredProvider by rememberSaveable { mutableStateOf("anthropic") }
     val provider = preferredProvider
-    val providerUnavailable = provider == "agy" && state.agy?.visible == false
+    val providerUnavailable = (provider == "agy" && state.agy?.visible == false) ||
+        (provider == "muse" && state.muse?.enabled == false)
     var targetAccount by rememberSaveable(provider) { mutableStateOf<String?>(null) }
     var modelId by rememberSaveable(provider) { mutableStateOf<String?>(null) }
     var customModel by rememberSaveable(provider) { mutableStateOf("") }
@@ -127,33 +135,52 @@ fun TestChatScreen(
         }
     }
 
-    val accounts = if (provider == "agy") {
-        val now = System.currentTimeMillis()
-        state.agy?.accounts.orEmpty().filter { it.id.isNotBlank() }.associate { account ->
-            val note = when {
-                !account.enabled -> "wyłączone"
-                account.isRestricted -> "błąd"
-                (account.quotaUntil ?: 0) > now -> "limit"
-                account.pinned -> "przypięte"
-                else -> null
+    val accounts = when (provider) {
+        "agy" -> {
+            val now = System.currentTimeMillis()
+            state.agy?.accounts.orEmpty().filter { it.id.isNotBlank() }.associate { account ->
+                val note = when {
+                    !account.enabled -> "wyłączone"
+                    account.isRestricted -> "błąd"
+                    (account.quotaUntil ?: 0) > now -> "limit"
+                    account.pinned -> "przypięte"
+                    else -> null
+                }
+                account.id to account.displayName.withNote(note)
             }
-            account.id to account.displayName.withNote(note)
         }
-    } else {
-        state.status?.accounts.orEmpty().filter { it.provider == provider && it.name.isNotBlank() }.associate { account ->
-            val note = when {
-                account.disabled -> "wyłączone"
-                account.unavailable in listOf("quota", "throttled", "upstream-rejected") -> "limit"
-                account.unavailable != null || account.status == "error" -> "błąd"
-                else -> null
+        "muse" -> {
+            state.muse?.accounts.orEmpty().filter { it.name.isNotBlank() }.associate { account ->
+                val note = when {
+                    !account.enabled -> "wyłączone"
+                    account.state == "token_limited" -> "limit"
+                    account.state == "awaiting_approval" || account.awaitingApproval -> "zatwierdzenie"
+                    account.state == "login_required" || !account.hasSession -> "logowanie"
+                    account.state != "healthy" -> "błąd"
+                    else -> account.usage?.weeklyUsedPct?.let { "$it%" }
+                }
+                account.name to account.name.withNote(note)
             }
-            account.name to account.name.withNote(note)
+        }
+        else -> {
+            state.status?.accounts.orEmpty().filter { it.provider == provider && it.name.isNotBlank() }.associate { account ->
+                val note = when {
+                    account.disabled -> "wyłączone"
+                    account.unavailable in listOf("quota", "throttled", "upstream-rejected") -> "limit"
+                    account.unavailable != null || account.status == "error" -> "błąd"
+                    else -> null
+                }
+                account.name to account.name.withNote(note)
+            }
         }
     }
-    val models = chatModelsFor(catalog, provider, state.agy, targetAccount).associateBy { it.id }
+    val models = if (provider == "muse") emptyMap() else chatModelsFor(catalog, provider, state.agy, targetAccount).associateBy { it.id }
     val accountUnavailable = targetAccount != null && targetAccount !in accounts
-    val modelUnavailable = modelId != null && modelId != CUSTOM_MODEL_OPTION && modelId !in models
-    val model = if (modelId == CUSTOM_MODEL_OPTION) customModel.trim() else modelId
+    val modelUnavailable = provider != "muse" && modelId != null && modelId != CUSTOM_MODEL_OPTION && modelId !in models
+    val model = if (provider == "muse") null else if (modelId == CUSTOM_MODEL_OPTION) customModel.trim() else modelId
+    val hasGrokAccounts = state.status?.accounts?.any { it.provider == "grok" } == true
+    val hasByokAccounts = state.status?.accounts?.any { it.provider == "byok" } == true
+    val hasMuseProvider = state.muse?.enabled == true || state.muse?.accounts?.isNotEmpty() == true
 
     LazyColumn(
         state = historyScroll,
@@ -165,7 +192,14 @@ fun TestChatScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chatProviders.forEach { (id, label) ->
-                        if (id != "agy" || state.agy?.visible != false) {
+                        val visible = when (id) {
+                            "agy" -> state.agy?.visible != false
+                            "grok" -> hasGrokAccounts || provider == "grok"
+                            "byok" -> hasByokAccounts || provider == "byok"
+                            "muse" -> hasMuseProvider || provider == "muse"
+                            else -> true
+                        }
+                        if (visible) {
                             FilterChip(
                                 selected = provider == id,
                                 onClick = { preferredProvider = id },
@@ -175,7 +209,13 @@ fun TestChatScreen(
                     }
                 }
                 if (providerUnavailable) {
-                    Text("AGY jest wyłączone na tym serwerze. Wybierz innego dostawcę.")
+                    Text(
+                        if (provider == "muse") {
+                            "Muse jest wyłączone na tym serwerze. Wybierz innego dostawcę."
+                        } else {
+                            "AGY jest wyłączone na tym serwerze. Wybierz innego dostawcę."
+                        },
+                    )
                 }
                 SelectionMenu(
                     label = "Konto",
@@ -186,41 +226,43 @@ fun TestChatScreen(
                     enabled = accounts.isNotEmpty() || targetAccount != null,
                     supportingText = if (accountUnavailable) "Wybrane konto jest niedostępne." else null,
                 )
-                SelectionMenu(
-                    label = "Model",
-                    selected = modelId,
-                    options = listOf(null) + models.keys + CUSTOM_MODEL_OPTION,
-                    optionLabel = { id ->
-                        when (id) {
-                            null -> "Domyślny"
-                            CUSTOM_MODEL_OPTION -> "Wpisz identyfikator modelu"
-                            else -> models[id]?.displayName ?: id
-                        }
-                    },
-                    onSelect = { modelId = it },
-                    supportingText = when {
-                        modelUnavailable && !isLoadingCatalog -> "Wybrany model jest niedostępny."
-                        models.isNotEmpty() -> null
-                        isLoadingCatalog -> "Pobieranie listy modeli…"
-                        catalogFailed -> "Nie udało się pobrać listy modeli."
-                        else -> "Serwer nie zwrócił modeli dla tego dostawcy."
-                    },
-                )
-                if (modelId == CUSTOM_MODEL_OPTION) {
-                    OutlinedTextField(
-                        value = customModel,
-                        onValueChange = { customModel = it },
-                        label = { Text("Identyfikator modelu") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
+                if (provider != "muse") {
+                    SelectionMenu(
+                        label = "Model",
+                        selected = modelId,
+                        options = listOf(null) + models.keys + CUSTOM_MODEL_OPTION,
+                        optionLabel = { id ->
+                            when (id) {
+                                null -> "Domyślny"
+                                CUSTOM_MODEL_OPTION -> "Wpisz identyfikator modelu"
+                                else -> models[id]?.displayName ?: id
+                            }
+                        },
+                        onSelect = { modelId = it },
+                        supportingText = when {
+                            modelUnavailable && !isLoadingCatalog -> "Wybrany model jest niedostępny."
+                            models.isNotEmpty() -> null
+                            isLoadingCatalog -> "Pobieranie listy modeli…"
+                            catalogFailed -> "Nie udało się pobrać listy modeli."
+                            else -> "Serwer nie zwrócił modeli dla tego dostawcy."
+                        },
                     )
-                }
-                if (catalogFailed) {
-                    TextButton(onClick = {
-                        isLoadingCatalog = true
-                        catalogFailed = false
-                        reload++
-                    }) { Text("Odśwież listę modeli") }
+                    if (modelId == CUSTOM_MODEL_OPTION) {
+                        OutlinedTextField(
+                            value = customModel,
+                            onValueChange = { customModel = it },
+                            label = { Text("Identyfikator modelu") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (catalogFailed) {
+                        TextButton(onClick = {
+                            isLoadingCatalog = true
+                            catalogFailed = false
+                            reload++
+                        }) { Text("Odśwież listę modeli") }
+                    }
                 }
                 if (provider == "codex") {
                     SelectionMenu(

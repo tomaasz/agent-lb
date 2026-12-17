@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material3.Badge
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.agentlb.android.core.AppUpdateManager
@@ -62,6 +64,7 @@ import com.agentlb.android.ui.theme.AgentLbColors
 private enum class AppTab(val label: String, val icon: ImageVector) {
     FLEET("Flota", Icons.Rounded.Dns),
     AGY("AGY", Icons.Rounded.AutoAwesome),
+    MUSE("Muse", Icons.Rounded.SmartToy),
     INSPECTOR("Logi", Icons.Rounded.Timeline),
     CHAT("Czat", Icons.Rounded.Chat),
     SETTINGS("Serwer", Icons.Rounded.Settings),
@@ -129,6 +132,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
     }
     val context = LocalContext.current
     val agyProblemCount = state.agy?.accounts?.count { it.enabled && it.isRestricted } ?: 0
+    val museProblemCount = state.muse?.accounts?.count { it.hasProblem } ?: 0
     val poolProblemCount = state.status?.accounts?.count {
         !it.disabled && (it.unavailable != null || it.status == "error" || it.status == "auth")
     } ?: 0
@@ -157,6 +161,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                             text = when (currentTab) {
                                 AppTab.FLEET -> "Agent LB · Flota"
                                 AppTab.AGY -> "Agent LB · AGY Google"
+                                AppTab.MUSE -> "Agent LB · Flota Muse"
                                 AppTab.INSPECTOR -> "Agent LB · Inspektor"
                                 AppTab.CHAT -> "Agent LB · Czat testowy"
                                 AppTab.SETTINGS -> when (settingsDestination) {
@@ -202,6 +207,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                     val badgeCount = when (tab) {
                         AppTab.FLEET -> poolProblemCount
                         AppTab.AGY -> agyProblemCount
+                        AppTab.MUSE -> museProblemCount
                         AppTab.INSPECTOR -> firingServerAlertsCount
                         AppTab.SETTINGS -> if (hasUpdateBadge) 1 else 0
                         else -> 0
@@ -209,6 +215,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                     val badgeColor = when (tab) {
                         AppTab.SETTINGS -> AgentLbColors.AccentBlue
                         AppTab.INSPECTOR -> AgentLbColors.WarningAmber
+                        AppTab.MUSE -> if (state.muse?.accounts?.any { it.enabled && (it.state == "login_required" || it.state == "vpn_unavailable") } == true) {
+                            AgentLbColors.ErrorRed
+                        } else {
+                            AgentLbColors.WarningAmber
+                        }
                         else -> AgentLbColors.ErrorRed
                     }
                     NavigationBarItem(
@@ -221,7 +232,14 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                             }
                             selectedTab = index
                         },
-                        label = { Text(tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         icon = {
                             if (badgeCount > 0) {
                                 BadgedBox(
@@ -296,6 +314,23 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         onClearHealth = vm::clearAgyHealth,
                         onOpenInspector = { id, name -> openInspector(id, name, "agy") },
                     )
+                    AppTab.MUSE -> MuseScreen(
+                        state = state,
+                        onRefresh = vm::refreshNow,
+                        onCheckAll = vm::checkAllMuseAccounts,
+                        onAddAccount = vm::addMuseAccount,
+                        onCheckAccount = vm::checkMuseAccount,
+                        onSendPrompt = vm::sendMusePrompt,
+                        onBroadcastPrompt = vm::broadcastMusePrompt,
+                        onStartLogin = vm::startMuseLogin,
+                        onCompleteLogin = vm::completeMuseLogin,
+                        onCancelLogin = vm::cancelMuseLogin,
+                        onToggleEnabled = vm::toggleMuseEnabled,
+                        onToggleAutoApprove = vm::toggleMuseAutoApprove,
+                        onUpdateEmail = vm::updateMuseEmail,
+                        onSetTokenLimit = vm::setMuseTokenLimit,
+                        onDeleteAccount = vm::deleteMuseAccount,
+                    )
                     AppTab.INSPECTOR -> InspectorScreen(
                         state = state,
                         onSelectAccount = vm::setInspectorAccountFilter,
@@ -347,6 +382,9 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                                     settingsDestination = SettingsDestination.HOME
                                     selectedTab = AppTab.AGY.ordinal
                                     vm.startAgyLogin()
+                                } else if (provider == "muse") {
+                                    settingsDestination = SettingsDestination.HOME
+                                    selectedTab = AppTab.MUSE.ordinal
                                 }
                             },
                         )

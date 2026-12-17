@@ -50,6 +50,13 @@ class FleetMonitorWorker(
             } catch (_: Exception) {
                 null
             }
+            val muse = try {
+                api.fetchMuseAccounts(config)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
             val serverAlerts = try {
                 api.fetchAlerts(config)
             } catch (e: CancellationException) {
@@ -64,7 +71,7 @@ class FleetMonitorWorker(
             } catch (_: Exception) {
                 null
             }
-            val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts)
+            val alerts = FleetAlertEvaluator.evaluate(status, agy, serverAlerts = serverAlerts, muse = muse)
             val profileId = config.activeProfileId
             if (!widgetOnly && config.backgroundAlertsEnabled) {
                 val previousKeys = store.loadAlertSnapshot(profileId)
@@ -95,6 +102,7 @@ class FleetMonitorWorker(
                 serverAlerts = serverAlerts,
                 capacity = capacity,
                 previous = previous,
+                muse = muse,
             ).let { snapshot ->
                 if (capacity == null && previous != null) snapshot.copy(updatedAtMs = previous.updatedAtMs) else snapshot
             }
