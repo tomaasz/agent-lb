@@ -460,6 +460,63 @@ async function handleSend(body) {
         };
       }
 
+      // If Muse is ALREADY paused on a pending "Needs approval" card (which blocks the composer),
+      // inspect the Approvals tab BEFORE trying to send: auto-approve strictly safe Drive moves if opted in,
+      // or surface `awaiting_approval` immediately for unsafe/manual prompts.
+      const autoApprovedActions = [];
+      let sawMuseWorking = false;
+      for (let pre = 0; pre < 2; pre++) {
+        const prePanelText = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
+          return (el?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+        }).catch(() => '');
+        if (!/\bneeds\s+approval\b/i.test(prePanelText)) break;
+        const preApprovalPanel = await inspectStatusPanelApprovals(page);
+        const preCheck = detectApprovalPrompt({
+          bodyText: preApprovalPanel.text,
+          visibleButtons: preApprovalPanel.buttons,
+          exchangeDir,
+          autoApproveDriveTools,
+        });
+        if (!preCheck.awaitingApproval) break;
+        if (preCheck.approvalType === 'ui' && preCheck.safeToAutoApprove && autoApproveDriveTools) {
+          const btn = preApprovalPanel.buttons.find((b) => b.index === preCheck.buttonIndex) || preApprovalPanel.buttons[0];
+          if (btn) {
+            await page.mouse.click(btn.x, btn.y);
+            autoApprovedActions.push({
+              at: new Date().toISOString(),
+              button: preCheck.buttonText,
+              prompt: sanitizeUiText(preCheck.approvalPrompt, 300),
+              exchangeDir,
+              outcome: 'approved_pre_send',
+            });
+            sawMuseWorking = true;
+            await page.waitForTimeout(2500);
+            continue;
+          }
+        }
+        const refreshedSessionBlob = await ctx.storageState().catch(() => null);
+        return {
+          status: 200,
+          data: {
+            ok: true,
+            state: 'awaiting_approval',
+            threadId: body.threadId || null,
+            reply: null,
+            replyText: 'awaiting_approval',
+            tokenLimited: false,
+            tokenLimitResetAt: null,
+            tokenLimitReason: null,
+            awaitingApproval: true,
+            approvalType: preCheck.approvalType,
+            approvalPrompt: preCheck.approvalPrompt,
+            autoApprovedActions,
+            loginRequired: false,
+            refreshedSessionBlob,
+          },
+        };
+      }
+
       const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ["textarea[aria-label='Message']", 'textarea'], 12000);
       if (!composer) {
         const textAgain = await getCleanVisibleText(page, 6000);
@@ -555,8 +612,6 @@ async function handleSend(body) {
       let latestReply = null;
       let prevReply = null;
       let stableTicks = 0;
-      let sawMuseWorking = false;
-      const autoApprovedActions = [];
       let pendingApproval = null;
 
       while (Date.now() < pollDeadline) {
