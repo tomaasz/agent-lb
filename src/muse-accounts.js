@@ -216,6 +216,7 @@ export class MuseAccountStore {
           approvalPrompt: typeof acc.approvalPrompt === 'string' ? acc.approvalPrompt.slice(0, 400) : null,
           approvalDetectedAt: typeof acc.approvalDetectedAt === 'string' ? acc.approvalDetectedAt : null,
           lastReply: typeof acc.lastReply === 'string' ? acc.lastReply.slice(0, 1000) : null,
+          lastReplyAt: typeof acc.lastReplyAt === 'string' ? acc.lastReplyAt : null,
           autoApprovalLog: Array.isArray(acc.autoApprovalLog) ? acc.autoApprovalLog.slice(-20) : [],
           lastActivityAt: acc.lastActivityAt || null,
           lastCheckedAt: acc.lastCheckedAt || null,
@@ -387,6 +388,7 @@ export class MuseAccountStore {
       approvalPrompt: null,
       approvalDetectedAt: null,
       lastReply: null,
+      lastReplyAt: null,
       autoApprovalLog: [],
       lastActivityAt: null,
       lastCheckedAt: null,
@@ -650,6 +652,7 @@ export class MuseAccountStore {
     }
     if (typeof outcome.reply === 'string' && outcome.reply.trim()) {
       acc.lastReply = outcome.reply.trim().slice(0, 1000);
+      acc.lastReplyAt = iso;
     }
     if (Array.isArray(outcome.autoApprovedActions) && outcome.autoApprovedActions.length > 0) {
       if (!Array.isArray(acc.autoApprovalLog)) acc.autoApprovalLog = [];
@@ -950,6 +953,7 @@ export class MuseAccountStore {
       approvalPrompt: acc.approvalPrompt || null,
       approvalDetectedAt: acc.approvalDetectedAt || null,
       lastReply: acc.lastReply || null,
+      lastReplyAt: acc.lastReplyAt || null,
       autoApprovalCount: Array.isArray(acc.autoApprovalLog) ? acc.autoApprovalLog.length : 0,
       lastAutoApprovalAt: Array.isArray(acc.autoApprovalLog) && acc.autoApprovalLog.length > 0
         ? acc.autoApprovalLog[acc.autoApprovalLog.length - 1].at

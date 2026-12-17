@@ -285,6 +285,7 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(m1.approvalType, 'ui');
     assert.equal(m1.autoApproveDriveTools, true);
     assert.equal(m1.autoApprovalCount, 1);
+    assert.equal(m1.lastReplyAt, '2026-12-17T12:00:00.000Z');
     assert.equal(store.getReadOnlySummary().awaitingApproval, 1);
     assert.equal(store.selectHealthyAccount().name, 'muse-2');
 

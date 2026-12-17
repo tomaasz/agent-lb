@@ -147,6 +147,28 @@ var museFleetModule = (function () {
       }
     }
 
+    function fmtReplyTimestamp(iso) {
+      if (!iso) return '';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        var diffMs = Math.max(0, Date.now() - d.getTime());
+        var diffMin = Math.floor(diffMs / 60000);
+        var rel;
+        if (diffMin < 1) rel = t('museJustNow');
+        else if (diffMin < 60) rel = t('museMinAgo').replace('{n}', String(diffMin));
+        else if (diffMin < 1440) rel = t('museHrAgo').replace('{n}', String(Math.floor(diffMin / 60)));
+        else rel = t('museDayAgo').replace('{n}', String(Math.floor(diffMin / 1440)));
+        var sameDay = d.toDateString() === new Date().toDateString();
+        var clock = sameDay
+          ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : (d.toLocaleDateString([], { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+        return clock + ' (' + rel + ')';
+      } catch (_e) {
+        return '';
+      }
+    }
+
     accounts.forEach(function (acc) {
       var cardCls = 'muse-card ' + (
         acc.state === 'healthy' ? 'is-logged-in'
@@ -177,6 +199,17 @@ var museFleetModule = (function () {
         sessLine = el('div', 'col-hint muse-session-missing', '✗ ' + t('museSessionMissing'));
       }
       card.appendChild(sessLine);
+
+      var replyIso = acc.lastReplyAt || (acc.lastReply ? acc.lastActivityAt : null);
+      if (replyIso) {
+        var replyRow = el('div', 'col-hint', t('museLastReplyLabel') + ': ' + fmtReplyTimestamp(replyIso));
+        if (acc.lastReply) {
+          replyRow.title = String(acc.lastReply).slice(0, 280);
+        }
+        card.appendChild(replyRow);
+      } else if (acc.hasSession) {
+        card.appendChild(el('div', 'col-hint', t('museLastReplyLabel') + ': ' + t('museLastReplyNone')));
+      }
 
       if (acc.exchangeDir || typeof acc.googleDriveConnected === 'boolean') {
         var gdRow = el('div', 'muse-gd-row');
