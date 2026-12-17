@@ -38,6 +38,7 @@ const DEFAULT_EGRESS_MODE = (process.env.MUSE_DEFAULT_EGRESS || 'direct').trim()
 const GLUETUN_CONTROL_URL = (process.env.MUSE_GLUETUN_CONTROL_URL || '').trim().replace(/\/+$/, '');
 const NOVNC_WEB_ROOT = process.env.NOVNC_WEB_ROOT || '/usr/share/novnc';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_CONCURRENT_HEADLESS = Math.max(1, Math.min(6, Number(process.env.MUSE_MAX_CONCURRENT_BROWSERS || 2)));
 
 const CHROMIUM_ARGS = [
   '--no-sandbox',
@@ -55,6 +56,24 @@ const regionMutexes = new Map();
 const cleanProxyCache = new Map();
 /** @type {any} */
 let activeLoginSession = null;
+let activeHeadlessCount = 0;
+/** @type {Array<() => void>} */
+const headlessWaiters = [];
+
+async function withHeadlessSlot(fn) {
+  const limit = () => (activeLoginSession ? 1 : MAX_CONCURRENT_HEADLESS);
+  while (activeHeadlessCount >= limit()) {
+    await new Promise((resolve) => headlessWaiters.push(resolve));
+  }
+  activeHeadlessCount += 1;
+  try {
+    return await fn();
+  } finally {
+    activeHeadlessCount = Math.max(0, activeHeadlessCount - 1);
+    const next = headlessWaiters.shift();
+    if (next) next();
+  }
+}
 
 /**
  * Gluetun v3's Go HTTP proxy replies to `CONNECT host:443` with
@@ -440,7 +459,7 @@ async function handleSend(body) {
     : null;
   const exchangeDir = typeof body.exchangeDir === 'string' && body.exchangeDir.trim() ? body.exchangeDir.trim() : null;
 
-  return withRegionMutex(mutexKey, async () => {
+  return withRegionMutex(mutexKey, () => withHeadlessSlot(async () => {
     const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
     const profileDir = createIsolatedAccountProfileDir(body.accountName, 'send');
     const launchOpts = {
@@ -831,7 +850,7 @@ async function handleSend(body) {
       await ctx.close().catch(() => {});
       rmSync(profileDir, { recursive: true, force: true });
     }
-  });
+  }));
 }
 
 async function getCleanVisibleText(page, maxLen = 6000) {
@@ -1002,7 +1021,7 @@ async function handleCheckSession(body) {
   }
   const regionId = String(body.regionId || 'direct');
   const mutexKey = egressMode === 'direct' ? `acct:${String(body.accountName || 'muse')}` : regionId;
-  return withRegionMutex(mutexKey, async () => {
+  return withRegionMutex(mutexKey, () => withHeadlessSlot(async () => {
     const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
     const profileDir = createIsolatedAccountProfileDir(body.accountName, 'check');
     const launchOpts = {
@@ -1129,15 +1148,21 @@ async function handleCheckSession(body) {
       await ctx.close().catch(() => {});
       rmSync(profileDir, { recursive: true, force: true });
     }
-  });
+  }));
 }
 
 async function teardownLoginSession() {
   const sess = activeLoginSession;
   if (!sess) return;
   activeLoginSession = null;
+  sess.cancelled = true;
   await sess.gate?.stop?.().catch(() => {});
-  await sess.context?.close?.().catch(() => {});
+  if (sess.context) {
+    await Promise.race([
+      sess.context.close().catch(() => {}),
+      new Promise((r) => setTimeout(r, 5000)),
+    ]);
+  }
   for (const proc of sess.procs || []) {
     try { proc.kill('SIGTERM'); } catch { /* ignore */ }
   }
@@ -1145,6 +1170,8 @@ async function teardownLoginSession() {
     rmSync(sess.profileDir, { recursive: true, force: true });
   }
   rmSync('/tmp/.X99-lock', { force: true });
+  const next = headlessWaiters.shift();
+  if (next) next();
 }
 
 function waitForTcpPort(port, timeoutMs = 5000) {
@@ -1183,7 +1210,6 @@ async function handleStartLoginSession(body) {
   const display = ':99';
   const profileDir = createIsolatedAccountProfileDir(body.accountName, 'login');
   const procs = [];
-  let context = null;
 
   try {
     rmSync('/tmp/.X99-lock', { force: true });
@@ -1213,12 +1239,6 @@ async function handleStartLoginSession(body) {
       launchOpts.proxy = { server: cleanProxy };
     }
 
-    context = await chromium.launchPersistentContext(profileDir, launchOpts);
-    await hydrateSessionIntoContext(context, body.sessionBlob);
-    const page = context.pages()[0] || await context.newPage();
-    // Navigate asynchronously so the Tailscale noVNC URL returns in ~2-3s without racing HTTP timeouts
-    page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
-
     const sessionId = randomBytes(16).toString('hex');
     const gate = await startNoVncGate({
       listenPort: novncPort,
@@ -1228,16 +1248,42 @@ async function handleStartLoginSession(body) {
       onExpire: () => { teardownLoginSession().catch(() => {}); },
     });
 
-    activeLoginSession = {
+    const sess = {
       sessionId,
       accountName: body.accountName,
-      context,
-      page,
+      context: null,
+      page: null,
       gate,
       procs,
       profileDir,
       expiresAt: gate.expiresAt,
+      cancelled: false,
+      launchError: null,
+      launchPromise: null,
     };
+    activeLoginSession = sess;
+
+    // Launch headed Chromium asynchronously onto :99 so POST /login-sessions returns
+    // the Tailscale noVNC URL in ~1.5s even when host CPU load is high.
+    sess.launchPromise = (async () => {
+      try {
+        const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
+        if (sess.cancelled || activeLoginSession !== sess) {
+          await ctx.close().catch(() => {});
+          rmSync(profileDir, { recursive: true, force: true });
+          return;
+        }
+        sess.context = ctx;
+        await hydrateSessionIntoContext(ctx, body.sessionBlob);
+        if (sess.cancelled || activeLoginSession !== sess) return;
+        const page = ctx.pages()[0] || await ctx.newPage();
+        sess.page = page;
+        page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
+      } catch (launchErr) {
+        sess.launchError = launchErr?.message || 'chromium_launch_failed';
+        console.error(`[muse-browser-bridge] login Chromium launch failed for ${body.accountName}:`, sess.launchError);
+      }
+    })();
 
     return {
       status: 200,
@@ -1249,7 +1295,6 @@ async function handleStartLoginSession(body) {
       },
     };
   } catch (err) {
-    if (context) await context.close().catch(() => {});
     for (const p of procs) {
       try { p.kill('SIGTERM'); } catch { /* ignore */ }
     }
@@ -1264,8 +1309,16 @@ async function handleCompleteLoginSession(sessionId) {
   }
   try {
     const sess = activeLoginSession;
+    if (!sess.context && sess.launchPromise) {
+      await sess.launchPromise;
+    }
+    if (!sess.context) {
+      const errMsg = sess.launchError || 'login_browser_not_ready';
+      await teardownLoginSession();
+      return { status: 500, data: { ok: false, error: errMsg } };
+    }
     const sessionBlob = await sess.context.storageState();
-    const url = sess.page.url();
+    const url = sess.page ? sess.page.url() : '';
     const threadMatch = url.match(/\/chat\/([a-zA-Z0-9_-]+)/);
     await teardownLoginSession();
     return {

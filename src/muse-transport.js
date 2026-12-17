@@ -327,7 +327,7 @@ export class BrowserBridgeTransport {
 
     const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/login-sessions', {
       secret: this._bridgeSecret(),
-      timeoutMs: 60_000,
+      timeoutMs: 120_000,
       body: {
         accountName: account.name,
         regionId,

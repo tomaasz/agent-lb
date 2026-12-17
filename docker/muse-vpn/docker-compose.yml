@@ -155,6 +155,7 @@ services:
       dockerfile: Dockerfile
     image: agent-lb-muse-browser-bridge:local
     container_name: muse-browser-bridge
+    init: true
     restart: unless-stopped
     networks:
       muse-vpn-net:
