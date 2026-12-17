@@ -297,6 +297,97 @@ export function createMuseControlHandler({
   }
 
   /**
+   * Probe a single account's live session, Muse Usage/Limits, and Google Drive connector.
+   *
+   * @param {string} accountName
+   * @param {{ includeUsage?: boolean }} [opts]
+   */
+  async function executeProbe(accountName, { includeUsage = true } = {}) {
+    const cfg = getMuseConfig();
+    const store = getMuseStore();
+    const vpnGuard = getMuseVpnGuard();
+    const transport = getMuseTransport();
+    const internal = store.getInternalAccount(accountName);
+    if (!internal) {
+      return { status: 404, body: { ok: false, error: `Muse account "${accountName}" not found` } };
+    }
+    if (!internal.sessionBlob) {
+      return { status: 409, body: { ok: false, error: 'muse_login_required', account: accountName } };
+    }
+    try {
+      await vpnGuard.assertUsEgress(internal.vpnRegion);
+    } catch (err) {
+      if (err instanceof MuseUsVpnUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: MUSE_US_VPN_ERROR_CODE,
+            region: err.regionId || internal.vpnRegion,
+            reason: err.reason,
+          },
+        };
+      }
+      throw err;
+    }
+
+    try {
+      const probe = await transport.checkSession({
+        account: internal,
+        sessionBlob: internal.sessionBlob,
+        includeUsage,
+      });
+      const updated = await store.recordProbeResult(accountName, probe);
+      const vpnSnapshot = vpnGuard.statusSnapshot();
+      const publicWithEgress = store.getPublic(accountName, { vpnStatusByRegion: vpnSnapshot }) || updated;
+
+      if (probe.state === 'token_limited') {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'report',
+          source: 'agent-lb',
+        }).catch(() => {});
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: probe.state !== 'error',
+          account: publicWithEgress,
+          probe: {
+            state: probe.state || 'error',
+            detail: probe.detail || null,
+            usage: probe.usage || null,
+            googleDriveConnected: typeof probe.connectors?.googleDriveConnected === 'boolean'
+              ? probe.connectors.googleDriveConnected
+              : null,
+            connectedApps: Array.isArray(probe.connectors?.connectedApps) ? probe.connectors.connectedApps : [],
+            egressIp: probe.egressIp || null,
+            egressCountry: probe.egressCountry || 'US',
+          },
+        },
+      };
+    } catch (err) {
+      if (err instanceof MuseUsVpnUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: MUSE_US_VPN_ERROR_CODE,
+            region: err.regionId || internal.vpnRegion,
+            reason: err.reason,
+          },
+        };
+      }
+      return {
+        status: 502,
+        body: { ok: false, error: 'muse_probe_failed', detail: err?.message || 'probe_failed', account: accountName },
+      };
+    }
+  }
+
+  /**
    * Main route dispatcher for `/api/muse/*`.
    *
    * @param {{
@@ -310,7 +401,7 @@ export function createMuseControlHandler({
    * }} ctx
    * @returns {Promise<boolean>}
    */
-  return async function handleMuseControl({
+  async function handleMuseControl({
     req,
     res,
     normApiPath,
@@ -550,6 +641,65 @@ export function createMuseControlHandler({
       return true;
     }
 
+    // 4b. POST /api/muse/accounts/:name/check (Admin or Operator: live usage/limits + Google Drive check)
+    const checkNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/check$/);
+    if (req.method === 'POST' && checkNamedMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session probe' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(checkNamedMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      let includeUsage = true;
+      try {
+        const body = await parseJsonObject(req, 4 * 1024);
+        if (body.includeUsage === false) includeUsage = false;
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
+        return true;
+      }
+      const out = await executeProbe(name, { includeUsage });
+      sendJson(res, out.status, out.body);
+      return true;
+    }
+
+    // 4c. POST /api/muse/check-all (Admin or Operator: sequential live usage/limits + Google Drive check)
+    if (req.method === 'POST' && normApiPath === '/api/muse/check-all') {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session probe' });
+        return true;
+      }
+      const allAccounts = store.listPublic();
+      const candidates = allAccounts.filter((a) => a.enabled && a.hasSession);
+      const results = [];
+      for (const acc of candidates) {
+        const out = await executeProbe(acc.name, { includeUsage: true });
+        results.push({
+          account: acc.name,
+          status: out.status,
+          ok: Boolean(out.body?.ok),
+          state: out.body?.probe?.state || out.body?.account?.state || null,
+          error: out.body?.error || null,
+          usage: out.body?.probe?.usage || null,
+          googleDriveConnected: out.body?.probe?.googleDriveConnected ?? null,
+        });
+      }
+      const succeeded = results.filter((r) => r.ok).length;
+      sendJson(res, 200, {
+        ok: candidates.length === 0 || succeeded > 0,
+        total: candidates.length,
+        succeeded,
+        failed: results.length - succeeded,
+        results,
+      });
+      return true;
+    }
+
     // 5. POST /api/muse/accounts/:name/send
     const sendNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/send$/);
     if (req.method === 'POST' && sendNamedMatch) {
@@ -712,5 +862,12 @@ export function createMuseControlHandler({
 
     sendJson(res, 404, { ok: false, error: 'unknown muse endpoint' });
     return true;
+  }
+
+  handleMuseControl.hasActiveLoginSession = () => {
+    pruneExpiredLoginSessions();
+    return loginSessions.size > 0;
   };
+  handleMuseControl.probeAccount = (name, opts) => executeProbe(name, opts);
+  return handleMuseControl;
 }

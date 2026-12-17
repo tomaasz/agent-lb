@@ -883,6 +883,15 @@
   .muse-session-missing { color: var(--warn); }
   .muse-account-email { font-size: var(--fs-xs); color: var(--heading); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
   .muse-account-email.is-unset { color: var(--dim); font-weight: var(--fw-regular); }
+  .muse-usage-box { margin-top: 2px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); background: var(--card); border: 1px solid var(--line-subtle); display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); }
+  .muse-usage-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-1); color: var(--text); }
+  .muse-usage-bar { width: 100%; height: 6px; border-radius: 999px; background: var(--line-subtle); overflow: hidden; }
+  .muse-usage-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+  .muse-usage-fill.is-ok { background: var(--ok); }
+  .muse-usage-fill.is-warn { background: var(--warn); }
+  .muse-usage-fill.is-bad { background: var(--bad); }
+  .muse-usage-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1); color: var(--dim); font-size: 11px; }
+  .muse-gd-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); }
   .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
   .muse-login-banner { margin-bottom: var(--space-2); padding: var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-subtle); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }

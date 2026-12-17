@@ -177,4 +177,77 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     await assert.rejects(() => store.updateAccount('muse-1', { label: 'Mutated' }), /Missing Muse encryption key/i);
     assert.equal(store.getPublic('muse-1').label, 'Original');
   });
+
+  it('persists scraped usage & Google Drive connector, prioritizes lower usage, and auto-recovers 100% limit', async () => {
+    const { store, storagePath, encryptionKeyPath } = makeStore();
+    await store.addAccount({ name: 'muse-1', vpnRegion: 'us-east' });
+    await store.addAccount({ name: 'muse-2', vpnRegion: 'us-central' });
+    await store.saveSession('muse-1', { cookies: [{ name: 's', value: '1' }] });
+    await store.saveSession('muse-2', { cookies: [{ name: 's', value: '2' }] });
+
+    await store.recordProbeResult('muse-1', {
+      state: 'healthy',
+      usage: {
+        plan: 'Free plan',
+        weeklyUsedPct: 82,
+        weeklyResetsText: 'Dec 23',
+        additionalUsedPct: 0,
+        additionalRemainingText: '4B tokens left',
+        additionalNeverExpires: true,
+      },
+      connectors: {
+        googleDriveConnected: true,
+        connectedApps: ['Google Drive', 'Fever'],
+      },
+    });
+    await store.recordProbeResult('muse-2', {
+      state: 'healthy',
+      usage: {
+        plan: 'Free plan',
+        weeklyUsedPct: 12,
+        weeklyResetsText: 'Dec 23',
+        additionalUsedPct: 0,
+        additionalRemainingText: '4B tokens left',
+      },
+      connectors: {
+        googleDriveConnected: false,
+        connectedApps: ['Fever'],
+      },
+    });
+
+    // Lower weeklyUsedPct (muse-2 at 12%) beats muse-1 (82%)
+    const best = store.selectHealthyAccount();
+    assert.equal(best.name, 'muse-2');
+
+    // Persists across reload
+    const reloaded = new MuseAccountStore({
+      storagePath,
+      encryptionKeyPath,
+      regions: ['us-east', 'us-central', 'us-west'],
+      defaultRegion: 'us-east',
+    });
+    const m1 = reloaded.getPublic('muse-1');
+    assert.equal(m1.usage.weeklyUsedPct, 82);
+    assert.equal(m1.usage.weeklyResetsText, 'Dec 23');
+    assert.equal(m1.usage.additionalRemainingText, '4B tokens left');
+    assert.equal(m1.googleDriveConnected, true);
+    assert.deepEqual(m1.connectedApps, ['Google Drive', 'Fever']);
+    assert.equal(reloaded.getReadOnlySummary().googleDriveConnected, 1);
+
+    // 100% weekly + 100% additional marks account token_limited; dropping below 100% recovers it
+    await reloaded.recordProbeResult('muse-2', {
+      state: 'token_limited',
+      detail: 'muse_usage_100pct',
+      usage: { plan: 'Free plan', weeklyUsedPct: 100, additionalUsedPct: 100 },
+    });
+    assert.equal(reloaded.getPublic('muse-2').state, 'token_limited');
+    assert.equal(reloaded.selectHealthyAccount().name, 'muse-1');
+
+    await reloaded.recordProbeResult('muse-2', {
+      state: 'healthy',
+      usage: { plan: 'Free plan', weeklyUsedPct: 0, additionalUsedPct: 0 },
+    });
+    assert.equal(reloaded.getPublic('muse-2').state, 'healthy');
+    assert.equal(reloaded.selectHealthyAccount().name, 'muse-2');
+  });
 });

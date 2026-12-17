@@ -321,6 +321,17 @@ export function sanitizeMuseForViewer(payload) {
     tokenLimitReportedAt: a.tokenLimitReportedAt || null,
     tokenLimitResetAt: a.tokenLimitResetAt || null,
     lastActivityAt: a.lastActivityAt || null,
+    usage: a.usage
+      ? {
+          plan: a.usage.plan || null,
+          weeklyUsedPct: typeof a.usage.weeklyUsedPct === 'number' ? a.usage.weeklyUsedPct : null,
+          weeklyResetsText: a.usage.weeklyResetsText || null,
+          additionalUsedPct: typeof a.usage.additionalUsedPct === 'number' ? a.usage.additionalUsedPct : null,
+          additionalRemainingText: a.usage.additionalRemainingText || null,
+          checkedAt: a.usage.checkedAt || null,
+        }
+      : null,
+    googleDriveConnected: typeof a.googleDriveConnected === 'boolean' ? a.googleDriveConnected : null,
     egress: a.egress
       ? { ok: Boolean(a.egress.ok), country: a.egress.country || null, stale: Boolean(a.egress.stale) }
       : null,

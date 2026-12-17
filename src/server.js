@@ -658,6 +658,42 @@ export function createProxyServer(
     ...(hooks.museSleep ? { sleep: hooks.museSleep } : {}),
     ...(hooks.museSyncToAkta ? { syncToAkta: hooks.museSyncToAkta } : {}),
   });
+  /** @type {ReturnType<typeof setInterval> | null} */
+  let museUsageTimer = null;
+  let museUsageProbeRunning = false;
+  const runMusePeriodicUsageProbe = async () => {
+    if (museUsageProbeRunning) return;
+    if (!resolveMuseConfig().enabled) return;
+    if (handleMuseControl.hasActiveLoginSession?.()) return;
+    museUsageProbeRunning = true;
+    try {
+      const accounts = museStore.listPublic();
+      for (const acc of accounts) {
+        if (!resolveMuseConfig().enabled) break;
+        if (handleMuseControl.hasActiveLoginSession?.()) break;
+        if (!acc.enabled || !acc.hasSession) continue;
+        await handleMuseControl.probeAccount(acc.name, { includeUsage: true }).catch(() => {});
+      }
+    } finally {
+      museUsageProbeRunning = false;
+    }
+  };
+  const startMuseUsageTimer = () => {
+    if (museUsageTimer || hooks.museVpnGuard || hooks.museTransport) return;
+    museUsageTimer = setInterval(() => {
+      runMusePeriodicUsageProbe().catch(() => {});
+    }, 20 * 60_000);
+    museUsageTimer.unref?.();
+  };
+  const stopMuseUsageTimer = () => {
+    if (museUsageTimer) {
+      clearInterval(museUsageTimer);
+      museUsageTimer = null;
+    }
+  };
+  if (museConfig.enabled && !hooks.museVpnGuard && !hooks.museTransport) {
+    startMuseUsageTimer();
+  }
   const alertEngine = new AlertEngine({
     getMetrics: () => metricsFor(config),
     getAccountManager: () => accountManager,
@@ -6115,8 +6151,10 @@ export function createProxyServer(
       if (museConfig.enabled) {
         museVpnGuard?.start?.();
         museVpnGuard?.probeAllRegions?.({ forceRefresh: true })?.catch?.(() => {});
+        startMuseUsageTimer();
       } else {
         museVpnGuard?.stop?.();
+        stopMuseUsageTimer();
       }
     }
   };
@@ -6134,6 +6172,7 @@ export function createProxyServer(
     requestInspector.closeAll();
     alertNotifier.stop();
     museVpnGuard?.stop?.();
+    stopMuseUsageTimer();
     agyPool?.stopAll();
     agyChecks?.stop?.();
     Promise.resolve()

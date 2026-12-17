@@ -98,6 +98,28 @@ async function startTestServer({ vpnHealthy = true, rateLimitPerAccountRpm = 6, 
       };
     },
     async cancelLoginSession() {},
+    async checkSession({ account }) {
+      const vpn = await vpnGuard.assertUsEgress(account.vpnRegion);
+      const isExhausted = account.name === 'muse-2';
+      return {
+        state: isExhausted ? 'token_limited' : 'healthy',
+        detail: isExhausted ? 'muse_usage_100pct' : 'ok',
+        usage: {
+          plan: 'Free plan',
+          weeklyUsedPct: isExhausted ? 100 : 15,
+          weeklyResetsText: 'Dec 23',
+          additionalUsedPct: isExhausted ? 100 : 0,
+          additionalRemainingText: isExhausted ? '0 left' : '4B tokens left',
+          additionalNeverExpires: true,
+        },
+        connectors: {
+          googleDriveConnected: account.name === 'muse-1',
+          connectedApps: account.name === 'muse-1' ? ['Google Drive', 'Fever'] : ['Fever'],
+        },
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+      };
+    },
   };
 
   const opUser = { username: 'op1', role: 'operator', passwordHash: operatorHash, enabled: true, sessionEpoch: 1 };
@@ -371,6 +393,83 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
         body: JSON.stringify({ sessionId: 'nonexistent-sid' }),
       });
       assert.equal(rUnknownComplete.status, 404);
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('probes Muse usage & Google Drive via /check and /check-all with strict RBAC and viewer redaction', async () => {
+    const env = await startTestServer();
+    try {
+      // Station client key and viewer cannot invoke /check or /check-all (403)
+      const rClientCheck = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rClientCheck.status, 403);
+
+      const rViewerCheck = await fetch(`${env.baseUrl}/api/muse/check-all`, {
+        method: 'POST',
+        headers: { cookie: env.viewerCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rViewerCheck.status, 403);
+
+      // Account without session -> 409 muse_login_required
+      const rNoSess = await fetch(`${env.baseUrl}/api/muse/accounts/muse-3/check`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rNoSess.status, 409);
+
+      // Operator probes muse-1 -> persists usage (15%) & Google Drive connected
+      const rCheck1 = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rCheck1.status, 200);
+      const j1 = await rCheck1.json();
+      assert.equal(j1.ok, true);
+      assert.equal(j1.account.usage.weeklyUsedPct, 15);
+      assert.equal(j1.account.usage.additionalRemainingText, '4B tokens left');
+      assert.equal(j1.account.googleDriveConnected, true);
+
+      // /check-all probes muse-1 and muse-2 (skips muse-3 without session) and syncs muse-2 token_limited
+      const rAll = await fetch(`${env.baseUrl}/api/muse/check-all`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rAll.status, 200);
+      const jAll = await rAll.json();
+      assert.equal(jAll.total, 2);
+      assert.equal(jAll.succeeded, 2);
+      assert.equal(env.museStore.getPublic('muse-2').state, 'token_limited');
+      assert.ok(env.aktaSyncLog.some((x) => x.workerName === 'muse-2' && x.action === 'report'));
+
+      // Viewer sees anonymized usage % & googleDriveConnected, zero email / exchangeDir / connectedApps
+      const rViewerGet = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { cookie: env.viewerCookie },
+      });
+      assert.equal(rViewerGet.status, 200);
+      const jv = await rViewerGet.json();
+      assert.equal(jv.accounts[0].usage.weeklyUsedPct, 15);
+      assert.equal(jv.accounts[0].googleDriveConnected, true);
+      assert.equal(jv.accounts[0].email, null);
+      assert.equal(jv.accounts[0].connectedApps, undefined);
+
+      // Fail-closed 503 when US VPN is down
+      env.setVpnUp(false);
+      const r503 = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(r503.status, 503);
+      assert.equal((await r503.json()).error, 'muse_us_vpn_unavailable');
     } finally {
       await env.close();
     }

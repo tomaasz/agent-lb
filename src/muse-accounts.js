@@ -93,6 +93,62 @@ function normalizeBatchPrefix(raw, name) {
   return s;
 }
 
+/**
+ * Sanitize optional Muse Usage/Quota snapshot scraped from Settings -> General -> Usage.
+ *
+ * @param {any} raw
+ */
+function normalizeUsageSnapshot(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const clampPct = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return null;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  };
+  const cleanStr = (v, max) => {
+    if (typeof v !== 'string') return null;
+    const s = v.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, max);
+    return s || null;
+  };
+  const weeklyUsedPct = clampPct(raw.weeklyUsedPct);
+  const additionalUsedPct = clampPct(raw.additionalUsedPct);
+  const plan = cleanStr(raw.plan, 48);
+  if (weeklyUsedPct === null && additionalUsedPct === null && !plan) return null;
+  return {
+    plan,
+    weeklyUsedPct,
+    weeklyResetsText: cleanStr(raw.weeklyResetsText, 40),
+    additionalUsedPct,
+    additionalRemainingText: cleanStr(raw.additionalRemainingText, 64),
+    additionalNeverExpires: Boolean(raw.additionalNeverExpires),
+    checkedAt: cleanStr(raw.checkedAt, 40),
+  };
+}
+
+/**
+ * Sanitize optional list of connected app names from Settings -> Connectors -> Connected.
+ *
+ * @param {any} raw
+ * @returns {string[]}
+ */
+function normalizeConnectedApps(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 48);
+    if (!clean) continue;
+    const k = clean.toLowerCase();
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 export class MuseAccountStore {
   /**
    * @param {{
@@ -160,6 +216,10 @@ export class MuseAccountStore {
           consecutiveFailures: Number(acc.consecutiveFailures) || 0,
           sendCount: Number(acc.sendCount) || 0,
           sessionUpdatedAt: acc.sessionUpdatedAt || null,
+          usage: normalizeUsageSnapshot(acc.usage),
+          googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
+          connectedApps: normalizeConnectedApps(acc.connectedApps),
+          connectorsCheckedAt: typeof acc.connectorsCheckedAt === 'string' ? acc.connectorsCheckedAt : null,
           createdAt: acc.createdAt || new Date(this._now()).toISOString(),
           sessionBlob: acc.sessionBlob || null,
         });
@@ -226,6 +286,14 @@ export class MuseAccountStore {
     }
     if (!acc.sessionBlob || acc.state === 'login_required') return 'login_required';
     if (acc.state === 'token_limited') return 'token_limited';
+    if (
+      acc.usage
+      && typeof acc.usage.weeklyUsedPct === 'number'
+      && acc.usage.weeklyUsedPct >= 100
+      && (acc.usage.additionalUsedPct === null || acc.usage.additionalUsedPct >= 100)
+    ) {
+      return 'token_limited';
+    }
     if (vpnStatusByRegion) {
       const reg = vpnStatusByRegion[acc.vpnRegion];
       if (!reg || !reg.ok || reg.country !== 'US') {
@@ -304,6 +372,10 @@ export class MuseAccountStore {
       consecutiveFailures: 0,
       sendCount: 0,
       sessionUpdatedAt: null,
+      usage: null,
+      googleDriveConnected: null,
+      connectedApps: [],
+      connectorsCheckedAt: null,
       createdAt: new Date(this._now()).toISOString(),
       sessionBlob: null,
     };
@@ -561,6 +633,88 @@ export class MuseAccountStore {
     return this.toPublicView(acc);
   }
 
+  /**
+   * Persist live session probe results (auth state, Muse Usage limits, Google Drive connector).
+   *
+   * @param {string} rawName
+   * @param {{
+   *   state?: string,
+   *   detail?: string | null,
+   *   usage?: any,
+   *   connectors?: { googleDriveConnected?: boolean, connectedApps?: string[], checkedAt?: string } | null,
+   *   refreshedSessionBlob?: any,
+   * }} probe
+   */
+  async recordProbeResult(rawName, probe) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) return null;
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.lastCheckedAt = iso;
+
+    if (probe?.refreshedSessionBlob && typeof probe.refreshedSessionBlob === 'object') {
+      acc.sessionBlob = structuredClone(probe.refreshedSessionBlob);
+      acc.sessionUpdatedAt = iso;
+    }
+
+    const normUsage = normalizeUsageSnapshot(probe?.usage);
+    if (normUsage) {
+      if (!normUsage.checkedAt) normUsage.checkedAt = iso;
+      acc.usage = normUsage;
+    }
+
+    if (probe?.connectors && typeof probe.connectors === 'object') {
+      if (typeof probe.connectors.googleDriveConnected === 'boolean') {
+        acc.googleDriveConnected = probe.connectors.googleDriveConnected;
+      }
+      if (Array.isArray(probe.connectors.connectedApps)) {
+        acc.connectedApps = normalizeConnectedApps(probe.connectors.connectedApps);
+      }
+      acc.connectorsCheckedAt = typeof probe.connectors.checkedAt === 'string' && probe.connectors.checkedAt
+        ? probe.connectors.checkedAt.slice(0, 40)
+        : iso;
+    }
+
+    if (probe?.state === 'login_required') {
+      acc.state = 'login_required';
+      acc.lastError = probe.detail ? String(probe.detail).slice(0, 160) : 'login_required';
+      acc.consecutiveFailures += 1;
+    } else if (probe?.state === 'token_limited') {
+      acc.state = 'token_limited';
+      acc.tokenLimitReportedAt = acc.tokenLimitReportedAt || iso;
+      acc.tokenLimitReason = probe.detail ? String(probe.detail).slice(0, 160) : 'muse_usage_100pct';
+    } else if (probe?.state === 'healthy') {
+      const hasCapacityByUsage = Boolean(
+        normUsage
+        && (
+          (typeof normUsage.weeklyUsedPct === 'number' && normUsage.weeklyUsedPct < 100)
+          || (typeof normUsage.additionalUsedPct === 'number' && normUsage.additionalUsedPct < 100)
+        ),
+      );
+      if (acc.state === 'token_limited' && (acc.tokenLimitReason === 'muse_usage_100pct' || hasCapacityByUsage)) {
+        acc.state = 'healthy';
+        acc.tokenLimitReportedAt = null;
+        acc.tokenLimitResetAt = null;
+        acc.tokenLimitReason = null;
+      } else if (acc.state !== 'token_limited') {
+        acc.state = 'healthy';
+      }
+      acc.lastError = null;
+      acc.consecutiveFailures = 0;
+    } else if (probe?.state === 'error') {
+      acc.lastError = probe.detail ? String(probe.detail).slice(0, 160) : 'probe_failed';
+    }
+
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
   /** @param {string} name */
   beginInflight(name) {
     this._activeLoads.set(name, (this._activeLoads.get(name) || 0) + 1);
@@ -602,6 +756,12 @@ export class MuseAccountStore {
     eligible.sort((a, b) => {
       const loadDiff = (this._activeLoads.get(a.name) || 0) - (this._activeLoads.get(b.name) || 0);
       if (loadDiff !== 0) return loadDiff;
+      const aUsage = typeof a.usage?.weeklyUsedPct === 'number' ? a.usage.weeklyUsedPct : null;
+      const bUsage = typeof b.usage?.weeklyUsedPct === 'number' ? b.usage.weeklyUsedPct : null;
+      if (aUsage !== null || bUsage !== null) {
+        const usageDiff = (aUsage ?? 50) - (bUsage ?? 50);
+        if (usageDiff !== 0) return usageDiff;
+      }
       const aTime = a.lastActivityAt ? Date.parse(a.lastActivityAt) : 0;
       const bTime = b.lastActivityAt ? Date.parse(b.lastActivityAt) : 0;
       if (aTime !== bTime) return aTime - bTime;
@@ -675,6 +835,10 @@ export class MuseAccountStore {
       consecutiveFailures: acc.consecutiveFailures,
       sendCount: acc.sendCount,
       sessionUpdatedAt: acc.sessionUpdatedAt,
+      usage: acc.usage ? { ...acc.usage } : null,
+      googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
+      connectedApps: Array.isArray(acc.connectedApps) ? [...acc.connectedApps] : [],
+      connectorsCheckedAt: acc.connectorsCheckedAt || null,
       createdAt: acc.createdAt,
       egress: reg
         ? {
@@ -721,10 +885,12 @@ export class MuseAccountStore {
     let tokenLimited = 0;
     let loginRequired = 0;
     let vpnUnavailable = 0;
+    let googleDriveConnected = 0;
     for (const acc of this._accounts.values()) {
       total += 1;
       if (!acc.enabled) continue;
       enabled += 1;
+      if (acc.googleDriveConnected === true) googleDriveConnected += 1;
       const st = this._effectiveState(acc, vpnStatusByRegion);
       if (st === 'healthy') healthy += 1;
       else if (st === 'token_limited') tokenLimited += 1;
@@ -741,6 +907,7 @@ export class MuseAccountStore {
       tokenLimited,
       loginRequired,
       vpnUnavailable,
+      googleDriveConnected,
       vpnTotalRegions,
       vpnHealthyRegions,
     };

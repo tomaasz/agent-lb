@@ -219,18 +219,19 @@ export class BrowserBridgeTransport {
   }
 
   /**
-   * Check whether a stored session is still authenticated without sending a prompt.
+   * Check whether a stored session is still authenticated without sending a prompt,
+   * optionally scraping Muse Usage/Limits and Connected Integrations (Google Drive).
    *
-   * @param {{ account: any, sessionBlob: any }} params
+   * @param {{ account: any, sessionBlob: any, includeUsage?: boolean }} params
    */
-  async checkSession({ account, sessionBlob }) {
+  async checkSession({ account, sessionBlob, includeUsage = true }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
     const region = this._regionConfig(regionId);
-    await this._vpnGuard.assertUsEgress(regionId);
+    const vpn = await this._vpnGuard.assertUsEgress(regionId);
 
     const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/check-session', {
       secret: this._bridgeSecret(),
-      timeoutMs: 30_000,
+      timeoutMs: 75_000,
       body: {
         accountName: account.name,
         regionId,
@@ -238,15 +239,32 @@ export class BrowserBridgeTransport {
         timezone: region.timezone || 'America/New_York',
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         sessionBlob,
+        includeUsage: includeUsage !== false,
       },
     });
+    if (res.status === 503 && res.json?.error === 'muse_us_vpn_unavailable') {
+      await this._vpnGuard.verifyRegion(regionId, { forceRefresh: true }).catch(() => {});
+      throw new MuseUsVpnUnavailableError(
+        `US VPN egress rejected by muse-browser-bridge for region "${regionId}" (${res.json?.reason || 'bridge_503'})`,
+        {
+          regionId,
+          reason: res.json?.reason || 'bridge_us_vpn_unavailable',
+          country: res.json?.country ?? null,
+          ip: res.json?.ip ?? null,
+        },
+      );
+    }
     if (res.status !== 200 || !res.json) {
       return { state: 'error', detail: res.json?.error || `bridge_http_${res.status || 0}` };
     }
     return {
       state: res.json.state || 'error',
       detail: res.json.detail || null,
+      usage: res.json.usage && typeof res.json.usage === 'object' ? res.json.usage : null,
+      connectors: res.json.connectors && typeof res.json.connectors === 'object' ? res.json.connectors : null,
       refreshedSessionBlob: res.json.refreshedSessionBlob || null,
+      egressIp: vpn.ip,
+      egressCountry: vpn.country,
     };
   }
 

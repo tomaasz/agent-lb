@@ -326,6 +326,157 @@ async function handleSend(body) {
   });
 }
 
+async function getCleanVisibleText(page, maxLen = 6000) {
+  return page.evaluate((limit) => {
+    const body = document.body;
+    if (!body) return '';
+    const clone = body.cloneNode(true);
+    clone.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
+    return (clone.textContent || '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  }, maxLen).catch(() => '');
+}
+
+function parseUsageSection(usageText, bars) {
+  const safeText = String(usageText || '');
+  const list = Array.isArray(bars) ? bars : [];
+  const primaryBar = list.find((b) => b && !/additional/i.test(String(b.label || ''))) || list[0] || null;
+  const additionalBar = list.find((b) => b && /additional/i.test(String(b.label || ''))) || null;
+
+  const parsePct = (bar) => {
+    if (!bar) return null;
+    const now = Number(bar.now);
+    const max = Number(bar.max || 100);
+    if (!Number.isFinite(now) || !Number.isFinite(max) || max <= 0) return null;
+    return Math.max(0, Math.min(100, Math.round((now / max) * 100)));
+  };
+
+  let weeklyUsedPct = parsePct(primaryBar);
+  if (weeklyUsedPct === null) {
+    const m = safeText.match(/Weekly limit[\s\S]{0,80}?(\d{1,3})%\s*used/i);
+    if (m) weeklyUsedPct = Math.max(0, Math.min(100, Number(m[1])));
+  }
+
+  let additionalUsedPct = parsePct(additionalBar);
+  if (additionalUsedPct === null) {
+    const m = safeText.match(/Additional tokens[\s\S]{0,80}?(\d{1,3})%\s*used/i);
+    if (m) additionalUsedPct = Math.max(0, Math.min(100, Number(m[1])));
+  }
+
+  const planMatch = safeText.match(/\b((?:Free|Plus|Pro|Max|Team|Enterprise)\s+plan)\b/i);
+  const plan = primaryBar?.label
+    ? String(primaryBar.label).trim().slice(0, 48)
+    : (planMatch ? planMatch[1].trim().slice(0, 48) : null);
+
+  const resetMatch = safeText.match(/Weekly limit resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
+    || safeText.match(/resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i);
+  const weeklyResetsText = resetMatch ? resetMatch[1].trim().slice(0, 40) : null;
+
+  const remMatch = safeText.match(/Additional tokens[\s\S]{0,120}?\(([^)]{1,64})\)/i);
+  const additionalRemainingText = remMatch ? remMatch[1].trim().slice(0, 64) : null;
+  const additionalNeverExpires = /Additional tokens[\s\S]{0,60}?Never expires/i.test(safeText);
+
+  if (weeklyUsedPct === null && additionalUsedPct === null && !plan) {
+    return null;
+  }
+  return {
+    plan,
+    weeklyUsedPct,
+    weeklyResetsText,
+    additionalUsedPct,
+    additionalRemainingText,
+    additionalNeverExpires,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+function parseConnectedApps(connectedText) {
+  const safe = String(connectedText || '');
+  const idx = safe.indexOf('Connected');
+  const tail = idx >= 0 ? safe.slice(idx + 'Connected'.length) : safe;
+  const apps = [];
+  const seen = new Set();
+  for (const part of tail.split(/\b(?:View|Manage|Disconnect|Connect)\b/g)) {
+    const cleaned = part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').trim();
+    if (!cleaned || cleaned.length > 48 || /^Available$/i.test(cleaned)) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    apps.push(cleaned);
+    if (apps.length >= 20) break;
+  }
+  return {
+    googleDriveConnected: /\bGoogle Drive\b/i.test(tail),
+    connectedApps: apps,
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+async function scrapeUsageAndConnectors(page) {
+  let usage = null;
+  let connectors = null;
+  try {
+    const gear = page.locator('button[aria-label="Settings"]').first();
+    if (!(await gear.isVisible({ timeout: 5000 }).catch(() => false))) {
+      return { usage, connectors };
+    }
+    await gear.click();
+    await page.waitForTimeout(800);
+    const settingsItem = page.getByText('Settings', { exact: true }).last();
+    if (await settingsItem.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await settingsItem.click();
+    } else {
+      await page.keyboard.press('Control+,');
+    }
+    const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
+    await dlg.waitFor({ state: 'visible', timeout: 5000 });
+
+    const usageBtn = dlg.getByText('Usage', { exact: true }).first();
+    if (await usageBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await usageBtn.click();
+      await page.waitForTimeout(1500);
+      const rawUsage = await page.evaluate(() => {
+        const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+        if (!d) return { text: '', bars: [] };
+        const c = d.cloneNode(true);
+        c.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
+        const txt = (c.textContent || '').replace(/\s+/g, ' ').trim();
+        const uIdx = txt.indexOf('Usage');
+        const bars = Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
+          label: el.getAttribute('aria-label') || '',
+          now: el.getAttribute('aria-valuenow'),
+          max: el.getAttribute('aria-valuemax') || '100',
+        }));
+        return { text: uIdx >= 0 ? txt.slice(uIdx, uIdx + 600) : txt.slice(0, 600), bars };
+      }).catch(() => ({ text: '', bars: [] }));
+      usage = parseUsageSection(rawUsage.text, rawUsage.bars);
+    }
+
+    const connTab = dlg.getByText('Connectors', { exact: true }).first();
+    if (await connTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await connTab.click();
+      await page.waitForTimeout(1000);
+      const connectedTab = dlg.getByText('Connected', { exact: true }).first();
+      if (await connectedTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+        await connectedTab.click();
+        await page.waitForTimeout(1200);
+        const connText = await page.evaluate(() => {
+          const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+          if (!d) return '';
+          const c = d.cloneNode(true);
+          c.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
+          return (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1500);
+        }).catch(() => '');
+        connectors = parseConnectedApps(connText);
+      }
+    }
+
+    await page.keyboard.press('Escape').catch(() => {});
+  } catch {
+    // Non-fatal: keep partial results if UI layout changes
+  }
+  return { usage, connectors };
+}
+
 async function handleCheckSession(body) {
   const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
   if (!vpn.ok) {
@@ -337,17 +488,47 @@ async function handleCheckSession(body) {
     try {
       const ctx = await browser.newContext(await contextOptions(body));
       const page = await ctx.newPage();
-      await page.goto(SELECTORS.chatUrl || 'https://muse.ai/chat', { waitUntil: 'domcontentloaded', timeout: 25000 });
-      await page.waitForTimeout(1500);
-      const txt = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
-      if (looksLikeLoginRequired(page.url(), txt)) {
+      const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
+      await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      const txt = await getCleanVisibleText(page, 4000);
+      if (looksLikeLoginRequired(page.url(), txt) || /\bmuse is disconnected\b/i.test(txt)) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
-      if (looksLikeTokenLimited(txt)) {
-        return { status: 200, data: { state: 'token_limited', detail: 'token_limit_banner' } };
-      }
+      const includeUsage = body.includeUsage !== false;
+      const { usage, connectors } = includeUsage
+        ? await scrapeUsageAndConnectors(page)
+        : { usage: null, connectors: null };
+
+      const exhaustedByUsage = Boolean(
+        usage
+        && typeof usage.weeklyUsedPct === 'number'
+        && usage.weeklyUsedPct >= 100
+        && (usage.additionalUsedPct === null || usage.additionalUsedPct >= 100),
+      );
       const refreshedSessionBlob = await ctx.storageState();
-      return { status: 200, data: { state: 'healthy', refreshedSessionBlob } };
+      if (looksLikeTokenLimited(txt) || exhaustedByUsage) {
+        return {
+          status: 200,
+          data: {
+            state: 'token_limited',
+            detail: exhaustedByUsage ? 'muse_usage_100pct' : 'token_limit_banner',
+            usage,
+            connectors,
+            refreshedSessionBlob,
+          },
+        };
+      }
+      return {
+        status: 200,
+        data: {
+          state: 'healthy',
+          detail: 'ok',
+          usage,
+          connectors,
+          refreshedSessionBlob,
+        },
+      };
     } finally {
       await browser.close().catch(() => {});
     }

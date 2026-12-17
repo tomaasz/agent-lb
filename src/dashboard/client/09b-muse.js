@@ -3,6 +3,8 @@
 var museFleetModule = (function () {
   var activeGuided = null;
   var startingAccount = null;
+  var checkingAccounts = {};
+  var checkingAll = false;
   var loginRequestSeq = 0;
   var guidedStatusText = null;
   var guidedStatusIsError = false;
@@ -168,9 +170,66 @@ var museFleetModule = (function () {
       }
       card.appendChild(sessLine);
 
-      if (acc.exchangeDir) {
-        card.appendChild(el('div', 'col-hint', 'Drive: ' + acc.exchangeDir));
+      if (acc.exchangeDir || typeof acc.googleDriveConnected === 'boolean') {
+        var gdRow = el('div', 'muse-gd-row');
+        if (acc.googleDriveConnected === true) {
+          gdRow.appendChild(el('span', 'badge badge-ok', '✓ ' + t('museGdConnected')));
+        } else if (acc.googleDriveConnected === false) {
+          gdRow.appendChild(el('span', 'badge badge-warn', '✗ ' + t('museGdDisconnected')));
+        } else if (acc.hasSession) {
+          gdRow.appendChild(el('span', 'badge', t('museGdUnknown')));
+        }
+        if (acc.exchangeDir) {
+          gdRow.appendChild(el('span', 'col-hint', acc.exchangeDir));
+        }
+        card.appendChild(gdRow);
       }
+
+      if (acc.usage && (typeof acc.usage.weeklyUsedPct === 'number' || typeof acc.usage.additionalUsedPct === 'number' || acc.usage.plan)) {
+        var uBox = el('div', 'muse-usage-box');
+        var pct = typeof acc.usage.weeklyUsedPct === 'number' ? Math.max(0, Math.min(100, acc.usage.weeklyUsedPct)) : null;
+        var uHead = el('div', 'muse-usage-head');
+        var planLabel = acc.usage.plan ? (t('museWeeklyLimitLabel') + ' (' + acc.usage.plan + ')') : t('museWeeklyLimitLabel');
+        uHead.appendChild(el('span', '', planLabel));
+        uHead.appendChild(el('strong', '', pct !== null ? (pct + '%') : '—'));
+        uBox.appendChild(uHead);
+
+        if (pct !== null) {
+          var bar = el('div', 'muse-usage-bar');
+          var fillCls = pct >= 95 ? 'is-bad' : (pct >= 70 ? 'is-warn' : 'is-ok');
+          var fill = el('div', 'muse-usage-fill ' + fillCls);
+          fill.style.width = pct + '%';
+          bar.appendChild(fill);
+          uBox.appendChild(bar);
+        }
+
+        var metaParts = [];
+        if (acc.usage.weeklyResetsText) metaParts.push(t('museUsageReset') + ': ' + acc.usage.weeklyResetsText);
+        if (typeof acc.usage.additionalUsedPct === 'number' || acc.usage.additionalRemainingText) {
+          var addStr = t('museAdditionalTokensLabel') + ': '
+            + (typeof acc.usage.additionalUsedPct === 'number' ? (acc.usage.additionalUsedPct + '%') : '')
+            + (acc.usage.additionalRemainingText ? (' (' + acc.usage.additionalRemainingText + ')') : '');
+          metaParts.push(addStr.trim());
+        }
+        var checkedTs = fmtTime(acc.usage.checkedAt || acc.lastCheckedAt);
+        if (metaParts.length > 0 || checkedTs) {
+          var metaEl = el('div', 'muse-usage-meta');
+          metaEl.appendChild(el('span', '', metaParts.join(' · ')));
+          if (checkedTs) metaEl.appendChild(el('span', '', checkedTs));
+          uBox.appendChild(metaEl);
+        }
+        card.appendChild(uBox);
+      } else if (acc.hasSession) {
+        card.appendChild(el('div', 'col-hint', t('museUsageUnknown')));
+      }
+
+      if (acc.state === 'token_limited' && (acc.tokenLimitReason || acc.tokenLimitResetAt)) {
+        var limParts = [];
+        if (acc.tokenLimitReason) limParts.push(acc.tokenLimitReason);
+        if (acc.tokenLimitResetAt) limParts.push(t('museUsageReset') + ': ' + acc.tokenLimitResetAt);
+        card.appendChild(el('div', 'col-hint muse-session-missing', limParts.join(' · ')));
+      }
+
       if (acc.egress && acc.egress.country) {
         card.appendChild(el('div', 'col-hint', 'Egress: ' + acc.egress.country + (acc.egress.ip ? ' (' + acc.egress.ip + ')' : '')));
       }
@@ -260,6 +319,38 @@ var museFleetModule = (function () {
           actions.appendChild(btnLogin);
         }
 
+        if (acc.hasSession) {
+          var isCheckingThis = Boolean(checkingAccounts[acc.name]) || checkingAll;
+          var btnCheck = el('button', 'btn btn-xs', isCheckingThis ? t('museCheckingBtn') : t('museCheckBtn'));
+          btnCheck.type = 'button';
+          btnCheck.disabled = isCheckingThis;
+          btnCheck.addEventListener('click', function () {
+            if (checkingAccounts[acc.name] || checkingAll) return;
+            checkingAccounts[acc.name] = true;
+            if (lastMuseData) renderMusePayload(lastMuseData);
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check', 'POST', {}).then(function (r) {
+              delete checkingAccounts[acc.name];
+              if (r && r.ok) {
+                var pctTxt = r.probe && r.probe.usage && typeof r.probe.usage.weeklyUsedPct === 'number'
+                  ? ('limit ' + r.probe.usage.weeklyUsedPct + '%')
+                  : (r.probe && r.probe.state ? r.probe.state : 'OK');
+                var gdTxt = r.probe && r.probe.googleDriveConnected === true
+                  ? ', Google Drive OK'
+                  : (r.probe && r.probe.googleDriveConnected === false ? ', brak Google Drive' : '');
+                note(acc.name + ': ' + pctTxt + gdTxt);
+                loadMuseFleet();
+              } else {
+                note(acc.name + ': ' + ((r && r.error) || 'check failed'), true);
+                loadMuseFleet();
+              }
+            }).catch(function () {
+              delete checkingAccounts[acc.name];
+              if (lastMuseData) renderMusePayload(lastMuseData);
+            });
+          });
+          actions.appendChild(btnCheck);
+        }
+
         var btnWake = el('button', 'btn btn-xs', t('museWakeBtn'));
         btnWake.type = 'button';
         btnWake.addEventListener('click', function () {
@@ -324,6 +415,34 @@ var museFleetModule = (function () {
   }
 
   function bindEvents() {
+    var btnCheckAll = byId('btnMuseCheckAll');
+    if (btnCheckAll) {
+      btnCheckAll.addEventListener('click', function () {
+        if (checkingAll) return;
+        checkingAll = true;
+        btnCheckAll.disabled = true;
+        var lbl = btnCheckAll.querySelector('.btn-label');
+        if (lbl) lbl.textContent = t('museCheckingBtn');
+        if (lastMuseData) renderMusePayload(lastMuseData);
+        apiCall('/agent-lb/api/muse/check-all', 'POST', {}).then(function (r) {
+          checkingAll = false;
+          btnCheckAll.disabled = false;
+          if (lbl) lbl.textContent = t('museCheckAllBtn');
+          if (r && r.ok) {
+            note('Muse check: ' + (r.succeeded || 0) + '/' + (r.total || 0) + ' OK');
+          } else {
+            note((r && r.error) || 'Muse check failed', true);
+          }
+          loadMuseFleet();
+        }).catch(function () {
+          checkingAll = false;
+          btnCheckAll.disabled = false;
+          if (lbl) lbl.textContent = t('museCheckAllBtn');
+          if (lastMuseData) renderMusePayload(lastMuseData);
+        });
+      });
+    }
+
     var btnRef = byId('btnMuseRefresh');
     if (btnRef) btnRef.addEventListener('click', loadMuseFleet);
 
