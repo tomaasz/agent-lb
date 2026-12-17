@@ -171,15 +171,18 @@ var museFleetModule = (function () {
 
     accounts.forEach(function (acc) {
       var cardCls = 'muse-card ' + (
-        acc.state === 'healthy' ? 'is-logged-in'
-          : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'is-limited' : 'is-login-required')
+        acc.state === 'disabled' ? 'is-disabled'
+          : (acc.state === 'healthy' ? 'is-logged-in'
+            : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'is-limited' : 'is-login-required'))
       );
       var card = el('div', cardCls);
       var head = el('div', 'row-wrap');
       head.appendChild(el('strong', '', acc.name || acc.label || 'muse'));
-      var stateCls = acc.state === 'healthy'
-        ? 'badge-ok'
-        : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'badge-warn' : 'badge-bad');
+      var stateCls = acc.state === 'disabled'
+        ? ''
+        : (acc.state === 'healthy'
+          ? 'badge-ok'
+          : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'badge-warn' : 'badge-bad'));
       head.appendChild(el('span', 'badge ' + stateCls, stateLabel(acc.state)));
       head.appendChild(el('span', 'badge', acc.vpnRegion || 'direct'));
       card.appendChild(head);
@@ -504,6 +507,32 @@ var museFleetModule = (function () {
           });
         });
         actions.appendChild(btnEmail);
+
+        var isEnabled = acc.enabled !== false && acc.state !== 'disabled';
+        var btnToggleEnable = el(
+          'button',
+          'btn btn-xs muse-admin-only' + (isEnabled ? '' : ' btn-ok'),
+          isEnabled ? t('museDisableBtn') : t('museEnableBtn'),
+        );
+        btnToggleEnable.type = 'button';
+        btnToggleEnable.addEventListener('click', function () {
+          var nextEnabled = !isEnabled;
+          btnToggleEnable.disabled = true;
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+            enabled: nextEnabled,
+          }).then(function (r) {
+            if (r && r.ok) {
+              note(t(nextEnabled ? 'museEnabledMsg' : 'museDisabledMsg').replace('{name}', acc.name));
+              loadMuseFleet();
+            } else {
+              btnToggleEnable.disabled = false;
+              note((r && r.error) || 'Failed to update account state', true);
+            }
+          }).catch(function () {
+            btnToggleEnable.disabled = false;
+          });
+        });
+        actions.appendChild(btnToggleEnable);
 
         var btnDelete = el('button', 'btn btn-xs btn-bad muse-admin-only', t('museDeleteBtn'));
         btnDelete.type = 'button';

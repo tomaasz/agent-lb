@@ -879,6 +879,7 @@
   .muse-card.is-logged-in { border-left-color: var(--ok); }
   .muse-card.is-limited { border-left-color: var(--warn); }
   .muse-card.is-login-required { border-left-color: var(--bad); }
+  .muse-card.is-disabled { border-left-color: var(--dim); opacity: 0.65; }
   .muse-session-ok { color: var(--ok); font-weight: var(--fw-semibold); }
   .muse-session-missing { color: var(--warn); }
   .muse-account-email { font-size: var(--fs-xs); color: var(--heading); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
