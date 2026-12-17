@@ -9,18 +9,18 @@
 //   allowed `exchangeDir` (or routine exchange subfolder/file context).
 
 const MONTHS = {
-  jan: 0, january: 0,
-  feb: 1, february: 1,
-  mar: 2, march: 2,
-  apr: 3, april: 3,
-  may: 4,
-  jun: 5, june: 5,
-  jul: 6, july: 6,
-  aug: 7, august: 7,
-  sep: 8, sept: 8, september: 8,
-  oct: 9, october: 9,
-  nov: 10, november: 10,
-  dec: 11, december: 11,
+  jan: 0, january: 0, sty: 0, stycznia: 0, styczeń: 0,
+  feb: 1, february: 1, lut: 1, lutego: 1, luty: 1,
+  mar: 2, march: 2, marca: 2, marzec: 2,
+  apr: 3, april: 3, kwi: 3, kwietnia: 3, kwiecień: 3,
+  may: 4, maj: 4, maja: 4,
+  jun: 5, june: 5, cze: 5, czerwca: 5, czerwiec: 5,
+  jul: 6, july: 6, lip: 6, lipca: 6, lipiec: 6,
+  aug: 7, august: 7, sie: 7, sierpnia: 7, sierpień: 7,
+  sep: 8, sept: 8, september: 8, wrz: 8, września: 8, wrzesień: 8,
+  oct: 9, october: 9, paź: 9, paz: 9, października: 9, październik: 9,
+  nov: 10, november: 10, lis: 10, listopada: 10, listopad: 10,
+  dec: 11, december: 11, gru: 11, grudnia: 11, grudzień: 11,
 };
 
 const DEFAULT_TOKEN_LIMIT_PATTERNS = [
@@ -89,11 +89,11 @@ const DANGEROUS_APPROVAL_RE = new RegExp(
   'i',
 );
 
-const ALLOWED_UI_BUTTON_RE = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+const ALLOWED_UI_BUTTON_RE = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm|zezwól|zatwierdź|zezwól\s+raz|zezwól\s+zawsze|kontynuuj|potwierdź)$/i;
 
-const DRIVE_CONTEXT_RE = /\b(?:google\s+drive|gdrive|drive\s+connector|drive\s+files?|drive\s+folder)\b/i;
+const DRIVE_CONTEXT_RE = /\b(?:google\s+drive|dysk\s+google|gdrive|drive\s+connector|drive\s+files?|drive\s+folder)\b/i;
 
-const SAFE_DRIVE_OPERATION_RE = /\b(?:read|list|search|find|get|fetch|open|view|inspect|download|create|write|save|upload|update|move|copy|rename|organize|folder|file|files|subfolder|document)\b/i;
+const SAFE_DRIVE_OPERATION_RE = /\b(?:read|list|search|find|get|fetch|open|view|inspect|download|create|write|save|upload|update|move|copy|rename|organize|folder|file|files|subfolder|document|odczyt\w*|zapis\w*|aktualiz\w*|przenie\w*|utwórz|plik\w*|folder\w*)\b/i;
 
 const EXCHANGE_SUBPATH_RE = /\b(?:inbox|outbox|in_progress|done|failed|imported|reference|instructions\.md|batch[_a-z0-9-]*)\b/i;
 
@@ -110,6 +110,7 @@ const CHAT_APPROVAL_RE = new RegExp(
     'czy\\s+mam\\s+(?:kontynuować|przejść\\s+dalej|zapisać|przenieść|wykonać)',
     'proszę\\s+o\\s+(?:potwierdzenie|zatwierdzenie|zgodę)',
     'potwierdź,?\\s+czy\\b',
+    'wymaga\\s+zatwierdzenia',
   ].join('|'),
   'i',
 );
@@ -198,6 +199,25 @@ export function parseResetTimestampIso(text, nowMs = Date.now()) {
     }
   }
 
+  // 3b. Polish day-first calendar date ("24 gru", "24 grudnia 2026")
+  const plDateMatch = safe.match(
+    /\b(\d{1,2})\s+(sty(?:cznia|czeń)?|lut(?:ego|y)?|mar(?:ca|zec)?|kwi(?:etnia|ecień)?|maj(?:a)?|cze(?:rwca|rwiec)?|lip(?:ca|iec)?|sie(?:rpnia|rpień)?|wrz(?:eśnia|esień)?|pa[źz](?:dziernika|dziernik)?|lis(?:topada|topad)?|gru(?:dnia|dzień)?)\.?(?:\s+(\d{4}))?\b/i,
+  );
+  if (plDateMatch) {
+    const day = Number(plDateMatch[1]);
+    const mon = MONTHS[plDateMatch[2].toLowerCase()];
+    if (mon !== undefined && day >= 1 && day <= 31) {
+      const nowDate = new Date(nowMs);
+      let year = plDateMatch[3] ? Number(plDateMatch[3]) : nowDate.getUTCFullYear();
+      let candidate = Date.UTC(year, mon, day, 0, 0, 0, 0);
+      if (!plDateMatch[3] && candidate < nowMs - 86_400_000) {
+        year += 1;
+        candidate = Date.UTC(year, mon, day, 0, 0, 0, 0);
+      }
+      if (Number.isFinite(candidate)) return new Date(candidate).toISOString();
+    }
+  }
+
   // 4. Time-of-day ("resets at 4:30 PM", "try again at 16:00")
   const timeMatch = safe.match(/\b(?:resets?|again|until)\s+(?:at\s+)?(\d{1,2}):(\d{2})\s*(AM|PM)?\b/i);
   if (timeMatch) {
@@ -239,9 +259,12 @@ export function parseTokenLimitFromText(text, { patterns = DEFAULT_TOKEN_LIMIT_P
     if (!p) continue;
     const idx = lower.indexOf(p);
     if (idx !== -1) {
-      // Ignore benign Settings -> Usage strings like "Weekly limit resets on Dec 23 0% used"
+      // Ignore benign Settings -> Usage strings like "Weekly limit resets on Dec 23 0% used" or PL equivalent
       const windowAround = clean.slice(Math.max(0, idx - 40), Math.min(clean.length, idx + 160));
-      if (/weekly limit resets on/i.test(windowAround) && /\b(?:[0-9]|[1-9][0-9])%\s*used\b/i.test(windowAround)) {
+      if (
+        (/weekly limit resets on/i.test(windowAround) && /\b(?:[0-9]|[1-9][0-9])%\s*used\b/i.test(windowAround))
+        || (/limit tygodniowy zostanie zresetowany/i.test(windowAround) && /wykorzystano\s+(?:[0-9]|[1-9][0-9])%/i.test(windowAround))
+      ) {
         continue;
       }
       matchIdx = idx;
@@ -298,7 +321,7 @@ export function detectApprovalPrompt({
 
     const ctxText = sanitizeUiText(btn?.contextText || '', 600);
     // Must be inside a real approval/permission/verification context (not a generic navigation button)
-    const looksLikeApprovalCard = /\b(?:allow|approve|permission|confirm|tool|connector|google\s+drive|access|action|wants?\s+to|would\s+like\s+to|run|read|write|create|upload|update|move|list|search)\b/i.test(ctxText)
+    const looksLikeApprovalCard = /\b(?:allow|approve|permission|confirm|tool|connector|google\s+drive|dysk\s+google|access|action|wants?\s+to|would\s+like\s+to|run|read|write|create|upload|update|move|list|search|zezwól|zatwierdź|zatwierdzenia|uprawnien\w*|łącznik\w*|akcj\w*|zaktualiz\w*|przenie\w*|zapis\w*|utwórz|plik\w*|folder\w*)\b/i.test(ctxText)
       || DANGEROUS_APPROVAL_RE.test(ctxText);
     if (!looksLikeApprovalCard) continue;
 

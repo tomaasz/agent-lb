@@ -346,16 +346,21 @@ async function waitForMuseChatHydration(page, timeoutMs = 15000) {
   while (Date.now() < deadline) {
     const state = await page.evaluate(() => {
       const url = location.href || '';
-      const log = document.querySelector('[role="log"][aria-label="Chat messages"]') || document.querySelector('[role="log"]');
+      const log = document.querySelector('[role="log"][aria-label="Chat messages"]')
+        || document.querySelector('[role="log"][aria-label="Wiadomości czatu"]')
+        || document.querySelector('[role="log"]');
       const logLen = log ? (log.textContent || '').trim().length : 0;
       const panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
-      const connected = panel ? /\bConnected\b/i.test(panel.textContent || '') : false;
-      const gear = Boolean(document.querySelector('button[aria-label="Settings"]'));
+      const connected = panel ? /\b(?:Connected|Połączono)\b/i.test(panel.textContent || '') : false;
+      const gear = Boolean(document.querySelector('button[aria-label="Settings"], button[aria-label="Ustawienia"]'));
       const bodySample = (document.body?.innerText || '').slice(0, 600);
       return { url, logLen, connected, gear, bodySample };
     }).catch(() => null);
     if (!state) break;
-    if (/auth\.meta\.com|login|checkpoint/i.test(state.url) || /to use muse again|muse is disconnected/i.test(state.bodySample)) {
+    if (
+      /auth\.meta\.com|login|checkpoint/i.test(state.url)
+      || /to use muse again|muse is disconnected|muse jest odłączony|aby ponownie korzystać z muse/i.test(state.bodySample)
+    ) {
       return state;
     }
     // Wait until the WebSocket actually populates the chat log OR reports Connected
@@ -369,7 +374,7 @@ async function waitForMuseChatHydration(page, timeoutMs = 15000) {
 
 async function inspectStatusPanelApprovals(page) {
   try {
-    const tab = page.locator('button[aria-label="Approvals"]').first();
+    const tab = page.locator('button[aria-label="Approvals"], button[aria-label="Zatwierdzenia"]').first();
     if (!(await tab.isVisible().catch(() => false))) {
       return { text: '', buttons: [] };
     }
@@ -388,7 +393,7 @@ async function inspectStatusPanelApprovals(page) {
         if (t) parts.push(t);
       }
       const panelText = parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 1400);
-      const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+      const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm|zezwól|zatwierdź|zezwól\s+raz|zezwól\s+zawsze|kontynuuj|potwierdź)$/i;
       const buttons = [];
       let idx = 100;
       for (const el of panel.querySelectorAll('button, [role="button"]')) {
@@ -413,7 +418,7 @@ async function inspectStatusPanelApprovals(page) {
 
 async function collectApprovalButtons(page) {
   return page.evaluate(() => {
-    const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+    const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm|zezwól|zatwierdź|zezwól\s+raz|zezwól\s+zawsze|kontynuuj|potwierdź)$/i;
     const out = [];
     const vh = window.innerHeight || 960;
     const els = document.querySelectorAll('button, [role="button"]');
@@ -874,8 +879,8 @@ async function getCleanVisibleText(page, maxLen = 6000) {
 function parseUsageSection(usageText, bars) {
   const safeText = String(usageText || '');
   const list = Array.isArray(bars) ? bars : [];
-  const primaryBar = list.find((b) => b && !/additional/i.test(String(b.label || ''))) || list[0] || null;
-  const additionalBar = list.find((b) => b && /additional/i.test(String(b.label || ''))) || null;
+  const primaryBar = list.find((b) => b && !/additional|dodatkowe/i.test(String(b.label || ''))) || list[0] || null;
+  const additionalBar = list.find((b) => b && /additional|dodatkowe/i.test(String(b.label || ''))) || null;
 
   const parsePct = (bar) => {
     if (!bar) return null;
@@ -887,28 +892,31 @@ function parseUsageSection(usageText, bars) {
 
   let weeklyUsedPct = parsePct(primaryBar);
   if (weeklyUsedPct === null) {
-    const m = safeText.match(/Weekly limit[\s\S]{0,80}?(\d{1,3})%\s*used/i);
+    const m = safeText.match(/Weekly limit[\s\S]{0,80}?(\d{1,3})%\s*used/i)
+      || safeText.match(/Limit tygodniowy[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
     if (m) weeklyUsedPct = Math.max(0, Math.min(100, Number(m[1])));
   }
 
   let additionalUsedPct = parsePct(additionalBar);
   if (additionalUsedPct === null) {
-    const m = safeText.match(/Additional tokens[\s\S]{0,80}?(\d{1,3})%\s*used/i);
+    const m = safeText.match(/Additional tokens[\s\S]{0,80}?(\d{1,3})%\s*used/i)
+      || safeText.match(/Dodatkowe tokeny[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
     if (m) additionalUsedPct = Math.max(0, Math.min(100, Number(m[1])));
   }
 
-  const planMatch = safeText.match(/\b((?:Free|Plus|Pro|Max|Team|Enterprise)\s+plan)\b/i);
+  const planMatch = safeText.match(/\b((?:Free|Plus|Pro|Max|Team|Enterprise)\s+plan|Plan\s+(?:bezpłatny|Plus|Pro|Max|Team|Enterprise))\b/i);
   const plan = primaryBar?.label
     ? String(primaryBar.label).trim().slice(0, 48)
     : (planMatch ? planMatch[1].trim().slice(0, 48) : null);
 
   const resetMatch = safeText.match(/Weekly limit resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
-    || safeText.match(/resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i);
+    || safeText.match(/resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
+    || safeText.match(/(?:Limit tygodniowy\s+)?zostanie zresetowany w dniu\s+(\d{1,2}\s+[A-Za-ząćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,14}\.?(?:\s+\d{4})?)/i);
   const weeklyResetsText = resetMatch ? resetMatch[1].trim().slice(0, 40) : null;
 
-  const remMatch = safeText.match(/Additional tokens[\s\S]{0,120}?\(([^)]{1,64})\)/i);
-  const additionalRemainingText = remMatch ? remMatch[1].trim().slice(0, 64) : null;
-  const additionalNeverExpires = /Additional tokens[\s\S]{0,60}?Never expires/i.test(safeText);
+  const remMatch = safeText.match(/(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,120}?\(([^)]{1,64})\)/i);
+  const additionalRemainingText = remMatch ? remMatch[1].replace(/\u00a0/g, ' ').trim().slice(0, 64) : null;
+  const additionalNeverExpires = /(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,60}?(?:Never expires|Nigdy nie wygasa)/i.test(safeText);
 
   if (weeklyUsedPct === null && additionalUsedPct === null && !plan) {
     return null;
@@ -926,13 +934,17 @@ function parseUsageSection(usageText, bars) {
 
 function parseConnectedApps(connectedText) {
   const safe = String(connectedText || '');
-  const idx = safe.lastIndexOf('Connected');
-  const tail = idx >= 0 ? safe.slice(idx + 'Connected'.length) : safe;
+  const markerMatch = [...safe.matchAll(/\b(?:Connected|Połączone)\b/g)].pop();
+  const tail = markerMatch ? safe.slice(markerMatch.index + markerMatch[0].length) : safe;
   const apps = [];
   const seen = new Set();
-  for (const part of tail.split(/\b(?:View|Manage|Disconnect|Connect)\b/g)) {
-    const cleaned = part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').trim();
-    if (!cleaned || cleaned.length > 48 || /^(?:Available|Featured|Productivity|Social)$/i.test(cleaned)) continue;
+  for (const part of tail.split(/\b(?:View|Manage|Disconnect|Connect|Wyświetl|Zarządzaj|Odłącz|Połącz)\b/g)) {
+    const cleaned = part.replace(/^[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+|[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+$/g, '').trim();
+    if (
+      !cleaned
+      || cleaned.length > 48
+      || /^(?:Available|Featured|Productivity|Social|Dostępne|Wyróżnione|Produktywność|Społeczności)$/i.test(cleaned)
+    ) continue;
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -940,7 +952,7 @@ function parseConnectedApps(connectedText) {
     if (apps.length >= 20) break;
   }
   return {
-    googleDriveConnected: /Google\s*Drive/i.test(tail),
+    googleDriveConnected: /(?:Google\s*Drive|Dysk\s*Google)/i.test(tail),
     connectedApps: apps,
     checkedAt: new Date().toISOString(),
   };
@@ -967,48 +979,51 @@ async function scrapeUsageAndConnectors(page) {
   let usage = null;
   let connectors = null;
   try {
-    const gear = page.locator('button[aria-label="Settings"]').first();
-    if (!(await gear.isVisible({ timeout: 12000 }).catch(() => false))) {
+    const gear = page.locator('button[aria-label="Settings"], button[aria-label="Ustawienia"]').first();
+    if (!(await gear.isVisible({ timeout: 15000 }).catch(() => false))) {
       return { usage, connectors };
     }
     await gear.click();
-    await page.waitForTimeout(800);
-    const settingsItem = page.getByText('Settings', { exact: true }).last();
-    if (await settingsItem.isVisible({ timeout: 3000 }).catch(() => false)) {
+    await page.waitForTimeout(1000);
+    const settingsItem = page.getByText(/^(?:Settings|Ustawienia)$/).last();
+    if (await settingsItem.isVisible({ timeout: 4000 }).catch(() => false)) {
       await settingsItem.click();
     } else {
       await page.keyboard.press('Control+,');
     }
     const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
-    await dlg.waitFor({ state: 'visible', timeout: 6000 });
+    await dlg.waitFor({ state: 'visible', timeout: 10000 });
+    await page.waitForTimeout(1200);
 
-    const usageBtn = dlg.getByText('Usage', { exact: true }).first();
-    if (await usageBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
-      await usageBtn.click();
-      await page.waitForTimeout(1800);
-      const rawText = await readDialogSpacedText(page, 1800);
-      const bars = await page.evaluate(() => {
-        const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
-        if (!d) return [];
-        return Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
-          label: el.getAttribute('aria-label') || '',
-          now: el.getAttribute('aria-valuenow'),
-          max: el.getAttribute('aria-valuemax') || '100',
-        }));
-      }).catch(() => []);
-      const uIdx = rawText.indexOf('Usage');
-      usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 700) : rawText.slice(0, 700), bars);
+    // Usage / Użycie is already visible on the default General / Ogólne tab, or clickable if split into a sub-tab.
+    const usageBtn = dlg.getByText(/^(?:Usage|Użycie|Wykorzystanie|Zużycie)$/).first();
+    if (await usageBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+      await usageBtn.click().catch(() => {});
+      await page.waitForTimeout(1200);
     }
+    const rawText = await readDialogSpacedText(page, 2000);
+    const bars = await page.evaluate(() => {
+      const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+      if (!d) return [];
+      return Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
+        label: el.getAttribute('aria-label') || '',
+        now: el.getAttribute('aria-valuenow'),
+        max: el.getAttribute('aria-valuemax') || '100',
+      }));
+    }).catch(() => []);
+    const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/);
+    const uIdx = uMatch ? uMatch.index : -1;
+    usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 800) : rawText.slice(0, 800), bars);
 
-    const connTab = dlg.getByText('Connectors', { exact: true }).first();
-    if (await connTab.isVisible({ timeout: 4000 }).catch(() => false)) {
+    const connTab = dlg.getByText(/^(?:Connectors|Łączniki)$/).first();
+    if (await connTab.isVisible({ timeout: 5000 }).catch(() => false)) {
       await connTab.click();
-      await page.waitForTimeout(1000);
-      const connectedTab = dlg.getByText('Connected', { exact: true }).first();
-      if (await connectedTab.isVisible({ timeout: 4000 }).catch(() => false)) {
+      await page.waitForTimeout(1200);
+      const connectedTab = dlg.getByText(/^(?:Connected|Połączone)$/).first();
+      if (await connectedTab.isVisible({ timeout: 5000 }).catch(() => false)) {
         await connectedTab.click();
-        await page.waitForTimeout(1800);
-        const connText = await readDialogSpacedText(page, 1800);
+        await page.waitForTimeout(2000);
+        const connText = await readDialogSpacedText(page, 2000);
         connectors = parseConnectedApps(connText);
       }
     }

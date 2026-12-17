@@ -189,4 +189,41 @@ describe('Muse UI parser & approval safety evaluator', () => {
     assert.equal(cross.awaitingApproval, true);
     assert.equal(cross.safeToAutoApprove, false);
   });
+
+  it('supports Polish Muse UI dates (24 gru), Dysk Google approvals (Zezwól), and rejects Polish dangerous prompts', () => {
+    const nowMs = Date.parse('2026-12-17T12:00:00.000Z');
+    assert.equal(
+      parseResetTimestampIso('Limit tygodniowy zostanie zresetowany w dniu 24 gru', nowMs),
+      '2026-12-24T00:00:00.000Z',
+    );
+    const benignPl = parseTokenLimitFromText(
+      'Użycie Plan bezpłatny Limit tygodniowy zostanie zresetowany w dniu 24 gru Wykorzystano 6%',
+      { nowMs },
+    );
+    assert.equal(benignPl.tokenLimited, false);
+
+    const safePl = detectApprovalPrompt({
+      visibleButtons: [{
+        index: 100,
+        text: 'Zezwól',
+        contextText: 'Dysk Google: Zaktualizuj plik batch_muse-7_001.json w folderze _akta_trans_exchange_muse-7/inbox',
+      }],
+      exchangeDir: '_akta_trans_exchange_muse-7',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(safePl.awaitingApproval, true);
+    assert.equal(safePl.safeToAutoApprove, true);
+
+    const dangerPl = detectApprovalPrompt({
+      visibleButtons: [{
+        index: 101,
+        text: 'Zezwól',
+        contextText: 'Dysk Google: Usuń trwale plik w _akta_trans_exchange_muse-7',
+      }],
+      exchangeDir: '_akta_trans_exchange_muse-7',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(dangerPl.awaitingApproval, true);
+    assert.equal(dangerPl.safeToAutoApprove, false);
+  });
 });

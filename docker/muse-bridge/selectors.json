@@ -13,7 +13,9 @@
     "Sign in to continue",
     "Muse is disconnected",
     "We disconnected Muse",
-    "To use Muse again"
+    "To use Muse again",
+    "Muse jest odłączony",
+    "Aby ponownie korzystać z Muse"
   ],
   "tokenLimitTextPatterns": [
     "usage limit",
@@ -22,11 +24,18 @@
     "reached your limit",
     "try again later",
     "out of credits",
-    "too many requests"
+    "too many requests",
+    "limit użycia",
+    "limit wiadomości",
+    "limit tokenów",
+    "osiągnięto limit",
+    "spróbuj ponownie później"
   ],
   "chatInputSelectors": [
     "textarea[aria-label='Message']",
+    "textarea[aria-label='Wiadomość']",
     "textarea[placeholder*='Message']",
+    "textarea[placeholder*='Wiadomość']",
     "textarea[placeholder*='Ask']",
     "textarea[data-testid*='composer']",
     "div[contenteditable='true'][role='textbox']",
@@ -34,7 +43,9 @@
   ],
   "sendButtonSelectors": [
     "button[aria-label='Send']",
+    "button[aria-label='Wyślij']",
     "button[aria-label*='Send']",
+    "button[aria-label*='Wyślij']",
     "button[data-testid*='send']",
     "button[type='submit']"
   ],
