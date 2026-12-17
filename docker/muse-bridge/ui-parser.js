@@ -377,7 +377,53 @@ export function detectApprovalPrompt({
 }
 
 /**
+ * Normalize text for prompt-echo comparison (collapses whitespace and strips simple markdown punctuation).
+ *
+ * @param {string} str
+ * @returns {string}
+ */
+function normalizeForEchoCheck(str) {
+  return String(str || '')
+    .replace(/[`*_~>#]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Compute only the newly appended slice of `afterText` relative to `beforeText`,
+ * handling DOM virtualization where older lines may be trimmed from the start of `afterText`.
+ *
+ * @param {string} beforeText
+ * @param {string} afterText
+ * @returns {string}
+ */
+export function extractAppendedDelta(beforeText, afterText) {
+  const after = sanitizeUiText(afterText, 64_000);
+  if (!after) return '';
+  const before = sanitizeUiText(beforeText, 64_000);
+  if (!before) return after;
+  if (after === before) return '';
+  if (after.startsWith(before)) {
+    return after.slice(before.length).trim();
+  }
+  // Anchor on the trailing slice of `before` (handles top-trimming/virtualized chat logs)
+  for (const anchorLen of [180, 100, 60]) {
+    if (before.length < anchorLen) continue;
+    const anchor = before.slice(-anchorLen);
+    const idx = after.lastIndexOf(anchor);
+    if (idx !== -1) {
+      return after.slice(idx + anchor.length).trim();
+    }
+  }
+  return '';
+}
+
+/**
  * Extract the newly rendered Muse assistant reply after a sent prompt.
+ * Guarantees:
+ * - Never leaks old history from `beforeText` (e.g. old token-limit banners).
+ * - Never returns the user's own prompt (even for long multiline/markdown prompts > 500 chars).
  *
  * @param {string} beforeText
  * @param {string} afterText
@@ -385,38 +431,64 @@ export function detectApprovalPrompt({
  * @returns {string | null}
  */
 export function extractLatestReply(beforeText, afterText, prompt) {
-  const after = sanitizeUiText(afterText, 12_000);
-  if (!after) return null;
-  const cleanPrompt = sanitizeUiText(prompt, 500);
+  const delta = extractAppendedDelta(beforeText, afterText);
+  if (!delta) return null;
 
-  let tail = '';
-  if (cleanPrompt) {
-    const probe = cleanPrompt.slice(0, 120);
-    const idx = after.lastIndexOf(probe);
-    if (idx !== -1) {
-      tail = after.slice(idx + probe.length);
-      // If prompt was longer than 120 chars, skip the remainder of prompt text if present
-      if (cleanPrompt.length > probe.length) {
-        const rest = cleanPrompt.slice(probe.length);
-        if (tail.startsWith(rest)) tail = tail.slice(rest.length);
-      }
+  const cleanPrompt = sanitizeUiText(prompt, 64_000);
+  let tail = delta;
+
+  // 1. If Muse explicitly labels messages (`Assistant message:` / `User message:`), prefer assistant segments after user prompt
+  const assistantRe = /Assistant\s+message:\s*/gi;
+  if (assistantRe.test(tail)) {
+    // Strip any leading user prompt block before the first Assistant message
+    const firstAsst = tail.search(/Assistant\s+message:\s*/i);
+    if (firstAsst >= 0) {
+      const segments = tail
+        .slice(firstAsst)
+        .split(/\b(?:User\s+message:|You:)\s*/i)[0]
+        .replace(/Assistant\s+message:\s*/gi, ' ')
+        .trim();
+      if (segments) tail = segments;
     }
-  }
-  if (!tail) {
-    const before = sanitizeUiText(beforeText, 12_000);
-    if (before && after.startsWith(before)) {
-      tail = after.slice(before.length);
-    } else if (after.length > before.length + 10) {
-      tail = after.slice(Math.max(0, after.length - 1200));
+  } else if (cleanPrompt) {
+    // 2. Strip the FULL sent prompt (anchoring on its end so long >500 char prompts never leak their tail!)
+    const endProbe = cleanPrompt.slice(-Math.min(cleanPrompt.length, 90)).trim();
+    const endIdx = endProbe.length >= 12 ? tail.lastIndexOf(endProbe) : -1;
+    if (endIdx !== -1) {
+      tail = tail.slice(endIdx + endProbe.length).trim();
+    } else {
+      const startProbe = cleanPrompt.slice(0, Math.min(cleanPrompt.length, 90)).trim();
+      const startIdx = startProbe.length >= 12 ? tail.lastIndexOf(startProbe) : -1;
+      if (startIdx !== -1) {
+        const afterStart = tail.slice(startIdx);
+        if (afterStart.length <= cleanPrompt.length + 24) {
+          // Only our own prompt bubble is visible so far — assistant has not replied yet
+          return null;
+        }
+        // Skip past full prompt length if rendered inline
+        tail = afterStart.slice(cleanPrompt.length).trim();
+      }
     }
   }
 
   // Strip trailing composer / UI chrome noise
   tail = tail
-    .replace(/\b(?:Muse\s+is\s+working|Show\s+in\s+library|Open\s+chat\s+and\s+side\s+chats|Message|Send\s+message)\b\.*/gi, ' ')
+    .replace(/^(?:User\s+message:|You:|Assistant\s+message:)\s*/i, '')
+    .replace(/\b(?:Muse\s+is\s+working|Show\s+in\s+library|Open\s+chat\s+and\s+side\s+chats|Dictate\s+a\s+message|Attach\s+file|Send\s+message)\b\.*/gi, ' ')
+    .replace(/\s+Message\s*$/, '')
     .replace(/\s+/g, ' ')
     .trim();
 
   if (!tail || tail.length < 2) return null;
+
+  // 3. Hard self-echo guard: NEVER return a fragment of the user's own prompt as the assistant's reply
+  if (cleanPrompt) {
+    const normPrompt = normalizeForEchoCheck(cleanPrompt);
+    const normTail = normalizeForEchoCheck(tail);
+    if (normTail && normPrompt.includes(normTail)) {
+      return null;
+    }
+  }
+
   return tail.slice(0, 2000);
 }

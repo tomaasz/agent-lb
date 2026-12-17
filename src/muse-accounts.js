@@ -369,7 +369,7 @@ export class MuseAccountStore {
       batchPrefix: normalizeBatchPrefix(input?.batchPrefix, name),
       transport,
       defaultThreadId,
-      autoApproveDriveTools: Boolean(input?.autoApproveDriveTools),
+      autoApproveDriveTools: input?.autoApproveDriveTools !== false,
       enabled: input?.enabled !== false,
       state: 'login_required',
       tokenLimitReportedAt: null,

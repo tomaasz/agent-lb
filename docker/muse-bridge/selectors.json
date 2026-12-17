@@ -25,16 +25,18 @@
     "too many requests"
   ],
   "chatInputSelectors": [
-    "textarea[placeholder*='Ask']",
+    "textarea[aria-label='Message']",
     "textarea[placeholder*='Message']",
+    "textarea[placeholder*='Ask']",
     "textarea[data-testid*='composer']",
     "div[contenteditable='true'][role='textbox']",
     "textarea"
   ],
   "sendButtonSelectors": [
-    "button[type='submit']",
+    "button[aria-label='Send']",
     "button[aria-label*='Send']",
-    "button[data-testid*='send']"
+    "button[data-testid*='send']",
+    "button[type='submit']"
   ],
   "replyContainerSelectors": [
     "[data-testid*='assistant-message']",

@@ -22,6 +22,7 @@ import {
   parseResetTimestampIso,
   parseTokenLimitFromText,
   detectApprovalPrompt,
+  extractAppendedDelta,
   extractLatestReply,
   sanitizeUiText,
 } from './ui-parser.js';
@@ -256,15 +257,73 @@ async function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
   return opts;
 }
 
+async function getChatLogText(page, maxLen = 48000) {
+  return page.evaluate((limit) => {
+    const log = document.querySelector('[role="log"][aria-label="Chat messages"]') || document.querySelector('[role="log"]');
+    if (!log) return '';
+    const clone = log.cloneNode(true);
+    clone.querySelectorAll('script, style, noscript, svg, textarea, input, [contenteditable="true"]').forEach((n) => n.remove());
+    const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+    return text.length > limit ? text.slice(-limit) : text;
+  }, maxLen).catch(() => '');
+}
+
+async function getLiveBannersText(page, maxLen = 4000) {
+  return page.evaluate((limit) => {
+    const parts = [];
+    const nodes = document.querySelectorAll(
+      '[role="alert"], [role="alertdialog"], [role="dialog"], [aria-modal="true"], [data-testid="hatch-browser-task-banner-host"]',
+    );
+    for (const node of nodes) {
+      const r = node.getBoundingClientRect();
+      if (r.width < 10 || r.height < 10) continue;
+      const clone = node.cloneNode(true);
+      clone.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
+      const t = (clone.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(' ').slice(0, limit);
+  }, maxLen).catch(() => '');
+}
+
+async function waitForMuseChatHydration(page, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await page.evaluate(() => {
+      const url = location.href || '';
+      const log = document.querySelector('[role="log"][aria-label="Chat messages"]') || document.querySelector('[role="log"]');
+      const logLen = log ? (log.textContent || '').trim().length : 0;
+      const panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
+      const connected = panel ? /\bConnected\b/i.test(panel.textContent || '') : false;
+      const gear = Boolean(document.querySelector('button[aria-label="Settings"]'));
+      const bodySample = (document.body?.innerText || '').slice(0, 600);
+      return { url, logLen, connected, gear, bodySample };
+    }).catch(() => null);
+    if (!state) break;
+    if (/auth\.meta\.com|login|checkpoint/i.test(state.url) || /to use muse again|muse is disconnected/i.test(state.bodySample)) {
+      return state;
+    }
+    // Wait until the WebSocket actually populates the chat log OR reports Connected
+    if (state.logLen > 20 || state.connected) {
+      return state;
+    }
+    await page.waitForTimeout(500);
+  }
+  return null;
+}
+
 async function collectApprovalButtons(page) {
   return page.evaluate(() => {
     const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
     const out = [];
+    const vh = window.innerHeight || 960;
     const els = document.querySelectorAll('button, [role="button"]');
     let idx = 0;
     for (const el of els) {
       const rect = el.getBoundingClientRect();
       if (rect.width < 20 || rect.height < 16) continue;
+      // Ignore old off-screen buttons scrolled out of viewport (e.g. historical Dec 14 prompts)
+      if (rect.bottom < 0 || rect.top > vh) continue;
       const style = window.getComputedStyle(el);
       if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -299,8 +358,11 @@ async function handleSend(body) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
   const regionId = String(body.regionId || 'us-east');
-  const replyWaitMs = Math.max(2000, Math.min(30000, Number(body.replyWaitMs) || 10000));
+  const replyWaitMs = Math.max(2000, Math.min(30000, Number(body.replyWaitMs) || 12000));
   const autoApproveDriveTools = Boolean(body.autoApproveDriveTools);
+  const knownWeeklyUsedPct = typeof body.knownWeeklyUsedPct === 'number' && Number.isFinite(body.knownWeeklyUsedPct)
+    ? body.knownWeeklyUsedPct
+    : null;
   const exchangeDir = typeof body.exchangeDir === 'string' && body.exchangeDir.trim() ? body.exchangeDir.trim() : null;
 
   return withRegionMutex(regionId, async () => {
@@ -317,10 +379,12 @@ async function handleSend(body) {
         : `${baseClean}/`;
 
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(body.timeoutMs || 60000, 60000) });
-      await page.waitForTimeout(2000);
+      // Wait for WebSocket hydration so Muse Connected & [role="log"] are live BEFORE touching composer!
+      await waitForMuseChatHydration(page, 18000);
+      await page.waitForTimeout(1000);
 
-      const initialText = await getCleanVisibleText(page, 12000);
-      if (looksLikeLoginRequired(page.url(), initialText)) {
+      const initialPageText = await getCleanVisibleText(page, 6000);
+      if (looksLikeLoginRequired(page.url(), initialPageText)) {
         return {
           status: 200,
           data: {
@@ -333,7 +397,9 @@ async function handleSend(body) {
           },
         };
       }
-      const initialLimit = parseTokenLimitFromText(initialText, { patterns: SELECTORS.tokenLimitTextPatterns });
+      // Check ONLY live modal/alert banners before send (NEVER historical chat messages from previous days!)
+      const initialLiveBanners = await getLiveBannersText(page, 4000);
+      const initialLimit = parseTokenLimitFromText(initialLiveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
       if (initialLimit.tokenLimited) {
         return {
           status: 200,
@@ -350,9 +416,9 @@ async function handleSend(body) {
         };
       }
 
-      const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ['textarea'], 12000);
+      const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ["textarea[aria-label='Message']", 'textarea'], 12000);
       if (!composer) {
-        const textAgain = await getCleanVisibleText(page, 8000);
+        const textAgain = await getCleanVisibleText(page, 6000);
         if (looksLikeLoginRequired(page.url(), textAgain)) {
           return {
             status: 200,
@@ -366,7 +432,8 @@ async function handleSend(body) {
             },
           };
         }
-        const limitAgain = parseTokenLimitFromText(textAgain, { patterns: SELECTORS.tokenLimitTextPatterns });
+        const bannersAgain = await getLiveBannersText(page, 4000);
+        const limitAgain = parseTokenLimitFromText(bannersAgain, { patterns: SELECTORS.tokenLimitTextPatterns });
         if (limitAgain.tokenLimited) {
           return {
             status: 200,
@@ -385,29 +452,78 @@ async function handleSend(body) {
         return { status: 502, data: { ok: false, error: 'chat_composer_not_found' } };
       }
 
-      const beforeText = await getCleanVisibleText(page, 12000);
+      // Snapshot ONLY the chat message log BEFORE sending so old Dec 14 history is strictly excluded from reply/limit parsing
+      const beforeLogText = await getChatLogText(page, 48000);
       const promptStr = String(body.prompt || '');
       await composer.click();
       await composer.fill(promptStr);
+      await page.waitForTimeout(350);
 
-      const sendBtn = await findFirstVisible(page, SELECTORS.sendButtonSelectors || ["button[type='submit']"], 3000);
-      if (sendBtn) await sendBtn.click();
-      else await page.keyboard.press('Enter');
+      // Submit reliably via Muse's `button[aria-label="Send"]` and verify composer actually clears
+      let submitted = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const sendBtn = await findFirstVisible(
+          page,
+          SELECTORS.sendButtonSelectors || ["button[aria-label='Send']", "button[aria-label*='Send']", "button[type='submit']"],
+          3000,
+        );
+        if (sendBtn && (await sendBtn.isEnabled().catch(() => false))) {
+          await sendBtn.click();
+        } else {
+          await composer.focus().catch(() => {});
+          await page.keyboard.press('Enter');
+        }
+        await page.waitForTimeout(1500);
+        const remainingVal = await composer.inputValue().catch(async () => (
+          await composer.evaluate((el) => (el.value ?? el.textContent ?? '')).catch(() => '')
+        ));
+        const curLog = await getChatLogText(page, 48000);
+        if (!String(remainingVal || '').trim() || curLog.length > beforeLogText.length + 10) {
+          submitted = true;
+          break;
+        }
+        await page.waitForTimeout(1000);
+      }
 
-      // Poll UI over configurable `replyWaitMs` window for reply, token limit banner, or approval prompt
+      if (!submitted) {
+        const postBanners = await getLiveBannersText(page, 4000);
+        const lim = parseTokenLimitFromText(postBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
+        if (lim.tokenLimited) {
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'token_limited',
+              tokenLimited: true,
+              tokenLimitResetAt: lim.tokenLimitResetAt,
+              tokenLimitReason: lim.tokenLimitReason,
+              awaitingApproval: false,
+              loginRequired: false,
+              error: 'token_limited',
+            },
+          };
+        }
+        return { status: 502, data: { ok: false, error: 'send_not_submitted' } };
+      }
+
+      // Poll ONLY newly appended chat log delta + live banners over `replyWaitMs`
       const pollDeadline = Date.now() + replyWaitMs;
       let latestReply = null;
       let prevReply = null;
       let stableTicks = 0;
+      let sawMuseWorking = false;
       const autoApprovedActions = [];
       let pendingApproval = null;
 
       while (Date.now() < pollDeadline) {
         await page.waitForTimeout(1500);
-        const postText = await getCleanVisibleText(page, 12000);
-        latestReply = extractLatestReply(beforeText, postText, promptStr) || latestReply;
+        const postLogText = await getChatLogText(page, 48000);
+        const liveBanners = await getLiveBannersText(page, 4000);
+        const deltaLog = extractAppendedDelta(beforeLogText, postLogText);
+        const extracted = extractLatestReply(beforeLogText, postLogText, promptStr);
+        if (extracted) latestReply = extracted;
 
-        if (looksLikeLoginRequired(page.url(), postText)) {
+        if (looksLikeLoginRequired(page.url(), liveBanners)) {
           return {
             status: 200,
             data: {
@@ -424,8 +540,17 @@ async function handleSend(body) {
           };
         }
 
-        const postLimit = parseTokenLimitFromText(postText, { patterns: SELECTORS.tokenLimitTextPatterns });
-        if (postLimit.tokenLimited) {
+        // Cross-check token-limit detection against live blocking banners + knownWeeklyUsedPct (<95% without active banner is NOT a hard limit!)
+        const bannerLimit = parseTokenLimitFromText(liveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
+        const replyLimit = latestReply
+          ? parseTokenLimitFromText(latestReply, { patterns: SELECTORS.tokenLimitTextPatterns })
+          : { tokenLimited: false, tokenLimitResetAt: null, tokenLimitReason: null };
+        const composerStillUsable = await composer.isVisible().catch(() => false) && await composer.isEnabled().catch(() => false);
+        const confirmedTokenLimited = bannerLimit.tokenLimited
+          || (replyLimit.tokenLimited && (!composerStillUsable || knownWeeklyUsedPct === null || knownWeeklyUsedPct >= 95));
+
+        if (confirmedTokenLimited) {
+          const effLim = bannerLimit.tokenLimited ? bannerLimit : replyLimit;
           const refreshedSessionBlob = await ctx.storageState().catch(() => null);
           return {
             status: 200,
@@ -435,8 +560,8 @@ async function handleSend(body) {
               reply: latestReply,
               replyText: latestReply || null,
               tokenLimited: true,
-              tokenLimitResetAt: postLimit.tokenLimitResetAt,
-              tokenLimitReason: postLimit.tokenLimitReason,
+              tokenLimitResetAt: effLim.tokenLimitResetAt,
+              tokenLimitReason: effLim.tokenLimitReason,
               awaitingApproval: false,
               approvalType: null,
               approvalPrompt: null,
@@ -450,7 +575,7 @@ async function handleSend(body) {
 
         const visibleButtons = await collectApprovalButtons(page);
         const approval = detectApprovalPrompt({
-          bodyText: postText,
+          bodyText: [liveBanners, deltaLog].filter(Boolean).join(' '),
           latestReply,
           visibleButtons,
           exchangeDir,
@@ -490,12 +615,17 @@ async function handleSend(body) {
               }
             }
           }
-          // Non-auto-approvable (or opt-in disabled, or chat_text) -> stop and surface awaiting_approval
           pendingApproval = approval;
           break;
         }
 
-        const stillWorking = /\bmuse\s+is\s+working\b/i.test(postText.slice(-160));
+        const statusTail = await page.evaluate(() => {
+          const el = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
+          const bodyTail = (document.body?.innerText || '').slice(-200);
+          return ((el?.textContent || '') + ' ' + bodyTail).slice(0, 400);
+        }).catch(() => '');
+        const stillWorking = /\bmuse\s+is\s+working\b/i.test(statusTail);
+        if (stillWorking) sawMuseWorking = true;
         if (latestReply && !stillWorking) {
           if (latestReply === prevReply) {
             stableTicks += 1;
@@ -512,6 +642,26 @@ async function handleSend(body) {
       const threadMatch = finalUrl.match(/\/chat\/([a-zA-Z0-9_-]+)/);
       const awaiting = Boolean(pendingApproval?.awaitingApproval);
 
+      // If no assistant reply, no approval prompt, and Muse never even entered "Muse is working",
+      // return an explicit diagnostic error instead of a misleading 200 OK.
+      if (!latestReply && !awaiting && !sawMuseWorking && autoApprovedActions.length === 0) {
+        const finalDelta = extractAppendedDelta(beforeLogText, await getChatLogText(page, 48000));
+        return {
+          status: 502,
+          data: {
+            ok: false,
+            state: 'error',
+            error: 'reply_not_received',
+            reply: null,
+            replyText: null,
+            tokenLimited: false,
+            awaitingApproval: false,
+            detail: finalDelta ? `prompt_only_delta_len_${finalDelta.length}` : 'no_chat_delta_after_send',
+            refreshedSessionBlob,
+          },
+        };
+      }
+
       return {
         status: 200,
         data: {
@@ -519,7 +669,7 @@ async function handleSend(body) {
           state: awaiting ? 'awaiting_approval' : 'healthy',
           threadId: threadMatch ? threadMatch[1] : (body.threadId || null),
           reply: latestReply,
-          replyText: latestReply || (awaiting ? 'awaiting_approval' : 'dispatched'),
+          replyText: latestReply || (awaiting ? 'awaiting_approval' : (sawMuseWorking ? 'working' : 'dispatched')),
           tokenLimited: false,
           tokenLimitResetAt: null,
           tokenLimitReason: null,
@@ -724,14 +874,11 @@ async function handleCheckSession(body) {
       } catch (navErr) {
         return { status: 200, data: { state: 'error', detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` } };
       }
-      // Wait for either Settings button (hydrated logged-in shell) or login redirect
-      await Promise.race([
-        page.locator('button[aria-label="Settings"]').first().waitFor({ state: 'visible', timeout: 15000 }),
-        page.waitForURL(/auth\.meta\.com|login|checkpoint/i, { timeout: 15000 }),
-      ]).catch(() => {});
-      await page.waitForTimeout(1500);
+      // Wait for WebSocket hydration (Settings + chat log / Connected) or login redirect
+      await waitForMuseChatHydration(page, 16000);
+      await page.waitForTimeout(1000);
       const curUrl = page.url();
-      const txt = await getCleanVisibleText(page, 10000);
+      const txt = await getCleanVisibleText(page, 6000);
       if (!curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://')) {
         return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
       }
@@ -739,11 +886,15 @@ async function handleCheckSession(body) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
 
-      // Passive check of visible chat banners & pending approval prompts BEFORE opening Settings modal
-      const bannerLimit = parseTokenLimitFromText(txt, { patterns: SELECTORS.tokenLimitTextPatterns });
+      // Passive check of ONLY live banners & the latest chat message (never old Dec 14 messages!)
+      const liveBanners = await getLiveBannersText(page, 4000);
+      const chatLog = await getChatLogText(page, 48000);
+      const latestChatTail = chatLog.slice(-600);
+      const bannerLimit = parseTokenLimitFromText(liveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
       const visibleButtons = await collectApprovalButtons(page);
       const pendingApproval = detectApprovalPrompt({
-        bodyText: txt,
+        bodyText: [liveBanners, latestChatTail].filter(Boolean).join(' '),
+        latestReply: latestChatTail,
         visibleButtons,
         exchangeDir: typeof body.exchangeDir === 'string' ? body.exchangeDir : null,
         autoApproveDriveTools: false, // passive check NEVER clicks approval buttons

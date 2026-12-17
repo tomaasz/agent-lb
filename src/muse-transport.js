@@ -171,6 +171,7 @@ export class BrowserBridgeTransport {
         threadId: threadId || account.defaultThreadId || null,
         exchangeDir: account.exchangeDir || null,
         autoApproveDriveTools: Boolean(account.autoApproveDriveTools),
+        knownWeeklyUsedPct: typeof account.usage?.weeklyUsedPct === 'number' ? account.usage.weeklyUsedPct : null,
         replyWaitMs: effectiveReplyWait,
         prompt,
         sessionBlob,

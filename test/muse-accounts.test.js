@@ -263,8 +263,10 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
       defaultRegion: 'us-east',
       now: () => fakeNow,
     });
-    await store.addAccount({ name: 'muse-1', vpnRegion: 'us-east', autoApproveDriveTools: true });
-    await store.addAccount({ name: 'muse-2', vpnRegion: 'us-west' });
+    await store.addAccount({ name: 'muse-1', vpnRegion: 'us-east' }); // defaults to autoApproveDriveTools: true
+    await store.addAccount({ name: 'muse-2', vpnRegion: 'us-west', autoApproveDriveTools: false });
+    assert.equal(store.getPublic('muse-1').autoApproveDriveTools, true);
+    assert.equal(store.getPublic('muse-2').autoApproveDriveTools, false);
     await store.saveSession('muse-1', { cookies: [{ name: 's', value: '1' }] });
     await store.saveSession('muse-2', { cookies: [{ name: 's', value: '2' }] });
 

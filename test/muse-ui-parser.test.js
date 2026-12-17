@@ -127,4 +127,34 @@ describe('Muse UI parser & approval safety evaluator', () => {
     const reply = extractLatestReply(before, after, prompt);
     assert.equal(reply, 'Znalazłem 1 nową paczkę batch_muse-4_001.json i rozpoczynam przetwarzanie.');
   });
+
+  it('NEVER returns the tail of a long (>800 char) multiline prompt or old Dec 14 history as lastReply', () => {
+    const oldDec14 = 'Invite Dec 14, 1:32 AM Assistant message: Ważne: wyczerpał się limit tokenów na ten okres, więc wszystkie moje cykliczne zadania przestały się wykonywać.';
+    const longPrompt = [
+      'Sprawdź w Google Drive folder `_akta_trans_exchange_muse-4` i przeczytaj `INSTRUCTIONS.md`.',
+      'Następnie sprawdź `inbox/` i przerób dostępne paczki JSON krok po kroku zgodnie ze schematem.',
+      'Przenieś plik z `inbox/` do `in_progress/`, a po ukończeniu przenieś paczkę (`in_progress/` -> `done/`) oraz zapisywanie wyników w `outbox/` w ramach `_akta_trans_exchange_muse-4`.',
+      'Dla zadań bez `requires_image: true` (np. `judge_fidelity`, `illegible_suggestions`) pracuj wyłącznie na metadanych i tekście źródłowym, bez zgadywania brakujących nazwisk czy miejscowości.',
+      'Zachowaj ścisłą zgodność ze słownikami `reference/surnames.txt` i `reference/places.txt` oraz raportuj postęp krótko po zakończeniu każdej paczki w formacie JSON.',
+    ].join('\n');
+    assert.ok(longPrompt.length > 600);
+
+    // Case 1: Only our long prompt bubble is rendered so far (no assistant reply yet) -> MUST be null!
+    const afterPromptOnly = `${oldDec14} User message: ${longPrompt}`;
+    assert.equal(extractLatestReply(oldDec14, afterPromptOnly, longPrompt), null);
+
+    // Case 2: Assistant actually replied -> returns ONLY the new assistant reply (never old Dec 14, never prompt tail!)
+    const afterWithReply = `${oldDec14} User message: ${longPrompt} Assistant message: Znalazłem 2 paczki w inbox/ i zaczynam od batch_muse-4_001.`;
+    assert.equal(
+      extractLatestReply(oldDec14, afterWithReply, longPrompt),
+      'Znalazłem 2 paczki w inbox/ i zaczynam od batch_muse-4_001.',
+    );
+
+    // Case 3: Virtualized chat log trimmed from top (oldDec14 prefix trimmed) -> still returns ONLY new reply
+    const trimmedAfter = `${oldDec14.slice(-90)} User message: ${longPrompt} Assistant message: Gotowe, paczka zapisana w outbox/.`;
+    assert.equal(
+      extractLatestReply(oldDec14, trimmedAfter, longPrompt),
+      'Gotowe, paczka zapisana w outbox/.',
+    );
+  });
 });
