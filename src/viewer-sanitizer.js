@@ -335,7 +335,7 @@ export function sanitizeMuseForViewer(payload) {
       : null,
     googleDriveConnected: typeof a.googleDriveConnected === 'boolean' ? a.googleDriveConnected : null,
     egress: a.egress
-      ? { ok: Boolean(a.egress.ok), country: a.egress.country || null, stale: Boolean(a.egress.stale) }
+      ? { ok: Boolean(a.egress.ok), mode: a.egress.mode || null, country: a.egress.country || null, stale: Boolean(a.egress.stale) }
       : null,
   }));
 
@@ -344,6 +344,7 @@ export function sanitizeMuseForViewer(payload) {
     regions[id] = {
       regionId: id,
       label: r?.label || id,
+      mode: r?.mode || null,
       ok: Boolean(r?.ok),
       country: r?.country || null,
       stale: Boolean(r?.stale),

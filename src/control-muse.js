@@ -336,7 +336,7 @@ export function createMuseControlHandler({
           approvalPrompt: awaitingApproval ? (updatedPublic?.approvalPrompt || result.approvalPrompt || null) : null,
           autoApprovedActions: Array.isArray(result.autoApprovedActions) ? result.autoApprovedActions : [],
           egressIp: result.egressIp || null,
-          egressCountry: result.egressCountry || 'US',
+          egressCountry: result.egressCountry ?? null,
           latencyMs: result.latencyMs || 0,
         },
       };
@@ -444,7 +444,7 @@ export function createMuseControlHandler({
               : null,
             connectedApps: Array.isArray(probe.connectors?.connectedApps) ? probe.connectors.connectedApps : [],
             egressIp: probe.egressIp || null,
-            egressCountry: probe.egressCountry || 'US',
+            egressCountry: probe.egressCountry ?? null,
           },
         },
       };
@@ -855,7 +855,7 @@ export function createMuseControlHandler({
         return true;
       }
       const vpnMap = await vpnGuard.probeAllRegions();
-      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && r.country === 'US');
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US'));
       if (!anyUsHealthy) {
         sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
         return true;
@@ -899,7 +899,7 @@ export function createMuseControlHandler({
       }
 
       const vpnMap = await vpnGuard.probeAllRegions();
-      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && r.country === 'US');
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US'));
       if (!anyUsHealthy) {
         sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
         return true;

@@ -634,8 +634,8 @@ export function createProxyServer(
   const museStore = hooks.museStore || new MuseAccountStore({
     storagePath: museConfig.storagePath || join(defaultMuseDir, "accounts.json"),
     encryptionKeyPath: museConfig.encryptionKeyPath || defaultMuseKeyPath,
-    regions: Object.keys(museConfig.regions || { "us-east": true }),
-    defaultRegion: museConfig.defaultRegion || "us-east",
+    regions: Object.keys(museConfig.regions || { direct: true }),
+    defaultRegion: museConfig.defaultRegion || "direct",
   });
   const museTransport = hooks.museTransport || createMuseTransport({ config: museConfig, vpnGuard: museVpnGuard });
   if (museConfig.enabled && !hooks.museVpnGuard) {
@@ -6161,7 +6161,7 @@ export function createProxyServer(
     museConfig = resolveMuseConfig();
     museVpnGuard?.updateConfig?.(museConfig);
     museTransport?.updateConfig?.(museConfig);
-    museStore?.updateRegions?.(Object.keys(museConfig.regions || { "us-east": true }), museConfig.defaultRegion || "us-east");
+    museStore?.updateRegions?.(Object.keys(museConfig.regions || { direct: true }), museConfig.defaultRegion || "direct");
     if (!hooks.museVpnGuard) {
       if (museConfig.enabled) {
         museVpnGuard?.start?.();

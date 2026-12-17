@@ -97,7 +97,7 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
 
   it('fails closed with 503 muse_us_vpn_unavailable on non-US country (PL/DE/CA)', async () => {
     for (const country of ['Poland', 'DE', 'Canada', '']) {
-      const cfg = validateMuseConfig({ enabled: true });
+      const cfg = validateMuseConfig({ enabled: true, defaultRegion: 'us-east', regions: { 'us-east': {} } });
       const guard = new MuseVpnGuard({
         config: cfg,
         controlProbe: async () => ({ public_ip: '203.0.113.5', country }),
@@ -116,7 +116,7 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
   });
 
   it('fails closed when proxied GeoIP cross-check disagrees (PL) even if Gluetun reports US', async () => {
-    const cfg = validateMuseConfig({ enabled: true });
+    const cfg = validateMuseConfig({ enabled: true, defaultRegion: 'us-east', regions: { 'us-east': {} } });
     const guard = new MuseVpnGuard({
       config: cfg,
       controlProbe: async () => ({ public_ip: '198.51.100.20', country: 'United States' }),
@@ -129,7 +129,7 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
   });
 
   it('fails closed when Gluetun is unreachable, returns empty IP, or leaks host IP', async () => {
-    const cfg = validateMuseConfig({ enabled: true });
+    const cfg = validateMuseConfig({ enabled: true, defaultRegion: 'us-east', regions: { 'us-east': {} } });
     const guardUnreachable = new MuseVpnGuard({
       config: cfg,
       controlProbe: async () => { throw new Error('ECONNREFUSED'); },
@@ -170,7 +170,7 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
   });
 
   it('detects IPv6 and IPv4-mapped host IP leaks and rejects empty geoIp cross-checks', async () => {
-    const cfg = validateMuseConfig({ enabled: true });
+    const cfg = validateMuseConfig({ enabled: true, defaultRegion: 'us-east', regions: { 'us-east': {} } });
     const guardV6 = new MuseVpnGuard({
       config: cfg,
       disallowedHostIp: '2001:db8::1',
@@ -235,5 +235,34 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
       () => guardNonUs.assertUsEgress('ws-dallas'),
       (err) => err instanceof MuseUsVpnUnavailableError && /proxy_non_us_country/i.test(err.reason),
     );
+  });
+
+  it('allows direct egress mode without US VPN requirement and reports ok:true, mode:"direct"', async () => {
+    const cfg = validateMuseConfig({ enabled: true });
+    assert.equal(cfg.defaultRegion, 'direct');
+    const guard = new MuseVpnGuard({
+      config: cfg,
+      disallowedHostIp: '217.28.134.167',
+      geoIpProbe: async () => ({ ip: '217.28.134.167', country: 'PL' }),
+    });
+    // Even before first probe, statusSnapshot reports ok: true, mode: 'direct'
+    const preSnap = guard.statusSnapshot();
+    assert.equal(preSnap.direct.ok, true);
+    assert.equal(preSnap.direct.mode, 'direct');
+
+    const res = await guard.assertUsEgress('direct');
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, 'direct');
+    assert.equal(res.country, 'PL');
+    assert.equal(res.ip, '217.28.134.167');
+
+    // Even if GeoIP lookup fails, direct mode stays available (no false 503)
+    const guardOfflineGeo = new MuseVpnGuard({
+      config: cfg,
+      geoIpProbe: async () => { throw new Error('timeout'); },
+    });
+    const res2 = await guardOfflineGeo.assertUsEgress('direct');
+    assert.equal(res2.ok, true);
+    assert.equal(res2.mode, 'direct');
   });
 });

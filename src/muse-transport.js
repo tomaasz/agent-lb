@@ -152,8 +152,9 @@ export class BrowserBridgeTransport {
    * }} params
    */
   async sendMessage({ account, sessionBlob, prompt, threadId = null, timeoutMs = undefined, replyWaitMs = undefined }) {
-    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
+    const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
     const vpn = await this._vpnGuard.assertUsEgress(regionId);
     const startedAt = Date.now();
 
@@ -165,8 +166,9 @@ export class BrowserBridgeTransport {
       body: {
         accountName: account.name,
         regionId,
-        bridgeProxyUrl: region.bridgeProxyUrl,
-        timezone: region.timezone || 'America/New_York',
+        egressMode,
+        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         threadId: threadId || account.defaultThreadId || null,
         exchangeDir: account.exchangeDir || null,
@@ -257,8 +259,9 @@ export class BrowserBridgeTransport {
    * @param {{ account: any, sessionBlob: any, includeUsage?: boolean }} params
    */
   async checkSession({ account, sessionBlob, includeUsage = true }) {
-    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
+    const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
     const vpn = await this._vpnGuard.assertUsEgress(regionId);
 
     const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/check-session', {
@@ -267,8 +270,9 @@ export class BrowserBridgeTransport {
       body: {
         accountName: account.name,
         regionId,
-        bridgeProxyUrl: region.bridgeProxyUrl,
-        timezone: region.timezone || 'America/New_York',
+        egressMode,
+        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         exchangeDir: account.exchangeDir || null,
         sessionBlob,
@@ -313,8 +317,9 @@ export class BrowserBridgeTransport {
    * @param {{ account: any, ttlSeconds?: number }} params
    */
   async startLoginSession({ account, ttlSeconds = undefined }) {
-    const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
+    const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
     const vpn = await this._vpnGuard.assertUsEgress(regionId);
     const ttl = ttlSeconds || this._config?.loginSessionTtlSeconds || 600;
     const expectedHost = this._config?.novncBindIp || '100.87.39.48';
@@ -326,8 +331,9 @@ export class BrowserBridgeTransport {
       body: {
         accountName: account.name,
         regionId,
-        bridgeProxyUrl: region.bridgeProxyUrl,
-        timezone: region.timezone || 'America/New_York',
+        egressMode,
+        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         novncBindIp: expectedHost,
         novncPort: expectedPort,

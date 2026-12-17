@@ -108,10 +108,15 @@ var museFleetModule = (function () {
 
     clearEl(pillsEl);
     var regions = (data && data.regions && typeof data.regions === 'object') ? data.regions : {};
-    Object.keys(regions).forEach(function (rid) {
+    var regionIds = Object.keys(regions);
+    regionIds.forEach(function (rid) {
       var r = regions[rid] || {};
-      var ok = Boolean(r.ok && r.country === 'US');
-      var pill = el('span', 'badge ' + (ok ? 'badge-ok' : 'badge-bad'), (r.label || rid) + ': ' + (ok ? t('museVpnOk') : t('museVpnDown')));
+      var isDirect = r.mode === 'direct' || rid === 'direct';
+      var ok = isDirect ? (r.ok !== false) : Boolean(r.ok && r.country === 'US');
+      var statusTxt = isDirect
+        ? (t('museDirectOk') + (r.country ? ' (' + r.country + ')' : ''))
+        : (ok ? t('museVpnOk') : t('museVpnDown'));
+      var pill = el('span', 'badge ' + (ok ? 'badge-ok' : 'badge-bad'), (r.label || rid) + ': ' + statusTxt);
       pillsEl.appendChild(pill);
     });
 
@@ -154,7 +159,7 @@ var museFleetModule = (function () {
         ? 'badge-ok'
         : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'badge-warn' : 'badge-bad');
       head.appendChild(el('span', 'badge ' + stateCls, stateLabel(acc.state)));
-      head.appendChild(el('span', 'badge', acc.vpnRegion || 'us-east'));
+      head.appendChild(el('span', 'badge', acc.vpnRegion || 'direct'));
       card.appendChild(head);
 
       if (acc.email) {
@@ -239,8 +244,15 @@ var museFleetModule = (function () {
         card.appendChild(el('div', 'muse-approval-box', apText));
       }
 
-      if (acc.egress && acc.egress.country) {
-        card.appendChild(el('div', 'col-hint', 'Egress: ' + acc.egress.country + (acc.egress.ip ? ' (' + acc.egress.ip + ')' : '')));
+      if (acc.egress) {
+        var isDirectEgress = acc.egress.mode === 'direct' || acc.vpnRegion === 'direct';
+        var egParts = [];
+        if (isDirectEgress) egParts.push('Direct');
+        if (acc.egress.country) egParts.push(acc.egress.country);
+        if (acc.egress.ip) egParts.push(acc.egress.ip);
+        if (egParts.length > 0) {
+          card.appendChild(el('div', 'col-hint', 'Egress: ' + egParts.join(' · ')));
+        }
       }
 
       if (!data.viewerMode) {
@@ -411,6 +423,35 @@ var museFleetModule = (function () {
           });
         });
         actions.appendChild(btnAutoDrive);
+
+        if (regionIds.length > 1) {
+          var selEgress = document.createElement('select');
+          selEgress.className = 'btn btn-xs';
+          selEgress.title = t('museEgressChangeBtn');
+          selEgress.setAttribute('aria-label', t('museEgressChangeBtn') + ' ' + acc.name);
+          regionIds.forEach(function (rid) {
+            var opt = document.createElement('option');
+            opt.value = rid;
+            opt.textContent = (regions[rid] && regions[rid].label) ? regions[rid].label : rid;
+            if (rid === acc.vpnRegion) opt.selected = true;
+            selEgress.appendChild(opt);
+          });
+          selEgress.addEventListener('change', function () {
+            var chosenReg = selEgress.value;
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+              vpnRegion: chosenReg,
+            }).then(function (r) {
+              if (r && r.ok) {
+                note(acc.name + ': egress → ' + chosenReg);
+                loadMuseFleet();
+              } else {
+                note((r && r.error) || 'Failed to update egress', true);
+                loadMuseFleet();
+              }
+            });
+          });
+          actions.appendChild(selEgress);
+        }
 
         var btnEmail = el('button', 'btn btn-xs', t('museEmailEditBtn'));
         btnEmail.type = 'button';

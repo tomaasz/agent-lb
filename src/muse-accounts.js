@@ -251,8 +251,11 @@ export class MuseAccountStore {
     return next;
   }
 
-  /** Pick the configured US region with the fewest assigned accounts (round-robin tie-break). */
+  /** Pick the default region (`direct` when default) or balanced VPN region for multi-VPN pools. */
   _pickBalancedRegion() {
+    if (this._defaultRegion === 'direct' && this._regions.includes('direct')) {
+      return 'direct';
+    }
     /** @type {Map<string, number>} */
     const counts = new Map();
     for (const r of this._regions) counts.set(r, 0);
@@ -304,7 +307,11 @@ export class MuseAccountStore {
     if (acc.state === 'awaiting_approval' || acc.awaitingApproval) return 'awaiting_approval';
     if (vpnStatusByRegion) {
       const reg = vpnStatusByRegion[acc.vpnRegion];
-      if (!reg || !reg.ok || reg.country !== 'US') {
+      const isDirect = reg?.mode === 'direct' || acc.vpnRegion === 'direct';
+      if (!isDirect && (!reg || !reg.ok || reg.country !== 'US')) {
+        return 'vpn_unavailable';
+      }
+      if (isDirect && reg && reg.ok === false) {
         return 'vpn_unavailable';
       }
     }
@@ -961,13 +968,16 @@ export class MuseAccountStore {
       egress: reg
         ? {
             ok: Boolean(reg.ok),
+            mode: reg.mode || (acc.vpnRegion === 'direct' ? 'direct' : 'gluetun'),
             ip: reg.ip || null,
             country: reg.country || null,
             city: reg.city || null,
             stale: Boolean(reg.stale),
             verifiedAt: reg.verifiedAt || null,
           }
-        : null,
+        : (acc.vpnRegion === 'direct'
+          ? { ok: true, mode: 'direct', ip: null, country: null, city: 'Direct', stale: false, verifiedAt: null }
+          : null),
     };
   }
 
@@ -1019,7 +1029,7 @@ export class MuseAccountStore {
     }
     const vpnRegions = vpnStatusByRegion ? Object.values(vpnStatusByRegion) : [];
     const vpnTotalRegions = vpnRegions.length;
-    const vpnHealthyRegions = vpnRegions.filter((r) => r && r.ok && r.country === 'US').length;
+    const vpnHealthyRegions = vpnRegions.filter((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US')).length;
     return {
       total,
       enabled,

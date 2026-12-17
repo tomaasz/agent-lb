@@ -12,6 +12,7 @@ services:
   gluetun-us-east:
     image: qmcgaw/gluetun:v3
     container_name: muse-gluetun-us-east
+    profiles: ["vpn"]
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
@@ -46,12 +47,9 @@ services:
       - PUBLICIP_ENABLED=yes
       - HEALTH_TARGET_ADDRESSES=cloudflare.com:443
     ports:
-      # Loopback-only ports for agent-lb on debian-lite
+      # Loopback-only Gluetun control/proxy ports (used only when --profile vpn is enabled)
       - "127.0.0.1:8011:8000"
       - "127.0.0.1:8881:8888"
-      - "127.0.0.1:3461:3461"
-      # Tailscale-only on-demand one-time-token noVNC guided login port
-      - "${MUSE_TAILSCALE_IP:-100.87.39.48}:6081:6081"
     healthcheck:
       test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
       interval: 15s
@@ -158,10 +156,14 @@ services:
     image: agent-lb-muse-browser-bridge:local
     container_name: muse-browser-bridge
     restart: unless-stopped
-    network_mode: "service:gluetun-us-east"
-    depends_on:
-      gluetun-us-east:
-        condition: service_healthy
+    networks:
+      muse-vpn-net:
+        ipv4_address: 172.30.34.20
+    ports:
+      # Loopback-only bridge API for agent-lb on debian-lite
+      - "127.0.0.1:3461:3461"
+      # Tailscale-only on-demand one-time-token noVNC guided login port
+      - "${MUSE_TAILSCALE_IP:-100.87.39.48}:6081:6081"
     read_only: true
     shm_size: "512m"
     tmpfs:
@@ -174,7 +176,8 @@ services:
       - MUSE_BRIDGE_HOST=0.0.0.0
       - MUSE_BRIDGE_PORT=3461
       - MUSE_NOVNC_PORT=6081
-      - MUSE_GLUETUN_CONTROL_URL=http://127.0.0.1:8000
+      - MUSE_DEFAULT_EGRESS=direct
+      - MUSE_GLUETUN_CONTROL_URL=${MUSE_GLUETUN_CONTROL_URL:-}
       - MUSE_BRIDGE_SECRET=${MUSE_BRIDGE_SECRET}
 
 networks:

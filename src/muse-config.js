@@ -6,12 +6,23 @@ import net from 'node:net';
 import { isLoopbackAddr, isTailnetAddr, maskSecret } from './access-control.js';
 import { classifyConnectIp, isForbiddenConnectHost } from './vault-provider.js';
 
-export const DEFAULT_MUSE_REGION_IDS = Object.freeze(['us-east', 'us-central', 'us-west']);
+export const DEFAULT_MUSE_REGION_IDS = Object.freeze(['direct', 'us-east', 'us-central', 'us-west']);
 
 export const DEFAULT_MUSE_REGIONS = Object.freeze({
+  direct: Object.freeze({
+    id: 'direct',
+    label: 'Direct',
+    egressType: 'direct',
+    controlUrl: null,
+    proxyUrl: null,
+    bridgeProxyUrl: null,
+    timezone: 'Europe/Warsaw',
+    requiredCountry: null,
+  }),
   'us-east': Object.freeze({
     id: 'us-east',
     label: 'US East',
+    egressType: 'gluetun',
     controlUrl: 'http://127.0.0.1:8011',
     proxyUrl: 'http://127.0.0.1:8881',
     bridgeProxyUrl: 'http://127.0.0.1:8888',
@@ -21,6 +32,7 @@ export const DEFAULT_MUSE_REGIONS = Object.freeze({
   'us-central': Object.freeze({
     id: 'us-central',
     label: 'US Central',
+    egressType: 'gluetun',
     controlUrl: 'http://127.0.0.1:8012',
     proxyUrl: 'http://127.0.0.1:8882',
     bridgeProxyUrl: 'http://172.30.34.12:8888',
@@ -30,6 +42,7 @@ export const DEFAULT_MUSE_REGIONS = Object.freeze({
   'us-west': Object.freeze({
     id: 'us-west',
     label: 'US West',
+    egressType: 'gluetun',
     controlUrl: 'http://127.0.0.1:8013',
     proxyUrl: 'http://127.0.0.1:8883',
     bridgeProxyUrl: 'http://172.30.34.13:8888',
@@ -47,7 +60,7 @@ export const DEFAULT_MUSE_CONFIG = Object.freeze({
   novncBindIp: '100.87.39.48',
   novncPort: 6081,
   loginSessionTtlSeconds: 600,
-  defaultRegion: 'us-east',
+  defaultRegion: 'direct',
   vpnCheckTtlMs: 30_000,
   vpnGeoCrossCheckIntervalMs: 300_000,
   vpnProbeTimeoutMs: 5_000,
@@ -61,7 +74,7 @@ export const DEFAULT_MUSE_CONFIG = Object.freeze({
   periodicCheckIntervalMs: 1_800_000,
   broadcastDelayRangeMs: Object.freeze([15_000, 30_000]),
   regions: Object.freeze({
-    'us-east': DEFAULT_MUSE_REGIONS['us-east'],
+    direct: DEFAULT_MUSE_REGIONS.direct,
   }),
   aktaSync: Object.freeze({
     enabled: false,
@@ -108,7 +121,7 @@ const REGION_KEYS = new Set([
   'timezone',
   'requiredCountry',
 ]);
-const VALID_EGRESS_TYPES = new Set(['gluetun', 'http-proxy']);
+const VALID_EGRESS_TYPES = new Set(['direct', 'gluetun', 'http-proxy']);
 const AKTA_SYNC_KEYS = new Set(['enabled', 'baseUrl', 'allowPrivateTarget', 'timeoutMs']);
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 const REGION_ID_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
@@ -529,12 +542,12 @@ export function validateMuseConfig(raw) {
   /** @type {Record<string, any>} */
   const regions = {};
   if (raw.regions === undefined) {
-    regions['us-east'] = { ...DEFAULT_MUSE_REGIONS['us-east'], controlToken: null };
+    regions.direct = { ...DEFAULT_MUSE_REGIONS.direct, controlToken: null };
   } else {
     assertPlainObject(raw.regions, 'muse.regions');
     const keys = Object.keys(raw.regions);
     if (keys.length === 0 || keys.length > 10) {
-      throw new Error('muse.regions must define between 1 and 10 US VPN regions');
+      throw new Error('muse.regions must define between 1 and 10 egress regions');
     }
     for (const regionId of keys) {
       if (!REGION_ID_RE.test(regionId)) {
@@ -548,15 +561,19 @@ export function validateMuseConfig(raw) {
         ? entry.label.trim().slice(0, 64)
         : (preset?.label || regionId);
       const egressType = entry.egressType === undefined || entry.egressType === ''
-        ? 'gluetun'
+        ? (preset?.egressType || (regionId === 'direct' ? 'direct' : 'gluetun'))
         : String(entry.egressType).trim().toLowerCase();
       if (!VALID_EGRESS_TYPES.has(egressType)) {
         throw new Error(`muse.regions.${regionId}.egressType must be one of: ${[...VALID_EGRESS_TYPES].join(', ')}`);
       }
       let controlUrl = null;
-      let proxyUrl;
-      let bridgeProxyUrl;
-      if (egressType === 'http-proxy') {
+      let proxyUrl = null;
+      let bridgeProxyUrl = null;
+      if (egressType === 'direct') {
+        controlUrl = null;
+        proxyUrl = null;
+        bridgeProxyUrl = null;
+      } else if (egressType === 'http-proxy') {
         if (entry.controlUrl !== undefined && entry.controlUrl !== null && String(entry.controlUrl).trim() !== '') {
           controlUrl = validateLoopbackHttpUrl(entry.controlUrl, `muse.regions.${regionId}.controlUrl`);
         }
@@ -580,15 +597,22 @@ export function validateMuseConfig(raw) {
       }
       const timezone = typeof entry.timezone === 'string' && entry.timezone.trim()
         ? entry.timezone.trim().slice(0, 64)
-        : (preset?.timezone || 'America/New_York');
+        : (preset?.timezone || (egressType === 'direct' ? 'Europe/Warsaw' : 'America/New_York'));
       if (CONTROL_CHAR_RE.test(timezone)) {
         throw new Error(`muse.regions.${regionId}.timezone contains invalid characters`);
       }
-      const requiredCountry = entry.requiredCountry === undefined
-        ? 'US'
-        : String(entry.requiredCountry).trim().toUpperCase();
-      if (requiredCountry !== 'US') {
-        throw new Error(`muse.regions.${regionId}.requiredCountry must be "US" (fail-closed US-only policy)`);
+      let requiredCountry = null;
+      if (egressType === 'direct') {
+        requiredCountry = entry.requiredCountry === undefined || entry.requiredCountry === null || entry.requiredCountry === ''
+          ? null
+          : String(entry.requiredCountry).trim().toUpperCase().slice(0, 8);
+      } else {
+        requiredCountry = entry.requiredCountry === undefined
+          ? 'US'
+          : String(entry.requiredCountry).trim().toUpperCase();
+        if (requiredCountry !== 'US') {
+          throw new Error(`muse.regions.${regionId}.requiredCountry must be "US" (fail-closed US-only policy)`);
+        }
       }
       let controlToken = null;
       if (entry.controlToken !== undefined && entry.controlToken !== null && String(entry.controlToken).trim() !== '') {
@@ -606,7 +630,7 @@ export function validateMuseConfig(raw) {
         proxyUrl,
         bridgeProxyUrl,
         timezone,
-        requiredCountry: 'US',
+        requiredCountry,
       };
     }
   }

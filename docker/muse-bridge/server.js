@@ -34,7 +34,8 @@ const LISTEN_HOST = process.env.MUSE_BRIDGE_HOST || '127.0.0.1';
 const LISTEN_PORT = Number(process.env.MUSE_BRIDGE_PORT || 3461);
 const NOVNC_PORT = Number(process.env.MUSE_NOVNC_PORT || 6081);
 const BRIDGE_SECRET = (process.env.MUSE_BRIDGE_SECRET || '').trim();
-const GLUETUN_CONTROL_URL = (process.env.MUSE_GLUETUN_CONTROL_URL || 'http://127.0.0.1:8000').replace(/\/+$/, '');
+const DEFAULT_EGRESS_MODE = (process.env.MUSE_DEFAULT_EGRESS || 'direct').trim().toLowerCase();
+const GLUETUN_CONTROL_URL = (process.env.MUSE_GLUETUN_CONTROL_URL || '').trim().replace(/\/+$/, '');
 const NOVNC_WEB_ROOT = process.env.NOVNC_WEB_ROOT || '/usr/share/novnc';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 
@@ -181,7 +182,15 @@ async function readJsonBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function verifyLocalUsVpn(bridgeProxyUrl = null) {
+async function verifyLocalUsVpn(bridgeProxyUrl = null, egressMode = DEFAULT_EGRESS_MODE) {
+  const mode = String(egressMode || DEFAULT_EGRESS_MODE || 'direct').trim().toLowerCase();
+  if (mode === 'direct' || (!bridgeProxyUrl && !GLUETUN_CONTROL_URL)) {
+    return { ok: true, mode: 'direct', ip: null, country: null };
+  }
+  if (mode === 'http-proxy' && bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost|172\.30\.34\.\d+):/i.test(bridgeProxyUrl)) {
+    // External static HTTP proxy (e.g. Webshare US) is already verified fail-closed by AgentLB MuseVpnGuard
+    return { ok: true, mode: 'http-proxy', ip: null, country: 'US' };
+  }
   let controlBase = GLUETUN_CONTROL_URL;
   if (bridgeProxyUrl && !/^http:\/\/(?:127\.0\.0\.1|localhost):8888$/i.test(bridgeProxyUrl)) {
     try {
@@ -190,6 +199,9 @@ async function verifyLocalUsVpn(bridgeProxyUrl = null) {
         controlBase = `http://${parsed.hostname}:8000`;
       }
     } catch { /* fall back to local control URL */ }
+  }
+  if (!controlBase) {
+    return { ok: false, reason: 'gluetun_not_configured' };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -201,12 +213,17 @@ async function verifyLocalUsVpn(bridgeProxyUrl = null) {
     const ip = String(data?.public_ip || '').trim();
     const isUs = country === 'US' || country === 'USA' || country === 'UNITED STATES' || country === 'UNITED STATES OF AMERICA';
     if (!ip || !isUs) return { ok: false, ip: ip || null, country: country || null, reason: 'non_us_country' };
-    return { ok: true, ip, country: 'US' };
+    return { ok: true, mode: 'gluetun', ip, country: 'US' };
   } catch (err) {
     return { ok: false, reason: err?.message || 'gluetun_unreachable' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function createIsolatedAccountProfileDir(accountName, purpose = 'run') {
+  const safe = String(accountName || 'muse').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 40) || 'muse';
+  return mkdtempSync(join(tmpdir(), `muse-${purpose}-${safe}-`));
 }
 
 function withRegionMutex(regionId, fn) {
@@ -240,21 +257,32 @@ async function findFirstVisible(page, selectors, timeoutMs = 8000) {
   return null;
 }
 
-async function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
-  /** @type {any} */
-  const opts = {
-    locale: 'en-US',
-    timezoneId: timezone || 'America/New_York',
-    viewport: { width: 1366, height: 860 },
-  };
-  if (sessionBlob && typeof sessionBlob === 'object') {
-    opts.storageState = sessionBlob;
+async function hydrateSessionIntoContext(ctx, sessionBlob) {
+  if (!sessionBlob || typeof sessionBlob !== 'object') return;
+  if (Array.isArray(sessionBlob.cookies) && sessionBlob.cookies.length > 0) {
+    await ctx.addCookies(sessionBlob.cookies).catch(() => {});
   }
-  const cleanProxy = await resolveCleanProxyUrl(bridgeProxyUrl);
-  if (cleanProxy) {
-    opts.proxy = { server: cleanProxy };
+  if (Array.isArray(sessionBlob.origins) && sessionBlob.origins.length > 0) {
+    const originsMap = {};
+    for (const o of sessionBlob.origins) {
+      if (o?.origin && Array.isArray(o.localStorage) && o.localStorage.length > 0) {
+        originsMap[o.origin] = o.localStorage;
+      }
+    }
+    if (Object.keys(originsMap).length > 0) {
+      await ctx.addInitScript((map) => {
+        const entries = map[window.location.origin];
+        if (!Array.isArray(entries)) return;
+        for (const item of entries) {
+          try {
+            if (item && typeof item.name === 'string' && typeof item.value === 'string' && !window.localStorage.getItem(item.name)) {
+              window.localStorage.setItem(item.name, item.value);
+            }
+          } catch { /* ignore storage quota errors */ }
+        }
+      }, originsMap).catch(() => {});
+    }
   }
-  return opts;
 }
 
 async function getChatLogText(page, maxLen = 48000) {
@@ -397,11 +425,14 @@ async function collectApprovalButtons(page) {
 }
 
 async function handleSend(body) {
-  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
+  const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
+  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+  const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
-  const regionId = String(body.regionId || 'us-east');
+  const regionId = String(body.regionId || 'direct');
+  const mutexKey = egressMode === 'direct' ? `acct:${String(body.accountName || 'muse')}` : regionId;
   const replyWaitMs = Math.max(2000, Math.min(30000, Number(body.replyWaitMs) || 12000));
   const autoApproveDriveTools = Boolean(body.autoApproveDriveTools);
   const knownWeeklyUsedPct = typeof body.knownWeeklyUsedPct === 'number' && Number.isFinite(body.knownWeeklyUsedPct)
@@ -409,14 +440,21 @@ async function handleSend(body) {
     : null;
   const exchangeDir = typeof body.exchangeDir === 'string' && body.exchangeDir.trim() ? body.exchangeDir.trim() : null;
 
-  return withRegionMutex(regionId, async () => {
-    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
-    const launchOpts = { headless: true, args: CHROMIUM_ARGS };
+  return withRegionMutex(mutexKey, async () => {
+    const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
+    const profileDir = createIsolatedAccountProfileDir(body.accountName, 'send');
+    const launchOpts = {
+      headless: true,
+      args: CHROMIUM_ARGS,
+      locale: 'en-US',
+      timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
+      viewport: { width: 1440, height: 960 },
+    };
     if (cleanProxy) launchOpts.proxy = { server: cleanProxy };
-    const browser = await chromium.launch(launchOpts);
+    const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
     try {
-      const ctx = await browser.newContext(await contextOptions({ ...body, bridgeProxyUrl: null }));
-      const page = await ctx.newPage();
+      await hydrateSessionIntoContext(ctx, body.sessionBlob);
+      const page = ctx.pages()[0] || await ctx.newPage();
       const baseClean = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '');
       const targetUrl = body.threadId
         ? `${baseClean}/chat/${encodeURIComponent(body.threadId)}`
@@ -790,7 +828,8 @@ async function handleSend(body) {
         },
       };
     } finally {
-      await browser.close().catch(() => {});
+      await ctx.close().catch(() => {});
+      rmSync(profileDir, { recursive: true, force: true });
     }
   });
 }
@@ -955,27 +994,29 @@ async function scrapeUsageAndConnectors(page) {
 }
 
 async function handleCheckSession(body) {
-  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
+  const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
+  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+  const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
-  const regionId = String(body.regionId || 'us-east');
-  return withRegionMutex(regionId, async () => {
-    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
-    const launchOpts = { headless: true, args: CHROMIUM_ARGS };
+  const regionId = String(body.regionId || 'direct');
+  const mutexKey = egressMode === 'direct' ? `acct:${String(body.accountName || 'muse')}` : regionId;
+  return withRegionMutex(mutexKey, async () => {
+    const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
+    const profileDir = createIsolatedAccountProfileDir(body.accountName, 'check');
+    const launchOpts = {
+      headless: true,
+      args: CHROMIUM_ARGS,
+      locale: 'en-US',
+      timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
+      viewport: { width: 1440, height: 960 },
+    };
     if (cleanProxy) launchOpts.proxy = { server: cleanProxy };
-    const browser = await chromium.launch(launchOpts);
+    const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
     try {
-      const ctxOpts = {
-        locale: 'en-US',
-        timezoneId: body.timezone || 'America/New_York',
-        viewport: { width: 1440, height: 960 },
-      };
-      if (body.sessionBlob && typeof body.sessionBlob === 'object') {
-        ctxOpts.storageState = body.sessionBlob;
-      }
-      const ctx = await browser.newContext(ctxOpts);
-      const page = await ctx.newPage();
+      await hydrateSessionIntoContext(ctx, body.sessionBlob);
+      const page = ctx.pages()[0] || await ctx.newPage();
       const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
       try {
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
@@ -1085,7 +1126,8 @@ async function handleCheckSession(body) {
         },
       };
     } finally {
-      await browser.close().catch(() => {});
+      await ctx.close().catch(() => {});
+      rmSync(profileDir, { recursive: true, force: true });
     }
   });
 }
@@ -1125,7 +1167,9 @@ function waitForTcpPort(port, timeoutMs = 5000) {
 }
 
 async function handleStartLoginSession(body) {
-  const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
+  const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
+  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+  const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
@@ -1137,7 +1181,7 @@ async function handleStartLoginSession(body) {
   const novncBindIp = String(body.novncBindIp || '100.87.39.48').trim();
   const novncPort = NOVNC_PORT;
   const display = ':99';
-  const profileDir = mkdtempSync(join(tmpdir(), 'muse-login-'));
+  const profileDir = createIsolatedAccountProfileDir(body.accountName, 'login');
   const procs = [];
   let context = null;
 
@@ -1161,18 +1205,16 @@ async function handleStartLoginSession(body) {
       args: [...CHROMIUM_ARGS, '--window-position=0,0', '--window-size=1440,960'],
       env: { ...process.env, DISPLAY: display },
       locale: 'en-US',
-      timezoneId: body.timezone || 'America/New_York',
+      timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
       viewport: null,
     };
-    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
+    const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
     if (cleanProxy) {
       launchOpts.proxy = { server: cleanProxy };
     }
 
     context = await chromium.launchPersistentContext(profileDir, launchOpts);
-    if (Array.isArray(body.sessionBlob?.cookies) && body.sessionBlob.cookies.length > 0) {
-      await context.addCookies(body.sessionBlob.cookies).catch(() => {});
-    }
+    await hydrateSessionIntoContext(context, body.sessionBlob);
     const page = context.pages()[0] || await context.newPage();
     // Navigate asynchronously so the Tailscale noVNC URL returns in ~2-3s without racing HTTP timeouts
     page.goto(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai', { waitUntil: 'commit', timeout: 45000 }).catch(() => {});
@@ -1255,9 +1297,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && url.pathname === '/health') {
-      const vpn = await verifyLocalUsVpn();
+      const vpn = await verifyLocalUsVpn(null, DEFAULT_EGRESS_MODE);
       sendJson(res, vpn.ok ? 200 : 503, {
         ok: vpn.ok,
+        mode: vpn.mode || DEFAULT_EGRESS_MODE,
         vpn,
         browserReady: true,
         activeLoginSession: Boolean(activeLoginSession),

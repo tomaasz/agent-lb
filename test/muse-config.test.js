@@ -10,18 +10,20 @@ import {
 import { validateConfigCandidate } from '../src/config.js';
 
 describe('muse-config fail-closed validation', () => {
-  it('returns undefined when absent and normalizes safe defaults', () => {
+  it('returns undefined when absent and normalizes safe defaults (direct egress)', () => {
     assert.equal(validateMuseConfig(undefined), undefined);
     const cfg = validateMuseConfig({ enabled: false });
     assert.equal(cfg.enabled, false);
     assert.equal(cfg.transport, 'browser-bridge');
-    assert.equal(cfg.defaultRegion, 'us-east');
+    assert.equal(cfg.defaultRegion, 'direct');
     assert.equal(cfg.maxPromptBytes, 65536);
     assert.equal(cfg.rateLimitPerAccountRpm, 6);
     assert.deepEqual(cfg.broadcastDelayRangeMs, [15000, 30000]);
     assert.equal(cfg.vpnCheckTtlMs, 30000);
     assert.equal(cfg.novncBindIp, '100.87.39.48');
-    assert.equal(cfg.regions['us-east'].requiredCountry, 'US');
+    assert.equal(cfg.regions.direct.egressType, 'direct');
+    assert.equal(cfg.regions.direct.proxyUrl, null);
+    assert.equal(cfg.regions.direct.requiredCountry, null);
   });
 
   it('rejects prototype pollution keys and unknown keys', () => {

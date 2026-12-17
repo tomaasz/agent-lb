@@ -31,6 +31,8 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
         enabled: true,
         bridgeUrl: bridge.url,
         bridgeSecret: '0123456789abcdef0123456789abcdef',
+        defaultRegion: 'us-east',
+        regions: { 'us-east': {} },
       });
       const vpnGuard = new MuseVpnGuard({
         config: cfg,
@@ -75,6 +77,8 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
         enabled: true,
         bridgeUrl: bridge.url,
         bridgeSecret: 'abcdef0123456789abcdef0123456789',
+        defaultRegion: 'us-east',
+        regions: { 'us-east': {} },
       });
       const vpnGuard = new MuseVpnGuard({
         config: cfg,
@@ -114,6 +118,8 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
         enabled: true,
         bridgeUrl: bridge.url,
         novncBindIp: '100.87.39.48',
+        defaultRegion: 'us-east',
+        regions: { 'us-east': {} },
       });
       const vpnGuard = new MuseVpnGuard({
         config: cfg,
@@ -265,7 +271,12 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
       res.end(JSON.stringify({ ok: false, error: 'muse_us_vpn_unavailable', reason: 'sidecar_check_failed' }));
     });
     try {
-      const cfg = validateMuseConfig({ enabled: true, bridgeUrl: bridge.url });
+      const cfg = validateMuseConfig({
+        enabled: true,
+        bridgeUrl: bridge.url,
+        defaultRegion: 'us-east',
+        regions: { 'us-east': {} },
+      });
       const vpnGuard = new MuseVpnGuard({
         config: cfg,
         controlProbe: async () => ({ public_ip: '198.51.100.10', country: 'United States' }),
@@ -297,5 +308,36 @@ describe('MuseTransport (browser-bridge, http-api) & noVNC one-time gate', () =>
     assert.equal(decoded.ok, true);
 
     assert.throws(() => decodeChunkedBuffer(Buffer.from('10xyz\r\nhello\r\n0\r\n\r\n')), /invalid chunk size/i);
+  });
+
+  it('sends prompt in direct mode with egressMode="direct" and bridgeProxyUrl=null without requiring US IP', async () => {
+    let seenPayload = null;
+    const bridge = await startServer(async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      seenPayload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, state: 'healthy', reply: 'OK', replyText: 'OK' }));
+    });
+    try {
+      const cfg = validateMuseConfig({ enabled: true, bridgeUrl: bridge.url });
+      const vpnGuard = new MuseVpnGuard({
+        config: cfg,
+        geoIpProbe: async () => ({ ip: '217.28.134.167', country: 'PL' }),
+      });
+      const transport = createMuseTransport({ config: cfg, vpnGuard });
+      const out = await transport.sendMessage({
+        account: { name: 'muse-5', vpnRegion: 'direct', transport: 'browser-bridge' },
+        sessionBlob: { cookies: [] },
+        prompt: 'Check inbox/',
+      });
+      assert.equal(out.ok, true);
+      assert.equal(out.reply, 'OK');
+      assert.equal(out.egressCountry, 'PL');
+      assert.equal(seenPayload.egressMode, 'direct');
+      assert.equal(seenPayload.bridgeProxyUrl, null);
+    } finally {
+      bridge.server.close();
+    }
   });
 });

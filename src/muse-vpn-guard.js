@@ -298,6 +298,24 @@ export async function probeGeoIpViaHttpProxy(targetUrlStr, proxyUrlStr, { timeou
   return { ip, country };
 }
 
+async function probeDirectGeoIp(geoUrl, { timeoutMs = 5_000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(geoUrl, { signal: controller.signal, headers: { accept: 'application/json' } });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') return null;
+    const ip = typeof data.ip === 'string' && net.isIP(data.ip.trim()) ? data.ip.trim() : null;
+    const country = normalizeCountryCode(data.country || data.country_code || data.countryCode);
+    return { ip, country };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class MuseVpnGuard {
   /**
    * @param {{
@@ -348,13 +366,30 @@ export class MuseVpnGuard {
     const out = {};
     for (const [id, region] of Object.entries(this._regions())) {
       const cached = this._cache.get(id);
-      const regionTtlMs = (region.egressType === 'http-proxy' || !region.controlUrl)
+      const mode = region.egressType || (id === 'direct' ? 'direct' : 'gluetun');
+      if (mode === 'direct') {
+        out[id] = {
+          regionId: id,
+          label: region.label || 'Direct',
+          mode: 'direct',
+          ok: true,
+          stale: false,
+          ip: cached?.ip || null,
+          country: cached?.country || null,
+          city: cached?.city || 'Direct',
+          reason: null,
+          verifiedAt: cached?.verifiedAt || new Date(ts).toISOString(),
+        };
+        continue;
+      }
+      const regionTtlMs = (mode === 'http-proxy' || !region.controlUrl)
         ? Math.max(ttlMs, 180_000)
         : ttlMs;
       if (!cached) {
         out[id] = {
           regionId: id,
           label: region.label || id,
+          mode,
           ok: false,
           stale: true,
           ip: null,
@@ -368,6 +403,7 @@ export class MuseVpnGuard {
         out[id] = {
           regionId: id,
           label: region.label || id,
+          mode,
           ok: Boolean(cached.ok && !stale && cached.country === 'US'),
           stale,
           ip: cached.ip,
@@ -404,13 +440,15 @@ export class MuseVpnGuard {
 
     const ts = this._now();
     const baseTtlMs = this._config?.vpnCheckTtlMs ?? 30_000;
-    const ttlMs = (region.egressType === 'http-proxy' || !region.controlUrl)
+    const mode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
+    const ttlMs = (mode === 'direct' || mode === 'http-proxy' || !region.controlUrl)
       ? Math.max(baseTtlMs, 180_000)
       : baseTtlMs;
     const cached = this._cache.get(regionId);
     if (!forceRefresh && cached && (ts - cached.checkedAtMs) <= ttlMs) {
       return {
         ok: cached.ok,
+        mode: cached.mode || mode,
         regionId,
         ip: cached.ip,
         country: cached.country,
@@ -455,8 +493,29 @@ export class MuseVpnGuard {
       return entry;
     };
 
-    // 0. Direct external US HTTP proxy regions (e.g. Webshare US static proxies):
-    //    No Gluetun control URL — verify strictly fail-closed via proxied GeoIP probe.
+    // 0a. Direct host egress (no VPN / no proxy): always available, best-effort GeoIP metadata only.
+    if (region.egressType === 'direct') {
+      const geo = this._geoIpProbe
+        ? await this._geoIpProbe(region).catch(() => null)
+        : await probeDirectGeoIp(this._config?.geoIpCheckUrl || 'https://api.country.is/', { timeoutMs });
+      const checkedAtMs = this._now();
+      const okEntry = {
+        ok: true,
+        mode: 'direct',
+        regionId,
+        ip: (geo?.ip && net.isIP(geo.ip)) ? geo.ip : (prev?.ip || null),
+        country: normalizeCountryCode(geo?.country) || prev?.country || null,
+        city: region.label || 'Direct',
+        reason: null,
+        checkedAtMs,
+        verifiedAt: new Date(checkedAtMs).toISOString(),
+      };
+      this._cache.set(regionId, okEntry);
+      return okEntry;
+    }
+
+    // 0b. Direct external US HTTP proxy regions (e.g. Webshare US static proxies):
+    //     No Gluetun control URL — verify strictly fail-closed via proxied GeoIP probe.
     if (region.egressType === 'http-proxy' || !region.controlUrl) {
       let geo;
       try {
@@ -486,6 +545,7 @@ export class MuseVpnGuard {
       this._lastCrossCheckAt.set(regionId, checkedAtMs);
       const okEntry = {
         ok: true,
+        mode: 'http-proxy',
         regionId,
         ip: geoIp,
         country: 'US',
@@ -572,6 +632,7 @@ export class MuseVpnGuard {
     const checkedAtMs = this._now();
     const okEntry = {
       ok: true,
+      mode: 'gluetun',
       regionId,
       ip,
       country: 'US',
@@ -585,14 +646,19 @@ export class MuseVpnGuard {
   }
 
   /**
-   * Hard fail-closed gate: throws `MuseUsVpnUnavailableError` (503) unless
-   * the region is actively verified as US egress.
+   * Egress gate:
+   * - For `direct` regions: allows direct host egress without US VPN requirement.
+   * - For `gluetun` / `http-proxy` regions: hard fail-closed 503 unless verified as US egress.
    *
    * @param {string} regionId
    * @param {{ forceRefresh?: boolean }} [opts]
    */
   async assertUsEgress(regionId, opts = {}) {
+    const region = this._regions()[regionId];
     const result = await this.verifyRegion(regionId, opts);
+    if (region?.egressType === 'direct' || result.mode === 'direct') {
+      return result;
+    }
     if (!result.ok || result.country !== 'US' || !result.ip) {
       throw new MuseUsVpnUnavailableError(
         `US VPN egress unavailable for region "${regionId}" (${result.reason || 'unverified'})`,
