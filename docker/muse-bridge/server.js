@@ -264,9 +264,12 @@ async function handleSend(body) {
   }
   const regionId = String(body.regionId || 'us-east');
   return withRegionMutex(regionId, async () => {
-    const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
+    const launchOpts = { headless: true, args: CHROMIUM_ARGS };
+    if (cleanProxy) launchOpts.proxy = { server: cleanProxy };
+    const browser = await chromium.launch(launchOpts);
     try {
-      const ctx = await browser.newContext(await contextOptions(body));
+      const ctx = await browser.newContext(await contextOptions({ ...body, bridgeProxyUrl: null }));
       const page = await ctx.newPage();
       const targetUrl = body.threadId
         ? `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat/${encodeURIComponent(body.threadId)}`
@@ -492,20 +495,39 @@ async function handleCheckSession(body) {
   }
   const regionId = String(body.regionId || 'us-east');
   return withRegionMutex(regionId, async () => {
-    const browser = await chromium.launch({ headless: true, args: CHROMIUM_ARGS });
+    const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
+    const launchOpts = { headless: true, args: CHROMIUM_ARGS };
+    if (cleanProxy) launchOpts.proxy = { server: cleanProxy };
+    const browser = await chromium.launch(launchOpts);
     try {
-      const ctx = await browser.newContext(await contextOptions(body));
+      const ctxOpts = {
+        locale: 'en-US',
+        timezoneId: body.timezone || 'America/New_York',
+        viewport: { width: 1440, height: 960 },
+      };
+      if (body.sessionBlob && typeof body.sessionBlob === 'object') {
+        ctxOpts.storageState = body.sessionBlob;
+      }
+      const ctx = await browser.newContext(ctxOpts);
       const page = await ctx.newPage();
       const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      try {
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      } catch (navErr) {
+        return { status: 200, data: { state: 'error', detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` } };
+      }
       // Wait for either Settings button (hydrated logged-in shell) or login redirect
       await Promise.race([
         page.locator('button[aria-label="Settings"]').first().waitFor({ state: 'visible', timeout: 15000 }),
         page.waitForURL(/auth\.meta\.com|login|checkpoint/i, { timeout: 15000 }),
       ]).catch(() => {});
       await page.waitForTimeout(1500);
+      const curUrl = page.url();
       const txt = await getCleanVisibleText(page, 4000);
-      if (looksLikeLoginRequired(page.url(), txt) || /\bmuse is disconnected\b/i.test(txt)) {
+      if (!curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://')) {
+        return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
+      }
+      if (looksLikeLoginRequired(curUrl, txt) || /\bmuse is disconnected\b/i.test(txt)) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
       const includeUsage = body.includeUsage !== false;
