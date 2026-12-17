@@ -77,7 +77,7 @@ export function isClientKeyAllowedForMuse(entry) {
 export function isMuseAgentAllowedPath(method, normApiPath) {
   if (method === 'GET' && normApiPath === '/api/muse/accounts') return true;
   if (method === 'POST' && (normApiPath === '/api/muse/send' || normApiPath === '/api/muse/broadcast')) return true;
-  if (method === 'POST' && /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|token-limit)$/.test(normApiPath)) {
+  if (method === 'POST' && /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|check|token-limit)$/.test(normApiPath)) {
     return true;
   }
   return false;
@@ -113,6 +113,7 @@ async function parseJsonObject(req, maxBytes) {
  *   getMuseTransport: () => any,
  *   sleep?: (ms: number) => Promise<void>,
  *   syncToAkta?: typeof syncTokenLimitToAkta,
+ *   onAudit?: (entry: { account: string, action: string, button?: string | null, prompt?: string | null, exchangeDir?: string | null, outcome?: string | null, at?: string }) => void,
  *   now?: () => number,
  * }} deps
  */
@@ -123,6 +124,7 @@ export function createMuseControlHandler({
   getMuseTransport,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   syncToAkta = syncTokenLimitToAkta,
+  onAudit = null,
   now = () => Date.now(),
 }) {
   const rpmLimiter = new SlidingWindowRpmLimiter({ windowMs: 60_000, maxKeys: 256, now });
@@ -151,13 +153,27 @@ export function createMuseControlHandler({
   }
 
   /**
+   * Parse optional positive bounded replyWaitMs (`2000..30000`).
+   * @param {any} raw
+   */
+  function parseOptionalReplyWaitMs(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    if (!Number.isInteger(raw) || raw < 2000 || raw > 30_000) {
+      const err = new Error('replyWaitMs must be an integer between 2000 and 30000');
+      err.statusCode = 400;
+      throw err;
+    }
+    return raw;
+  }
+
+  /**
    * Execute a single send against a named Muse account with fail-closed US VPN check,
-   * RPM check, encrypted session refresh, and akta-trans sync.
+   * RPM check, UI state/reply/approval/limit extraction, encrypted session refresh, and akta-trans sync.
    *
    * @param {string} accountName
-   * @param {{ prompt: string, threadId?: string | null, timeoutMs?: number, inflightReserved?: boolean }} opts
+   * @param {{ prompt: string, threadId?: string | null, timeoutMs?: number, replyWaitMs?: number, inflightReserved?: boolean }} opts
    */
-  async function executeSend(accountName, { prompt, threadId = null, timeoutMs = undefined, inflightReserved = false }) {
+  async function executeSend(accountName, { prompt, threadId = null, timeoutMs = undefined, replyWaitMs = undefined, inflightReserved = false }) {
     const cfg = getMuseConfig();
     const store = getMuseStore();
     const vpnGuard = getMuseVpnGuard();
@@ -218,6 +234,7 @@ export function createMuseControlHandler({
       };
     }
 
+    const wasTokenLimited = internal.state === 'token_limited';
     if (!inflightReserved) {
       store.beginInflight(accountName);
       inflightReserved = true;
@@ -229,9 +246,26 @@ export function createMuseControlHandler({
         prompt,
         threadId,
         timeoutMs,
+        replyWaitMs,
       });
 
       const updatedPublic = await store.recordSendOutcome(accountName, result);
+
+      if (Array.isArray(result.autoApprovedActions)) {
+        for (const act of result.autoApprovedActions) {
+          const entry = {
+            account: accountName,
+            action: 'muse.auto_approve_drive_tool',
+            button: act?.button || null,
+            prompt: act?.prompt || null,
+            exchangeDir: internal.exchangeDir || null,
+            outcome: act?.outcome || 'approved',
+            at: act?.at || new Date(now()).toISOString(),
+          };
+          console.info('[AgentLB Muse Audit]', JSON.stringify(entry));
+          try { onAudit?.(entry); } catch { /* non-fatal */ }
+        }
+      }
 
       if (result.tokenLimited) {
         syncToAkta({
@@ -240,7 +274,21 @@ export function createMuseControlHandler({
           action: 'report',
           source: 'agent-lb',
         }).catch(() => {});
+      } else if (wasTokenLimited && result.ok && updatedPublic?.state === 'healthy') {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'clear',
+          source: 'agent-lb',
+        }).catch(() => {});
       }
+
+      const reply = typeof result.reply === 'string'
+        ? result.reply
+        : (typeof result.replyText === 'string' && result.replyText !== 'dispatched' ? result.replyText : null);
+      const awaitingApproval = Boolean(result.awaitingApproval || updatedPublic?.state === 'awaiting_approval');
+      const tokenLimited = Boolean(result.tokenLimited || updatedPublic?.state === 'token_limited');
+      const resolvedState = updatedPublic?.state || result.state || (result.ok ? 'healthy' : 'error');
 
       if (!result.ok) {
         const status = result.loginRequired ? 409 : (result.tokenLimited ? 429 : (result.status || 502));
@@ -252,7 +300,16 @@ export function createMuseControlHandler({
               ? 'muse_login_required'
               : (result.tokenLimited ? 'muse_token_limited' : (result.error || 'muse_send_failed')),
             account: accountName,
-            state: updatedPublic?.state || null,
+            state: resolvedState,
+            reply,
+            replyText: result.replyText || reply || null,
+            tokenLimited,
+            tokenLimitResetAt: updatedPublic?.tokenLimitResetAt || result.tokenLimitResetAt || null,
+            tokenLimitReason: updatedPublic?.tokenLimitReason || result.tokenLimitReason || null,
+            awaitingApproval,
+            approvalType: updatedPublic?.approvalType || result.approvalType || null,
+            approvalPrompt: updatedPublic?.approvalPrompt || result.approvalPrompt || null,
+            autoApprovedActions: Array.isArray(result.autoApprovedActions) ? result.autoApprovedActions : [],
             egressIp: result.egressIp || null,
             egressCountry: result.egressCountry || null,
             latencyMs: result.latencyMs || 0,
@@ -268,7 +325,16 @@ export function createMuseControlHandler({
           vpnRegion: internal.vpnRegion,
           exchangeDir: internal.exchangeDir,
           threadId: result.threadId || internal.defaultThreadId || null,
-          replyText: result.replyText || null,
+          state: resolvedState,
+          reply,
+          replyText: result.replyText || reply || 'dispatched',
+          tokenLimited: false,
+          tokenLimitResetAt: null,
+          tokenLimitReason: null,
+          awaitingApproval,
+          approvalType: awaitingApproval ? (updatedPublic?.approvalType || result.approvalType || 'ui') : null,
+          approvalPrompt: awaitingApproval ? (updatedPublic?.approvalPrompt || result.approvalPrompt || null) : null,
+          autoApprovedActions: Array.isArray(result.autoApprovedActions) ? result.autoApprovedActions : [],
           egressIp: result.egressIp || null,
           egressCountry: result.egressCountry || 'US',
           latencyMs: result.latencyMs || 0,
@@ -331,6 +397,7 @@ export function createMuseControlHandler({
       throw err;
     }
 
+    const wasTokenLimited = internal.state === 'token_limited';
     try {
       const probe = await transport.checkSession({
         account: internal,
@@ -341,11 +408,18 @@ export function createMuseControlHandler({
       const vpnSnapshot = vpnGuard.statusSnapshot();
       const publicWithEgress = store.getPublic(accountName, { vpnStatusByRegion: vpnSnapshot }) || updated;
 
-      if (probe.state === 'token_limited') {
+      if (probe.state === 'token_limited' || probe.tokenLimited) {
         syncToAkta({
           aktaSyncConfig: cfg?.aktaSync,
           workerName: accountName,
           action: 'report',
+          source: 'agent-lb',
+        }).catch(() => {});
+      } else if (wasTokenLimited && probe.state === 'healthy') {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'clear',
           source: 'agent-lb',
         }).catch(() => {});
       }
@@ -358,6 +432,12 @@ export function createMuseControlHandler({
           probe: {
             state: probe.state || 'error',
             detail: probe.detail || null,
+            tokenLimited: Boolean(probe.tokenLimited || probe.state === 'token_limited'),
+            tokenLimitResetAt: publicWithEgress?.tokenLimitResetAt || probe.tokenLimitResetAt || null,
+            tokenLimitReason: publicWithEgress?.tokenLimitReason || probe.tokenLimitReason || null,
+            awaitingApproval: Boolean(probe.awaitingApproval || probe.state === 'awaiting_approval'),
+            approvalType: publicWithEgress?.approvalType || probe.approvalType || null,
+            approvalPrompt: publicWithEgress?.approvalPrompt || probe.approvalPrompt || null,
             usage: probe.usage || null,
             googleDriveConnected: typeof probe.connectors?.googleDriveConnected === 'boolean'
               ? probe.connectors.googleDriveConnected
@@ -641,11 +721,11 @@ export function createMuseControlHandler({
       return true;
     }
 
-    // 4b. POST /api/muse/accounts/:name/check (Admin or Operator: live usage/limits + Google Drive check)
+    // 4b. POST /api/muse/accounts/:name/check (Admin, Operator, or Muse-authorized station key: passive state/limits/approval check)
     const checkNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/check$/);
     if (req.method === 'POST' && checkNamedMatch) {
-      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
-        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session probe' });
+      if (!isAdmin && !isOperator && !isClientKeyCaller) {
+        sendJson(res, 403, { ok: false, error: 'authorized role required for session probe' });
         return true;
       }
       let name;
@@ -728,8 +808,10 @@ export function createMuseControlHandler({
         return true;
       }
       let timeoutMs;
+      let replyWaitMs;
       try {
         timeoutMs = parseOptionalTimeoutMs(body.timeoutMs);
+        replyWaitMs = parseOptionalReplyWaitMs(body.replyWaitMs);
       } catch (err) {
         sendJson(res, err?.statusCode || 400, { ok: false, error: err.message });
         return true;
@@ -738,6 +820,7 @@ export function createMuseControlHandler({
         prompt,
         threadId: typeof body.threadId === 'string' ? body.threadId.trim() : null,
         timeoutMs,
+        replyWaitMs,
       });
       sendJson(res, out.status, out.body, out.headers);
       return true;
@@ -763,8 +846,10 @@ export function createMuseControlHandler({
         return true;
       }
       let timeoutMs;
+      let replyWaitMs;
       try {
         timeoutMs = parseOptionalTimeoutMs(body.timeoutMs);
+        replyWaitMs = parseOptionalReplyWaitMs(body.replyWaitMs);
       } catch (err) {
         sendJson(res, err?.statusCode || 400, { ok: false, error: err.message });
         return true;
@@ -786,6 +871,7 @@ export function createMuseControlHandler({
         prompt,
         threadId: typeof body.threadId === 'string' ? body.threadId.trim() : null,
         timeoutMs,
+        replyWaitMs,
         inflightReserved: true,
       });
       sendJson(res, out.status, out.body, out.headers);

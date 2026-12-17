@@ -125,6 +125,7 @@ var museFleetModule = (function () {
       if (st === 'healthy') return t('museStateHealthy');
       if (st === 'login_required') return t('museStateLoginRequired');
       if (st === 'token_limited') return t('museStateTokenLimited');
+      if (st === 'awaiting_approval') return t('museStateAwaitingApproval');
       if (st === 'vpn_unavailable') return t('museStateVpnDown');
       if (st === 'disabled') return t('museStateDisabled');
       return st || 'unknown';
@@ -144,12 +145,14 @@ var museFleetModule = (function () {
     accounts.forEach(function (acc) {
       var cardCls = 'muse-card ' + (
         acc.state === 'healthy' ? 'is-logged-in'
-          : (acc.state === 'token_limited' ? 'is-limited' : 'is-login-required')
+          : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'is-limited' : 'is-login-required')
       );
       var card = el('div', cardCls);
       var head = el('div', 'row-wrap');
       head.appendChild(el('strong', '', acc.name || acc.label || 'muse'));
-      var stateCls = acc.state === 'healthy' ? 'badge-ok' : (acc.state === 'token_limited' ? 'badge-warn' : 'badge-bad');
+      var stateCls = acc.state === 'healthy'
+        ? 'badge-ok'
+        : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'badge-warn' : 'badge-bad');
       head.appendChild(el('span', 'badge ' + stateCls, stateLabel(acc.state)));
       head.appendChild(el('span', 'badge', acc.vpnRegion || 'us-east'));
       card.appendChild(head);
@@ -228,6 +231,12 @@ var museFleetModule = (function () {
         if (acc.tokenLimitReason) limParts.push(acc.tokenLimitReason);
         if (acc.tokenLimitResetAt) limParts.push(t('museUsageReset') + ': ' + acc.tokenLimitResetAt);
         card.appendChild(el('div', 'col-hint muse-session-missing', limParts.join(' · ')));
+      }
+
+      if ((acc.state === 'awaiting_approval' || acc.awaitingApproval) && (acc.approvalPrompt || acc.approvalType)) {
+        var apText = t('museApprovalTitle') + (acc.approvalType ? ' (' + acc.approvalType + ')' : '')
+          + (acc.approvalPrompt ? ': ' + acc.approvalPrompt : '');
+        card.appendChild(el('div', 'muse-approval-box', apText));
       }
 
       if (acc.egress && acc.egress.country) {
@@ -381,6 +390,27 @@ var museFleetModule = (function () {
           });
         });
         actions.appendChild(btnLimit);
+
+        var btnAutoDrive = el(
+          'button',
+          'btn btn-xs' + (acc.autoApproveDriveTools ? ' btn-ok' : ''),
+          acc.autoApproveDriveTools ? t('museAutoDriveOn') : t('museAutoDriveOff'),
+        );
+        btnAutoDrive.type = 'button';
+        btnAutoDrive.addEventListener('click', function () {
+          var nextVal = !acc.autoApproveDriveTools;
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+            autoApproveDriveTools: nextVal,
+          }).then(function (r) {
+            if (r && r.ok) {
+              note(acc.name + ': ' + (nextVal ? t('museAutoDriveOn') : t('museAutoDriveOff')));
+              loadMuseFleet();
+            } else {
+              note((r && r.error) || 'Failed to update auto-approve setting', true);
+            }
+          });
+        });
+        actions.appendChild(btnAutoDrive);
 
         var btnEmail = el('button', 'btn btn-xs', t('museEmailEditBtn'));
         btnEmail.type = 'button';

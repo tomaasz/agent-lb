@@ -14,7 +14,7 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 
-COPY selectors.json novnc-gate.js server.js ./
+COPY selectors.json ui-parser.js novnc-gate.js server.js ./
 
 USER pwuser
 

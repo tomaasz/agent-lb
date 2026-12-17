@@ -892,6 +892,7 @@
   .muse-usage-fill.is-bad { background: var(--bad); }
   .muse-usage-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1); color: var(--dim); font-size: 11px; }
   .muse-gd-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); }
+  .muse-approval-box { margin-top: 2px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: 11px; overflow-wrap: anywhere; }
   .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
   .muse-login-banner { margin-bottom: var(--space-2); padding: var(--space-2); border: 1px solid var(--accent); border-radius: var(--radius-sm); background: var(--surface-subtle); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-xs); }
   .agy-hint { font-size: var(--fs-xs); line-height: var(--lh-label); color: var(--dim); margin: var(--space-1) 0 var(--space-2); }

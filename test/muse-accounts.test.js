@@ -250,4 +250,54 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(reloaded.getPublic('muse-2').state, 'healthy');
     assert.equal(reloaded.selectHealthyAccount().name, 'muse-2');
   });
+
+  it('tracks awaiting_approval, autoApproveDriveTools, autoApprovalLog, and auto-recovers expired tokenLimitResetAt', async () => {
+    let fakeNow = Date.parse('2026-12-17T12:00:00.000Z');
+    const dir = mkdtempSync(join(tmpdir(), 'agentlb-muse-adv-'));
+    const storagePath = join(dir, 'accounts', 'accounts.json');
+    const encryptionKeyPath = join(dir, 'keys', 'muse.key');
+    const store = new MuseAccountStore({
+      storagePath,
+      encryptionKeyPath,
+      regions: ['us-east', 'us-west'],
+      defaultRegion: 'us-east',
+      now: () => fakeNow,
+    });
+    await store.addAccount({ name: 'muse-1', vpnRegion: 'us-east', autoApproveDriveTools: true });
+    await store.addAccount({ name: 'muse-2', vpnRegion: 'us-west' });
+    await store.saveSession('muse-1', { cookies: [{ name: 's', value: '1' }] });
+    await store.saveSession('muse-2', { cookies: [{ name: 's', value: '2' }] });
+
+    // awaiting_approval skips account in selectHealthyAccount
+    await store.recordSendOutcome('muse-1', {
+      ok: true,
+      awaitingApproval: true,
+      approvalType: 'ui',
+      approvalPrompt: 'Allow Drive access to _akta_trans_exchange?',
+      reply: 'Waiting for permission',
+      autoApprovedActions: [{ button: 'Allow', prompt: 'Read inbox/', outcome: 'approved' }],
+    });
+    const m1 = store.getPublic('muse-1');
+    assert.equal(m1.state, 'awaiting_approval');
+    assert.equal(m1.awaitingApproval, true);
+    assert.equal(m1.approvalType, 'ui');
+    assert.equal(m1.autoApproveDriveTools, true);
+    assert.equal(m1.autoApprovalCount, 1);
+    assert.equal(store.getReadOnlySummary().awaitingApproval, 1);
+    assert.equal(store.selectHealthyAccount().name, 'muse-2');
+
+    // Token limit with future resetAt -> expires automatically when clock passes resetAt
+    await store.recordSendOutcome('muse-2', {
+      ok: false,
+      tokenLimited: true,
+      tokenLimitResetAt: '2026-12-17T14:00:00.000Z',
+      tokenLimitReason: 'Reached limit until 14:00',
+    });
+    assert.equal(store.getPublic('muse-2').state, 'token_limited');
+    assert.equal(store.getPublic('muse-2').tokenLimitResetAt, '2026-12-17T14:00:00.000Z');
+
+    fakeNow = Date.parse('2026-12-17T14:01:00.000Z');
+    assert.equal(store.getPublic('muse-2').state, 'healthy');
+    assert.equal(store.getPublic('muse-2').tokenLimitResetAt, null);
+  });
 });

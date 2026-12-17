@@ -1,0 +1,130 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  parseResetTimestampIso,
+  parseTokenLimitFromText,
+  detectApprovalPrompt,
+  extractLatestReply,
+} from '../docker/muse-bridge/ui-parser.js';
+
+describe('Muse UI parser & approval safety evaluator', () => {
+  const fixedNow = Date.parse('2026-12-17T12:00:00.000Z');
+
+  it('parses reset timestamps from ISO, relative durations, calendar dates, and clock times', () => {
+    assert.equal(
+      parseResetTimestampIso('Limit resets at 2026-12-23T18:30:00Z', fixedNow),
+      '2026-12-23T18:30:00.000Z',
+    );
+    assert.equal(
+      parseResetTimestampIso('You reached your usage limit. Try again in 2 hours 30 minutes.', fixedNow),
+      '2026-12-17T14:30:00.000Z',
+    );
+    assert.equal(
+      parseResetTimestampIso('Try again in 45 minutes', fixedNow),
+      '2026-12-17T12:45:00.000Z',
+    );
+    assert.equal(
+      parseResetTimestampIso('Weekly limit resets on Dec 23 at 3:30 PM', fixedNow),
+      '2026-12-23T15:30:00.000Z',
+    );
+    // Past date without explicit year rolls forward to next year
+    assert.equal(
+      parseResetTimestampIso('Weekly limit resets on Jan 5', fixedNow),
+      '2027-01-05T00:00:00.000Z',
+    );
+    // Clock time earlier today rolls to tomorrow
+    assert.equal(
+      parseResetTimestampIso('Please try again at 09:15', fixedNow),
+      '2026-12-18T09:15:00.000Z',
+    );
+  });
+
+  it('detects token limit banners with resetAt/reason while ignoring benign Settings usage < 100%', () => {
+    const hit = parseTokenLimitFromText(
+      'You have reached your limit for Muse. Weekly limit resets on Dec 24 at 10:00 AM.',
+      { nowMs: fixedNow },
+    );
+    assert.equal(hit.tokenLimited, true);
+    assert.equal(hit.tokenLimitResetAt, '2026-12-24T10:00:00.000Z');
+    assert.match(hit.tokenLimitReason, /reached your limit/i);
+
+    const benign = parseTokenLimitFromText(
+      'General Usage Free plan Weekly limit resets on Dec 23 13% used Additional tokens Never expires 0% used',
+      { nowMs: fixedNow },
+    );
+    assert.equal(benign.tokenLimited, false);
+    assert.equal(benign.tokenLimitResetAt, null);
+  });
+
+  it('allows auto-approval ONLY for safe routine Google Drive prompts matching exchangeDir when opted in', () => {
+    const safePrompt = 'Google Drive connector wants to read and update files in folder _akta_trans_exchange_muse-4/inbox/';
+    const allowed = detectApprovalPrompt({
+      visibleButtons: [{ index: 0, text: 'Allow', contextText: safePrompt }],
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(allowed.awaitingApproval, true);
+    assert.equal(allowed.approvalType, 'ui');
+    assert.equal(allowed.safeToAutoApprove, true);
+    assert.equal(allowed.buttonText, 'Allow');
+
+    // Opt-in disabled -> MUST NOT auto-approve
+    const optOut = detectApprovalPrompt({
+      visibleButtons: [{ index: 0, text: 'Allow', contextText: safePrompt }],
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: false,
+    });
+    assert.equal(optOut.awaitingApproval, true);
+    assert.equal(optOut.safeToAutoApprove, false);
+  });
+
+  it('NEVER auto-approves OAuth, destructive actions, cross-folder access, payments, or MFA even with autoApproveDriveTools=true', () => {
+    const dangerousCases = [
+      'Sign in with Google OAuth to connect Google Drive to your account',
+      'Google Drive connector wants to permanently delete files in _akta_trans_exchange_muse-4',
+      'Google Drive connector wants to remove folder _akta_trans_exchange_muse-4/done',
+      'Google Drive connector wants to read files in _akta_trans_exchange_muse-1/inbox', // cross-folder!
+      'Wallet payment confirmation: approve purchase of $20 upgrade plan',
+      'Verify your identity with two-factor 2FA passcode to continue',
+      'Allow Muse to send email and share with anyone publicly from Google Drive',
+    ];
+    for (const ctx of dangerousCases) {
+      const res = detectApprovalPrompt({
+        visibleButtons: [{ index: 0, text: 'Allow', contextText: ctx }],
+        exchangeDir: '_akta_trans_exchange_muse-4',
+        autoApproveDriveTools: true,
+      });
+      assert.equal(res.awaitingApproval, true, `expected awaitingApproval for: ${ctx}`);
+      assert.equal(res.safeToAutoApprove, false, `MUST NOT auto-approve: ${ctx}`);
+    }
+  });
+
+  it('detects chat_text confirmation prompts and never auto-approves them', () => {
+    const en = detectApprovalPrompt({
+      latestReply: 'I prepared the transcription results. Would you like me to proceed and upload them to outbox/?',
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(en.awaitingApproval, true);
+    assert.equal(en.approvalType, 'chat_text');
+    assert.equal(en.safeToAutoApprove, false);
+    assert.match(en.approvalPrompt, /would you like me to proceed/i);
+
+    const pl = detectApprovalPrompt({
+      latestReply: 'Znalazłem 2 paczki w inbox/. Czy mam kontynuować przetwarzanie?',
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(pl.awaitingApproval, true);
+    assert.equal(pl.approvalType, 'chat_text');
+    assert.equal(pl.safeToAutoApprove, false);
+  });
+
+  it('extracts newly rendered reply text after prompt and strips UI chrome', () => {
+    const before = 'Chats Yesterday Hello';
+    const prompt = 'Sprawdź inbox/ i przerób nowe paczki.';
+    const after = `${before} ${prompt} Znalazłem 1 nową paczkę batch_muse-4_001.json i rozpoczynam przetwarzanie. Message Muse is working`;
+    const reply = extractLatestReply(before, after, prompt);
+    assert.equal(reply, 'Znalazłem 1 nową paczkę batch_muse-4_001.json i rozpoczynam przetwarzanie.');
+  });
+});

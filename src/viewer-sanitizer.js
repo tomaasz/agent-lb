@@ -320,6 +320,8 @@ export function sanitizeMuseForViewer(payload) {
     hasSession: Boolean(a.hasSession),
     tokenLimitReportedAt: a.tokenLimitReportedAt || null,
     tokenLimitResetAt: a.tokenLimitResetAt || null,
+    awaitingApproval: Boolean(a.awaitingApproval || a.state === 'awaiting_approval'),
+    approvalType: a.approvalType === 'ui' || a.approvalType === 'chat_text' ? a.approvalType : null,
     lastActivityAt: a.lastActivityAt || null,
     usage: a.usage
       ? {

@@ -18,6 +18,13 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { startNoVncGate } from './novnc-gate.js';
+import {
+  parseResetTimestampIso,
+  parseTokenLimitFromText,
+  detectApprovalPrompt,
+  extractLatestReply,
+  sanitizeUiText,
+} from './ui-parser.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SELECTORS = JSON.parse(readFileSync(join(__dirname, 'selectors.json'), 'utf8'));
@@ -220,14 +227,6 @@ function looksLikeLoginRequired(url, bodyText) {
   return false;
 }
 
-function looksLikeTokenLimited(bodyText) {
-  const t = String(bodyText || '').toLowerCase();
-  for (const pat of SELECTORS.tokenLimitTextPatterns || []) {
-    if (t.includes(pat.toLowerCase())) return true;
-  }
-  return false;
-}
-
 async function findFirstVisible(page, selectors, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -257,12 +256,53 @@ async function contextOptions({ bridgeProxyUrl, timezone, sessionBlob }) {
   return opts;
 }
 
+async function collectApprovalButtons(page) {
+  return page.evaluate(() => {
+    const allowedRe = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+    const out = [];
+    const els = document.querySelectorAll('button, [role="button"]');
+    let idx = 0;
+    for (const el of els) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 20 || rect.height < 16) continue;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') continue;
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!allowedRe.test(text)) continue;
+
+      // Walk up to find the enclosing permission card/dialog/alert/message container
+      let container = el.parentElement;
+      for (let depth = 0; depth < 6 && container; depth++) {
+        const cText = (container.textContent || '').replace(/\s+/g, ' ').trim();
+        if (cText.length >= 40 && cText.length <= 1200) break;
+        if (container.getAttribute('role') === 'dialog' || container.getAttribute('role') === 'alertdialog') break;
+        container = container.parentElement;
+      }
+      const contextText = container
+        ? (container.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 600)
+        : '';
+      out.push({
+        index: idx++,
+        text,
+        contextText,
+        x: Math.round(rect.x + rect.width / 2),
+        y: Math.round(rect.y + rect.height / 2),
+      });
+    }
+    return out;
+  }).catch(() => []);
+}
+
 async function handleSend(body) {
   const vpn = await verifyLocalUsVpn(body.bridgeProxyUrl);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
   }
   const regionId = String(body.regionId || 'us-east');
+  const replyWaitMs = Math.max(2000, Math.min(30000, Number(body.replyWaitMs) || 10000));
+  const autoApproveDriveTools = Boolean(body.autoApproveDriveTools);
+  const exchangeDir = typeof body.exchangeDir === 'string' && body.exchangeDir.trim() ? body.exchangeDir.trim() : null;
+
   return withRegionMutex(regionId, async () => {
     const cleanProxy = await resolveCleanProxyUrl(body.bridgeProxyUrl);
     const launchOpts = { headless: true, args: CHROMIUM_ARGS };
@@ -271,54 +311,222 @@ async function handleSend(body) {
     try {
       const ctx = await browser.newContext(await contextOptions({ ...body, bridgeProxyUrl: null }));
       const page = await ctx.newPage();
+      const baseClean = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '');
       const targetUrl = body.threadId
-        ? `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat/${encodeURIComponent(body.threadId)}`
-        : (SELECTORS.chatUrl || `${String(body.baseUrl || SELECTORS.baseUrl).replace(/\/+$/, '')}/chat`);
+        ? `${baseClean}/chat/${encodeURIComponent(body.threadId)}`
+        : `${baseClean}/`;
 
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(body.timeoutMs || 60000, 60000) });
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(2000);
 
-      const initialText = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
+      const initialText = await getCleanVisibleText(page, 12000);
       if (looksLikeLoginRequired(page.url(), initialText)) {
-        return { status: 200, data: { ok: false, loginRequired: true, error: 'login_required' } };
+        return {
+          status: 200,
+          data: {
+            ok: false,
+            state: 'login_required',
+            loginRequired: true,
+            tokenLimited: false,
+            awaitingApproval: false,
+            error: 'login_required',
+          },
+        };
       }
-      if (looksLikeTokenLimited(initialText)) {
-        return { status: 200, data: { ok: false, tokenLimited: true, error: 'token_limited' } };
+      const initialLimit = parseTokenLimitFromText(initialText, { patterns: SELECTORS.tokenLimitTextPatterns });
+      if (initialLimit.tokenLimited) {
+        return {
+          status: 200,
+          data: {
+            ok: false,
+            state: 'token_limited',
+            tokenLimited: true,
+            tokenLimitResetAt: initialLimit.tokenLimitResetAt,
+            tokenLimitReason: initialLimit.tokenLimitReason,
+            awaitingApproval: false,
+            loginRequired: false,
+            error: 'token_limited',
+          },
+        };
       }
 
       const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ['textarea'], 12000);
       if (!composer) {
-        const textAgain = await page.evaluate(() => document.body?.innerText?.slice(0, 4000) || '').catch(() => '');
+        const textAgain = await getCleanVisibleText(page, 8000);
         if (looksLikeLoginRequired(page.url(), textAgain)) {
-          return { status: 200, data: { ok: false, loginRequired: true, error: 'login_required' } };
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'login_required',
+              loginRequired: true,
+              tokenLimited: false,
+              awaitingApproval: false,
+              error: 'login_required',
+            },
+          };
+        }
+        const limitAgain = parseTokenLimitFromText(textAgain, { patterns: SELECTORS.tokenLimitTextPatterns });
+        if (limitAgain.tokenLimited) {
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'token_limited',
+              tokenLimited: true,
+              tokenLimitResetAt: limitAgain.tokenLimitResetAt,
+              tokenLimitReason: limitAgain.tokenLimitReason,
+              awaitingApproval: false,
+              loginRequired: false,
+              error: 'token_limited',
+            },
+          };
         }
         return { status: 502, data: { ok: false, error: 'chat_composer_not_found' } };
       }
 
+      const beforeText = await getCleanVisibleText(page, 12000);
+      const promptStr = String(body.prompt || '');
       await composer.click();
-      await composer.fill(String(body.prompt || ''));
+      await composer.fill(promptStr);
 
       const sendBtn = await findFirstVisible(page, SELECTORS.sendButtonSelectors || ["button[type='submit']"], 3000);
       if (sendBtn) await sendBtn.click();
       else await page.keyboard.press('Enter');
 
-      // Wait briefly for acknowledgement / token-limit banner / thread URL update
-      await page.waitForTimeout(4000);
-      const postText = await page.evaluate(() => document.body?.innerText?.slice(0, 6000) || '').catch(() => '');
-      if (looksLikeTokenLimited(postText)) {
-        return { status: 200, data: { ok: false, tokenLimited: true, error: 'token_limited' } };
+      // Poll UI over configurable `replyWaitMs` window for reply, token limit banner, or approval prompt
+      const pollDeadline = Date.now() + replyWaitMs;
+      let latestReply = null;
+      let prevReply = null;
+      let stableTicks = 0;
+      const autoApprovedActions = [];
+      let pendingApproval = null;
+
+      while (Date.now() < pollDeadline) {
+        await page.waitForTimeout(1500);
+        const postText = await getCleanVisibleText(page, 12000);
+        latestReply = extractLatestReply(beforeText, postText, promptStr) || latestReply;
+
+        if (looksLikeLoginRequired(page.url(), postText)) {
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'login_required',
+              reply: latestReply,
+              replyText: latestReply || null,
+              loginRequired: true,
+              tokenLimited: false,
+              awaitingApproval: false,
+              autoApprovedActions,
+              error: 'login_required',
+            },
+          };
+        }
+
+        const postLimit = parseTokenLimitFromText(postText, { patterns: SELECTORS.tokenLimitTextPatterns });
+        if (postLimit.tokenLimited) {
+          const refreshedSessionBlob = await ctx.storageState().catch(() => null);
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'token_limited',
+              reply: latestReply,
+              replyText: latestReply || null,
+              tokenLimited: true,
+              tokenLimitResetAt: postLimit.tokenLimitResetAt,
+              tokenLimitReason: postLimit.tokenLimitReason,
+              awaitingApproval: false,
+              approvalType: null,
+              approvalPrompt: null,
+              autoApprovedActions,
+              loginRequired: false,
+              refreshedSessionBlob,
+              error: 'token_limited',
+            },
+          };
+        }
+
+        const visibleButtons = await collectApprovalButtons(page);
+        const approval = detectApprovalPrompt({
+          bodyText: postText,
+          latestReply,
+          visibleButtons,
+          exchangeDir,
+          autoApproveDriveTools,
+        });
+
+        if (approval.awaitingApproval) {
+          if (
+            approval.approvalType === 'ui'
+            && approval.safeToAutoApprove
+            && autoApproveDriveTools
+            && autoApprovedActions.length < 2
+          ) {
+            const targetBtn = visibleButtons.find((b) => b.index === approval.buttonIndex) || visibleButtons[0];
+            if (targetBtn) {
+              try {
+                await page.mouse.click(targetBtn.x, targetBtn.y);
+                autoApprovedActions.push({
+                  at: new Date().toISOString(),
+                  button: approval.buttonText,
+                  prompt: sanitizeUiText(approval.approvalPrompt, 300),
+                  exchangeDir,
+                  outcome: 'approved',
+                });
+                await page.waitForTimeout(2000);
+                prevReply = null;
+                stableTicks = 0;
+                continue;
+              } catch (clickErr) {
+                autoApprovedActions.push({
+                  at: new Date().toISOString(),
+                  button: approval.buttonText,
+                  prompt: sanitizeUiText(approval.approvalPrompt, 300),
+                  exchangeDir,
+                  outcome: `click_failed:${sanitizeUiText(clickErr?.message || 'err', 60)}`,
+                });
+              }
+            }
+          }
+          // Non-auto-approvable (or opt-in disabled, or chat_text) -> stop and surface awaiting_approval
+          pendingApproval = approval;
+          break;
+        }
+
+        const stillWorking = /\bmuse\s+is\s+working\b/i.test(postText.slice(-160));
+        if (latestReply && !stillWorking) {
+          if (latestReply === prevReply) {
+            stableTicks += 1;
+            if (stableTicks >= 1) break;
+          } else {
+            stableTicks = 0;
+            prevReply = latestReply;
+          }
+        }
       }
 
       const refreshedSessionBlob = await ctx.storageState();
       const finalUrl = page.url();
       const threadMatch = finalUrl.match(/\/chat\/([a-zA-Z0-9_-]+)/);
+      const awaiting = Boolean(pendingApproval?.awaitingApproval);
+
       return {
         status: 200,
         data: {
           ok: true,
+          state: awaiting ? 'awaiting_approval' : 'healthy',
           threadId: threadMatch ? threadMatch[1] : (body.threadId || null),
-          replyText: 'dispatched',
+          reply: latestReply,
+          replyText: latestReply || (awaiting ? 'awaiting_approval' : 'dispatched'),
           tokenLimited: false,
+          tokenLimitResetAt: null,
+          tokenLimitReason: null,
+          awaitingApproval: awaiting,
+          approvalType: awaiting ? pendingApproval.approvalType : null,
+          approvalPrompt: awaiting ? pendingApproval.approvalPrompt : null,
+          autoApprovedActions,
           loginRequired: false,
           refreshedSessionBlob,
         },
@@ -523,13 +731,24 @@ async function handleCheckSession(body) {
       ]).catch(() => {});
       await page.waitForTimeout(1500);
       const curUrl = page.url();
-      const txt = await getCleanVisibleText(page, 4000);
+      const txt = await getCleanVisibleText(page, 10000);
       if (!curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://')) {
         return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
       }
       if (looksLikeLoginRequired(curUrl, txt) || /\bmuse is disconnected\b/i.test(txt)) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
+
+      // Passive check of visible chat banners & pending approval prompts BEFORE opening Settings modal
+      const bannerLimit = parseTokenLimitFromText(txt, { patterns: SELECTORS.tokenLimitTextPatterns });
+      const visibleButtons = await collectApprovalButtons(page);
+      const pendingApproval = detectApprovalPrompt({
+        bodyText: txt,
+        visibleButtons,
+        exchangeDir: typeof body.exchangeDir === 'string' ? body.exchangeDir : null,
+        autoApproveDriveTools: false, // passive check NEVER clicks approval buttons
+      });
+
       const includeUsage = body.includeUsage !== false;
       const { usage, connectors } = includeUsage
         ? await scrapeUsageAndConnectors(page)
@@ -541,13 +760,45 @@ async function handleCheckSession(body) {
         && usage.weeklyUsedPct >= 100
         && (usage.additionalUsedPct === null || usage.additionalUsedPct >= 100),
       );
+      const tokenLimited = bannerLimit.tokenLimited || exhaustedByUsage;
+      const tokenLimitResetAt = bannerLimit.tokenLimitResetAt
+        || (tokenLimited && usage?.weeklyResetsText ? parseResetTimestampIso(usage.weeklyResetsText) : null);
+      const tokenLimitReason = bannerLimit.tokenLimitReason
+        || (exhaustedByUsage
+          ? (usage?.weeklyResetsText ? `Weekly limit 100% (resets ${usage.weeklyResetsText})` : 'muse_usage_100pct')
+          : null);
+
       const refreshedSessionBlob = await ctx.storageState();
-      if (looksLikeTokenLimited(txt) || exhaustedByUsage) {
+      if (tokenLimited) {
         return {
           status: 200,
           data: {
             state: 'token_limited',
             detail: exhaustedByUsage ? 'muse_usage_100pct' : 'token_limit_banner',
+            tokenLimited: true,
+            tokenLimitResetAt,
+            tokenLimitReason,
+            awaitingApproval: false,
+            approvalType: null,
+            approvalPrompt: null,
+            usage,
+            connectors,
+            refreshedSessionBlob,
+          },
+        };
+      }
+      if (pendingApproval.awaitingApproval) {
+        return {
+          status: 200,
+          data: {
+            state: 'awaiting_approval',
+            detail: `awaiting_approval_${pendingApproval.approvalType || 'ui'}`,
+            tokenLimited: false,
+            tokenLimitResetAt: null,
+            tokenLimitReason: null,
+            awaitingApproval: true,
+            approvalType: pendingApproval.approvalType,
+            approvalPrompt: pendingApproval.approvalPrompt,
             usage,
             connectors,
             refreshedSessionBlob,
@@ -559,6 +810,12 @@ async function handleCheckSession(body) {
         data: {
           state: 'healthy',
           detail: 'ok',
+          tokenLimited: false,
+          tokenLimitResetAt: null,
+          tokenLimitReason: null,
+          awaitingApproval: false,
+          approvalType: null,
+          approvalPrompt: null,
           usage,
           connectors,
           refreshedSessionBlob,

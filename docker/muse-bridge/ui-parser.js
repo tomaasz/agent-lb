@@ -1,0 +1,422 @@
+// Pure, zero-dependency Muse UI parser & approval safety evaluator.
+// Shared between `docker/muse-bridge/server.js` and Node unit tests.
+//
+// Security invariants:
+// - NEVER marks OAuth, login, MFA, CAPTCHA, credential, payment, deletion,
+//   disconnect, reset, or external-share prompts as safe to auto-approve.
+// - Auto-approval requires explicit `autoApproveDriveTools === true`, a visible
+//   routine UI button, Google Drive context, and alignment with the account's
+//   allowed `exchangeDir` (or routine exchange subfolder/file context).
+
+const MONTHS = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+const DEFAULT_TOKEN_LIMIT_PATTERNS = [
+  'usage limit',
+  'weekly limit',
+  'daily limit',
+  'message limit',
+  'token limit',
+  'reached your limit',
+  'limit reached',
+  'out of credits',
+  'out of tokens',
+  'quota exceeded',
+  'too many requests',
+  'try again later',
+  'limit resets',
+];
+
+const DANGEROUS_APPROVAL_RE = new RegExp(
+  [
+    'sign\\s*in',
+    'log\\s*in',
+    'oauth',
+    'connect\\s+google',
+    'link\\s+your\\s+(?:google|account)',
+    'authorize\\s+account',
+    'verify\\s+your\\s+(?:identity|account)',
+    'verification\\s+selfie',
+    'captcha',
+    'i\\s+am\\s+not\\s+a\\s+robot',
+    'two[-\\s]?factor',
+    '\\b2fa\\b',
+    '\\bmfa\\b',
+    'passcode',
+    'password',
+    'credential',
+    'secure\\s+store',
+    'wallet',
+    'payment',
+    'purchase',
+    'billing',
+    'credit\\s+card',
+    'subscribe',
+    'upgrade\\s+plan',
+    'permanently\\s+delete',
+    '\\bdelete\\b',
+    '\\bremove\\b',
+    '\\btrash\\b',
+    '\\bpurge\\b',
+    '\\bdestroy\\b',
+    '\\brevoke\\b',
+    '\\bdisconnect\\b',
+    'reset\\s+muse',
+    'send\\s+(?:an?\\s+)?email',
+    'send\\s+message\\s+to',
+    'publish\\s+publicly',
+    'share\\s+(?:with\\s+anyone|publicly)',
+    'make\\s+public',
+    'grant\\s+full\\s+account',
+    'usuń',
+    'skasuj',
+    'wyloguj',
+    'hasło',
+    'płatność',
+  ].join('|'),
+  'i',
+);
+
+const ALLOWED_UI_BUTTON_RE = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm)$/i;
+
+const DRIVE_CONTEXT_RE = /\b(?:google\s+drive|gdrive|drive\s+connector|drive\s+files?|drive\s+folder)\b/i;
+
+const SAFE_DRIVE_OPERATION_RE = /\b(?:read|list|search|find|get|fetch|open|view|inspect|download|create|write|save|upload|update|move|copy|rename|organize|folder|file|files|subfolder|document)\b/i;
+
+const EXCHANGE_SUBPATH_RE = /\b(?:inbox|outbox|in_progress|done|failed|imported|reference|instructions\.md|batch[_a-z0-9-]*)\b/i;
+
+const CHAT_APPROVAL_RE = new RegExp(
+  [
+    'would\\s+you\\s+like\\s+me\\s+to\\s+(?:proceed|continue|go\\s+ahead|approve|access|read|write|save|update|move)',
+    'should\\s+i\\s+(?:proceed|continue|go\\s+ahead|access|read|write|save|update|move)',
+    'do\\s+you\\s+want\\s+me\\s+to\\s+(?:proceed|continue|go\\s+ahead|access|read|write|save|update|move)',
+    'please\\s+(?:confirm|approve|allow)',
+    'waiting\\s+for\\s+(?:your\\s+)?(?:approval|confirmation|permission)',
+    'needs?\\s+(?:your\\s+)?(?:approval|confirmation|permission)',
+    'allow\\s+muse\\s+to\\b',
+    'grant\\s+permission\\b',
+    'czy\\s+mam\\s+(?:kontynuować|przejść\\s+dalej|zapisać|przenieść|wykonać)',
+    'proszę\\s+o\\s+(?:potwierdzenie|zatwierdzenie|zgodę)',
+    'potwierdź,?\\s+czy\\b',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Clean control characters and collapse whitespace.
+ *
+ * @param {any} raw
+ * @param {number} [maxLen]
+ * @returns {string}
+ */
+export function sanitizeUiText(raw, maxLen = 400) {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+/**
+ * Parse a reset date/time expression from Muse UI text into an ISO-8601 UTC string.
+ * Supports:
+ * - ISO-8601 timestamps (`2026-12-23T15:00:00Z`)
+ * - Relative windows (`in 2 hours`, `in 45 minutes`, `in 3 days`, `in 1h 30m`)
+ * - Calendar dates (`Dec 23`, `December 23, 2026`, `Dec 23 at 3:00 PM`)
+ * - Clock times (`at 4:30 PM`, `at 16:30`)
+ *
+ * @param {string} text
+ * @param {number} [nowMs]
+ * @returns {string | null}
+ */
+export function parseResetTimestampIso(text, nowMs = Date.now()) {
+  const safe = sanitizeUiText(text, 1000);
+  if (!safe) return null;
+
+  // 1. Explicit ISO-8601 timestamp
+  const isoMatch = safe.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/i);
+  if (isoMatch) {
+    const ms = Date.parse(isoMatch[1]);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+
+  // 2. Relative duration ("try again in 2 hours 30 minutes", "resets in 45 min", "in 3 days")
+  const relCompound = safe.match(/\bin\s+(\d{1,3})\s*(?:hours?|hrs?|h)\s*(?:and\s+)?(\d{1,2})\s*(?:minutes?|mins?|m)\b/i);
+  if (relCompound) {
+    const h = Number(relCompound[1]);
+    const m = Number(relCompound[2]);
+    return new Date(nowMs + (h * 60 + m) * 60_000).toISOString();
+  }
+  const relSingle = safe.match(/\bin\s+(\d{1,3})\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m)\b/i);
+  if (relSingle) {
+    const val = Number(relSingle[1]);
+    const unit = relSingle[2].toLowerCase();
+    const mult = unit.startsWith('d') ? 86_400_000 : (unit.startsWith('h') ? 3_600_000 : 60_000);
+    if (val > 0 && val <= 365) {
+      return new Date(nowMs + val * mult).toISOString();
+    }
+  }
+
+  // 3. Calendar month + day ("resets on Dec 23", "Dec 23, 2026 at 3:30 PM")
+  const dateMatch = safe.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?(?:\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?)?\b/i,
+  );
+  if (dateMatch) {
+    const mon = MONTHS[dateMatch[1].toLowerCase()];
+    const day = Number(dateMatch[2]);
+    if (mon !== undefined && day >= 1 && day <= 31) {
+      const nowDate = new Date(nowMs);
+      let year = dateMatch[3] ? Number(dateMatch[3]) : nowDate.getUTCFullYear();
+      let hour = 0;
+      let minute = 0;
+      if (dateMatch[4]) {
+        hour = Number(dateMatch[4]);
+        minute = dateMatch[5] ? Number(dateMatch[5]) : 0;
+        const ampm = dateMatch[6] ? dateMatch[6].toUpperCase() : null;
+        if (ampm === 'PM' && hour < 12) hour += 12;
+        if (ampm === 'AM' && hour === 12) hour = 0;
+      }
+      let candidate = Date.UTC(year, mon, day, hour, minute, 0, 0);
+      // If no explicit year and candidate is more than 24h in the past, assume next year
+      if (!dateMatch[3] && candidate < nowMs - 86_400_000) {
+        year += 1;
+        candidate = Date.UTC(year, mon, day, hour, minute, 0, 0);
+      }
+      if (Number.isFinite(candidate)) return new Date(candidate).toISOString();
+    }
+  }
+
+  // 4. Time-of-day ("resets at 4:30 PM", "try again at 16:00")
+  const timeMatch = safe.match(/\b(?:resets?|again|until)\s+(?:at\s+)?(\d{1,2}):(\d{2})\s*(AM|PM)?\b/i);
+  if (timeMatch) {
+    let hour = Number(timeMatch[1]);
+    const minute = Number(timeMatch[2]);
+    const ampm = timeMatch[3] ? timeMatch[3].toUpperCase() : null;
+    if (ampm === 'PM' && hour < 12) hour += 12;
+    if (ampm === 'AM' && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const d = new Date(nowMs);
+      let candidate = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), hour, minute, 0, 0);
+      if (candidate <= nowMs) candidate += 86_400_000;
+      return new Date(candidate).toISOString();
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Inspect Muse UI/chat text for token/usage limit banners and parse reset metadata.
+ *
+ * @param {string} text
+ * @param {{ patterns?: string[], nowMs?: number }} [opts]
+ */
+export function parseTokenLimitFromText(text, { patterns = DEFAULT_TOKEN_LIMIT_PATTERNS, nowMs = Date.now() } = {}) {
+  const clean = sanitizeUiText(text, 8000);
+  if (!clean) {
+    return { tokenLimited: false, tokenLimitResetAt: null, tokenLimitReason: null };
+  }
+  const lower = clean.toLowerCase();
+
+  // Avoid false positive from the Settings -> Usage panel itself when weekly usage is < 100%
+  const activePatterns = Array.isArray(patterns) && patterns.length > 0 ? patterns : DEFAULT_TOKEN_LIMIT_PATTERNS;
+  let matchIdx = -1;
+  let matchedPat = null;
+  for (const pat of activePatterns) {
+    const p = String(pat || '').toLowerCase();
+    if (!p) continue;
+    const idx = lower.indexOf(p);
+    if (idx !== -1) {
+      // Ignore benign Settings -> Usage strings like "Weekly limit resets on Dec 23 0% used"
+      const windowAround = clean.slice(Math.max(0, idx - 40), Math.min(clean.length, idx + 160));
+      if (/weekly limit resets on/i.test(windowAround) && /\b(?:[0-9]|[1-9][0-9])%\s*used\b/i.test(windowAround)) {
+        continue;
+      }
+      matchIdx = idx;
+      matchedPat = pat;
+      break;
+    }
+  }
+
+  if (matchIdx === -1) {
+    return { tokenLimited: false, tokenLimitResetAt: null, tokenLimitReason: null };
+  }
+
+  const start = Math.max(0, matchIdx - 40);
+  const end = Math.min(clean.length, matchIdx + 180);
+  const excerpt = clean.slice(start, end).trim().slice(0, 160);
+  const tokenLimitResetAt = parseResetTimestampIso(clean.slice(start, Math.min(clean.length, matchIdx + 240)), nowMs);
+
+  return {
+    tokenLimited: true,
+    tokenLimitResetAt,
+    tokenLimitReason: excerpt || String(matchedPat),
+  };
+}
+
+/**
+ * Evaluate whether the open Muse thread shows an approval prompt and whether
+ * it is strictly safe to auto-approve under `autoApproveDriveTools`.
+ *
+ * @param {{
+ *   bodyText?: string,
+ *   latestReply?: string | null,
+ *   visibleButtons?: Array<{ text: string, contextText?: string, index?: number }>,
+ *   exchangeDir?: string | null,
+ *   autoApproveDriveTools?: boolean,
+ * }} input
+ */
+export function detectApprovalPrompt({
+  bodyText = '',
+  latestReply = null,
+  visibleButtons = [],
+  exchangeDir = null,
+  autoApproveDriveTools = false,
+} = {}) {
+  const cleanBody = sanitizeUiText(bodyText, 6000);
+  const cleanReply = latestReply ? sanitizeUiText(latestReply, 2000) : '';
+  const buttons = Array.isArray(visibleButtons) ? visibleButtons : [];
+  const normExchangeDir = typeof exchangeDir === 'string' && exchangeDir.trim() ? exchangeDir.trim() : null;
+
+  // 1. Check UI approval buttons first (higher signal than chat prose)
+  for (let i = 0; i < buttons.length; i++) {
+    const btn = buttons[i];
+    const btnText = sanitizeUiText(btn?.text, 48);
+    if (!btnText || !ALLOWED_UI_BUTTON_RE.test(btnText)) continue;
+
+    const ctxText = sanitizeUiText(btn?.contextText || '', 600);
+    // Must be inside a real approval/permission/verification context (not a generic navigation button)
+    const looksLikeApprovalCard = /\b(?:allow|approve|permission|confirm|tool|connector|google\s+drive|access|action|wants?\s+to|would\s+like\s+to|run|read|write|create|upload|update|move|list|search)\b/i.test(ctxText)
+      || DANGEROUS_APPROVAL_RE.test(ctxText);
+    if (!looksLikeApprovalCard) continue;
+
+    const promptText = ctxText || sanitizeUiText(cleanBody.slice(-400), 400);
+    const hasDangerous = DANGEROUS_APPROVAL_RE.test(promptText);
+    const hasDriveContext = DRIVE_CONTEXT_RE.test(promptText)
+      || (normExchangeDir ? promptText.toLowerCase().includes(normExchangeDir.toLowerCase()) : false);
+    const hasSafeDriveOp = SAFE_DRIVE_OPERATION_RE.test(promptText);
+    const matchesExchangeScope = normExchangeDir
+      ? (promptText.toLowerCase().includes(normExchangeDir.toLowerCase()) || EXCHANGE_SUBPATH_RE.test(promptText))
+      : EXCHANGE_SUBPATH_RE.test(promptText);
+
+    // Safe to auto-approve ONLY if:
+    // - opt-in enabled on this account
+    // - ZERO dangerous/auth/destructive/external keywords
+    // - clearly a Google Drive tool action
+    // - either references the account's exchangeDir/exchange subfolders OR is a routine Drive read/write prompt
+    const safeToAutoApprove = Boolean(
+      autoApproveDriveTools === true
+      && !hasDangerous
+      && hasDriveContext
+      && hasSafeDriveOp
+      && (matchesExchangeScope || DRIVE_CONTEXT_RE.test(promptText)),
+    );
+
+    // Extra strictness when exchangeDir is configured: if prompt explicitly mentions ANOTHER
+    // `_akta_trans_exchange*` folder that does NOT match this account's exchangeDir, refuse auto-approve!
+    let crossFolderViolation = false;
+    if (normExchangeDir) {
+      const mentionedExchangeDirs = promptText.match(/_akta_trans_exchange[a-zA-Z0-9._-]*/gi) || [];
+      if (
+        mentionedExchangeDirs.length > 0
+        && !mentionedExchangeDirs.some((m) => m.toLowerCase() === normExchangeDir.toLowerCase())
+      ) {
+        crossFolderViolation = true;
+      }
+    }
+
+    return {
+      awaitingApproval: true,
+      approvalType: 'ui',
+      approvalPrompt: promptText.slice(0, 400),
+      buttonText: btnText,
+      buttonIndex: typeof btn.index === 'number' ? btn.index : i,
+      safeToAutoApprove: safeToAutoApprove && !crossFolderViolation,
+      dangerMatched: hasDangerous || crossFolderViolation,
+    };
+  }
+
+  // 2. Check latest assistant chat reply for text-based confirmation requests
+  const textToScan = cleanReply || cleanBody.slice(-800);
+  if (textToScan && CHAT_APPROVAL_RE.test(textToScan)) {
+    const m = textToScan.match(CHAT_APPROVAL_RE);
+    const idx = m && typeof m.index === 'number' ? m.index : 0;
+    const excerpt = textToScan.slice(Math.max(0, idx - 80), Math.min(textToScan.length, idx + 280)).trim();
+    return {
+      awaitingApproval: true,
+      approvalType: 'chat_text',
+      approvalPrompt: excerpt.slice(0, 400),
+      buttonText: null,
+      buttonIndex: -1,
+      safeToAutoApprove: false,
+      dangerMatched: DANGEROUS_APPROVAL_RE.test(excerpt),
+    };
+  }
+
+  return {
+    awaitingApproval: false,
+    approvalType: null,
+    approvalPrompt: null,
+    buttonText: null,
+    buttonIndex: -1,
+    safeToAutoApprove: false,
+    dangerMatched: false,
+  };
+}
+
+/**
+ * Extract the newly rendered Muse assistant reply after a sent prompt.
+ *
+ * @param {string} beforeText
+ * @param {string} afterText
+ * @param {string} prompt
+ * @returns {string | null}
+ */
+export function extractLatestReply(beforeText, afterText, prompt) {
+  const after = sanitizeUiText(afterText, 12_000);
+  if (!after) return null;
+  const cleanPrompt = sanitizeUiText(prompt, 500);
+
+  let tail = '';
+  if (cleanPrompt) {
+    const probe = cleanPrompt.slice(0, 120);
+    const idx = after.lastIndexOf(probe);
+    if (idx !== -1) {
+      tail = after.slice(idx + probe.length);
+      // If prompt was longer than 120 chars, skip the remainder of prompt text if present
+      if (cleanPrompt.length > probe.length) {
+        const rest = cleanPrompt.slice(probe.length);
+        if (tail.startsWith(rest)) tail = tail.slice(rest.length);
+      }
+    }
+  }
+  if (!tail) {
+    const before = sanitizeUiText(beforeText, 12_000);
+    if (before && after.startsWith(before)) {
+      tail = after.slice(before.length);
+    } else if (after.length > before.length + 10) {
+      tail = after.slice(Math.max(0, after.length - 1200));
+    }
+  }
+
+  // Strip trailing composer / UI chrome noise
+  tail = tail
+    .replace(/\b(?:Muse\s+is\s+working|Show\s+in\s+library|Open\s+chat\s+and\s+side\s+chats|Message|Send\s+message)\b\.*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!tail || tail.length < 2) return null;
+  return tail.slice(0, 2000);
+}

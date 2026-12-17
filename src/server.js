@@ -655,6 +655,20 @@ export function createProxyServer(
     getMuseStore: () => museStore,
     getMuseVpnGuard: () => museVpnGuard,
     getMuseTransport: () => museTransport,
+    onAudit: (entry) => {
+      try {
+        if (config?.proxy?.webAuth) {
+          pushAuditEntry(config.proxy.webAuth, {
+            at: entry.at || new Date().toISOString(),
+            actor: 'muse-bridge',
+            action: entry.action || 'muse.auto_approve_drive_tool',
+            target: entry.account || 'muse',
+            role: 'system',
+            details: `btn=${entry.button || 'Allow'} dir=${entry.exchangeDir || '-'} outcome=${entry.outcome || 'approved'}`,
+          });
+        }
+      } catch { /* non-fatal */ }
+    },
     ...(hooks.museSleep ? { sleep: hooks.museSleep } : {}),
     ...(hooks.museSyncToAkta ? { syncToAkta: hooks.museSyncToAkta } : {}),
   });
@@ -680,9 +694,10 @@ export function createProxyServer(
   };
   const startMuseUsageTimer = () => {
     if (museUsageTimer || hooks.museVpnGuard || hooks.museTransport) return;
+    const intervalMs = Math.max(300_000, Number(resolveMuseConfig().periodicCheckIntervalMs) || 1_800_000);
     museUsageTimer = setInterval(() => {
       runMusePeriodicUsageProbe().catch(() => {});
-    }, 20 * 60_000);
+    }, intervalMs);
     museUsageTimer.unref?.();
   };
   const stopMuseUsageTimer = () => {

@@ -205,11 +205,18 @@ export class MuseAccountStore {
           batchPrefix: acc.batchPrefix ?? null,
           transport: acc.transport === 'http-api' ? 'http-api' : 'browser-bridge',
           defaultThreadId: typeof acc.defaultThreadId === 'string' ? acc.defaultThreadId : null,
+          autoApproveDriveTools: Boolean(acc.autoApproveDriveTools),
           enabled: acc.enabled !== false,
           state: typeof acc.state === 'string' ? acc.state : (acc.sessionBlob ? 'healthy' : 'login_required'),
           tokenLimitReportedAt: acc.tokenLimitReportedAt || null,
           tokenLimitResetAt: acc.tokenLimitResetAt || null,
           tokenLimitReason: acc.tokenLimitReason || null,
+          awaitingApproval: Boolean(acc.awaitingApproval),
+          approvalType: acc.approvalType === 'ui' || acc.approvalType === 'chat_text' ? acc.approvalType : null,
+          approvalPrompt: typeof acc.approvalPrompt === 'string' ? acc.approvalPrompt.slice(0, 400) : null,
+          approvalDetectedAt: typeof acc.approvalDetectedAt === 'string' ? acc.approvalDetectedAt : null,
+          lastReply: typeof acc.lastReply === 'string' ? acc.lastReply.slice(0, 1000) : null,
+          autoApprovalLog: Array.isArray(acc.autoApprovalLog) ? acc.autoApprovalLog.slice(-20) : [],
           lastActivityAt: acc.lastActivityAt || null,
           lastCheckedAt: acc.lastCheckedAt || null,
           lastError: acc.lastError || null,
@@ -294,6 +301,7 @@ export class MuseAccountStore {
     ) {
       return 'token_limited';
     }
+    if (acc.state === 'awaiting_approval' || acc.awaitingApproval) return 'awaiting_approval';
     if (vpnStatusByRegion) {
       const reg = vpnStatusByRegion[acc.vpnRegion];
       if (!reg || !reg.ok || reg.country !== 'US') {
@@ -361,11 +369,18 @@ export class MuseAccountStore {
       batchPrefix: normalizeBatchPrefix(input?.batchPrefix, name),
       transport,
       defaultThreadId,
+      autoApproveDriveTools: Boolean(input?.autoApproveDriveTools),
       enabled: input?.enabled !== false,
       state: 'login_required',
       tokenLimitReportedAt: null,
       tokenLimitResetAt: null,
       tokenLimitReason: null,
+      awaitingApproval: false,
+      approvalType: null,
+      approvalPrompt: null,
+      approvalDetectedAt: null,
+      lastReply: null,
+      autoApprovalLog: [],
       lastActivityAt: null,
       lastCheckedAt: null,
       lastError: null,
@@ -451,6 +466,9 @@ export class MuseAccountStore {
     }
     if (patch.enabled !== undefined) {
       acc.enabled = Boolean(patch.enabled);
+    }
+    if (patch.autoApproveDriveTools !== undefined) {
+      acc.autoApproveDriveTools = Boolean(patch.autoApproveDriveTools);
     }
 
     try {
@@ -587,10 +605,26 @@ export class MuseAccountStore {
   }
 
   /**
-   * Record send outcome (updates activity timestamp, load counters, optional refreshed session).
+   * Record send outcome (updates activity timestamp, load counters, optional refreshed session,
+   * parsed token-limit metadata, awaiting_approval state, and auto-approval audit log).
    *
    * @param {string} rawName
-   * @param {{ ok: boolean, error?: string | null, threadId?: string | null, refreshedSessionBlob?: any, tokenLimited?: boolean, loginRequired?: boolean }} outcome
+   * @param {{
+   *   ok: boolean,
+   *   state?: string | null,
+   *   error?: string | null,
+   *   reply?: string | null,
+   *   threadId?: string | null,
+   *   refreshedSessionBlob?: any,
+   *   tokenLimited?: boolean,
+   *   tokenLimitResetAt?: string | null,
+   *   tokenLimitReason?: string | null,
+   *   awaitingApproval?: boolean,
+   *   approvalType?: string | null,
+   *   approvalPrompt?: string | null,
+   *   autoApprovedActions?: any[],
+   *   loginRequired?: boolean,
+   * }} outcome
    */
   async recordSendOutcome(rawName, outcome) {
     const name = normalizeMuseAccountName(rawName);
@@ -607,16 +641,65 @@ export class MuseAccountStore {
     if (typeof outcome.threadId === 'string' && outcome.threadId.trim()) {
       acc.defaultThreadId = outcome.threadId.trim().slice(0, 128);
     }
+    if (typeof outcome.reply === 'string' && outcome.reply.trim()) {
+      acc.lastReply = outcome.reply.trim().slice(0, 1000);
+    }
+    if (Array.isArray(outcome.autoApprovedActions) && outcome.autoApprovedActions.length > 0) {
+      if (!Array.isArray(acc.autoApprovalLog)) acc.autoApprovalLog = [];
+      for (const act of outcome.autoApprovedActions) {
+        if (!act || typeof act !== 'object') continue;
+        acc.autoApprovalLog.push({
+          at: typeof act.at === 'string' ? act.at : iso,
+          button: typeof act.button === 'string' ? act.button.slice(0, 48) : 'Allow',
+          prompt: typeof act.prompt === 'string' ? act.prompt.slice(0, 300) : '',
+          exchangeDir: acc.exchangeDir || null,
+          outcome: typeof act.outcome === 'string' ? act.outcome.slice(0, 64) : 'approved',
+        });
+      }
+      if (acc.autoApprovalLog.length > 20) {
+        acc.autoApprovalLog = acc.autoApprovalLog.slice(-20);
+      }
+    }
+
     if (outcome.loginRequired) {
       acc.state = 'login_required';
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
       acc.lastError = outcome.error ? String(outcome.error).slice(0, 160) : 'login_required';
       acc.consecutiveFailures += 1;
     } else if (outcome.tokenLimited) {
       acc.state = 'token_limited';
       acc.tokenLimitReportedAt = iso;
-      acc.tokenLimitReason = outcome.error ? String(outcome.error).slice(0, 160) : 'token_limit_detected';
+      acc.tokenLimitResetAt = (typeof outcome.tokenLimitResetAt === 'string' && Number.isFinite(Date.parse(outcome.tokenLimitResetAt)))
+        ? new Date(Date.parse(outcome.tokenLimitResetAt)).toISOString()
+        : acc.tokenLimitResetAt;
+      acc.tokenLimitReason = outcome.tokenLimitReason
+        ? String(outcome.tokenLimitReason).slice(0, 160)
+        : (outcome.error ? String(outcome.error).slice(0, 160) : 'token_limit_detected');
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
+    } else if (outcome.awaitingApproval) {
+      acc.state = 'awaiting_approval';
+      acc.awaitingApproval = true;
+      acc.approvalType = outcome.approvalType === 'chat_text' ? 'chat_text' : 'ui';
+      acc.approvalPrompt = typeof outcome.approvalPrompt === 'string' ? outcome.approvalPrompt.slice(0, 400) : null;
+      acc.approvalDetectedAt = iso;
+      acc.lastError = null;
+      acc.consecutiveFailures = 0;
+      acc.sendCount += 1;
     } else if (outcome.ok) {
       acc.state = 'healthy';
+      acc.tokenLimitReportedAt = null;
+      acc.tokenLimitResetAt = null;
+      acc.tokenLimitReason = null;
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
       acc.lastError = null;
       acc.consecutiveFailures = 0;
       acc.sendCount += 1;
@@ -634,12 +717,19 @@ export class MuseAccountStore {
   }
 
   /**
-   * Persist live session probe results (auth state, Muse Usage limits, Google Drive connector).
+   * Persist live passive session probe results (auth state, token-limit banner + resetAt,
+   * pending approval prompts, Muse Usage limits, Google Drive connector).
    *
    * @param {string} rawName
    * @param {{
    *   state?: string,
    *   detail?: string | null,
+   *   tokenLimited?: boolean,
+   *   tokenLimitResetAt?: string | null,
+   *   tokenLimitReason?: string | null,
+   *   awaitingApproval?: boolean,
+   *   approvalType?: string | null,
+   *   approvalPrompt?: string | null,
    *   usage?: any,
    *   connectors?: { googleDriveConnected?: boolean, connectedApps?: string[], checkedAt?: string } | null,
    *   refreshedSessionBlob?: any,
@@ -678,28 +768,46 @@ export class MuseAccountStore {
 
     if (probe?.state === 'login_required') {
       acc.state = 'login_required';
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
       acc.lastError = probe.detail ? String(probe.detail).slice(0, 160) : 'login_required';
       acc.consecutiveFailures += 1;
-    } else if (probe?.state === 'token_limited') {
+    } else if (probe?.state === 'token_limited' || probe?.tokenLimited) {
       acc.state = 'token_limited';
       acc.tokenLimitReportedAt = acc.tokenLimitReportedAt || iso;
-      acc.tokenLimitReason = probe.detail ? String(probe.detail).slice(0, 160) : 'muse_usage_100pct';
-    } else if (probe?.state === 'healthy') {
-      const hasCapacityByUsage = Boolean(
-        normUsage
-        && (
-          (typeof normUsage.weeklyUsedPct === 'number' && normUsage.weeklyUsedPct < 100)
-          || (typeof normUsage.additionalUsedPct === 'number' && normUsage.additionalUsedPct < 100)
-        ),
-      );
-      if (acc.state === 'token_limited' && (acc.tokenLimitReason === 'muse_usage_100pct' || hasCapacityByUsage)) {
-        acc.state = 'healthy';
-        acc.tokenLimitReportedAt = null;
-        acc.tokenLimitResetAt = null;
-        acc.tokenLimitReason = null;
-      } else if (acc.state !== 'token_limited') {
-        acc.state = 'healthy';
+      if (typeof probe.tokenLimitResetAt === 'string' && Number.isFinite(Date.parse(probe.tokenLimitResetAt))) {
+        acc.tokenLimitResetAt = new Date(Date.parse(probe.tokenLimitResetAt)).toISOString();
       }
+      acc.tokenLimitReason = probe.tokenLimitReason
+        ? String(probe.tokenLimitReason).slice(0, 160)
+        : (probe.detail ? String(probe.detail).slice(0, 160) : 'muse_usage_100pct');
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
+    } else if (probe?.state === 'awaiting_approval' || probe?.awaitingApproval) {
+      acc.state = 'awaiting_approval';
+      acc.awaitingApproval = true;
+      acc.approvalType = probe.approvalType === 'chat_text' ? 'chat_text' : 'ui';
+      acc.approvalPrompt = typeof probe.approvalPrompt === 'string' ? probe.approvalPrompt.slice(0, 400) : null;
+      acc.approvalDetectedAt = acc.approvalDetectedAt || iso;
+      acc.tokenLimitReportedAt = null;
+      acc.tokenLimitResetAt = null;
+      acc.tokenLimitReason = null;
+      acc.lastError = null;
+      acc.consecutiveFailures = 0;
+    } else if (probe?.state === 'healthy') {
+      // Passive check confirmed no token-limit banner and no exhaustion -> auto-recover to healthy
+      acc.state = 'healthy';
+      acc.tokenLimitReportedAt = null;
+      acc.tokenLimitResetAt = null;
+      acc.tokenLimitReason = null;
+      acc.awaitingApproval = false;
+      acc.approvalType = null;
+      acc.approvalPrompt = null;
+      acc.approvalDetectedAt = null;
       acc.lastError = null;
       acc.consecutiveFailures = 0;
     } else if (probe?.state === 'error') {
@@ -822,6 +930,7 @@ export class MuseAccountStore {
       batchPrefix: acc.batchPrefix,
       transport: acc.transport,
       defaultThreadId: acc.defaultThreadId,
+      autoApproveDriveTools: Boolean(acc.autoApproveDriveTools),
       enabled: acc.enabled,
       state,
       hasSession: Boolean(acc.sessionBlob),
@@ -829,6 +938,15 @@ export class MuseAccountStore {
       tokenLimitReportedAt: acc.tokenLimitReportedAt,
       tokenLimitResetAt: acc.tokenLimitResetAt,
       tokenLimitReason: acc.tokenLimitReason,
+      awaitingApproval: state === 'awaiting_approval' || Boolean(acc.awaitingApproval),
+      approvalType: acc.approvalType || null,
+      approvalPrompt: acc.approvalPrompt || null,
+      approvalDetectedAt: acc.approvalDetectedAt || null,
+      lastReply: acc.lastReply || null,
+      autoApprovalCount: Array.isArray(acc.autoApprovalLog) ? acc.autoApprovalLog.length : 0,
+      lastAutoApprovalAt: Array.isArray(acc.autoApprovalLog) && acc.autoApprovalLog.length > 0
+        ? acc.autoApprovalLog[acc.autoApprovalLog.length - 1].at
+        : null,
       lastActivityAt: acc.lastActivityAt,
       lastCheckedAt: acc.lastCheckedAt,
       lastError: acc.lastError,
@@ -883,6 +1001,7 @@ export class MuseAccountStore {
     let enabled = 0;
     let healthy = 0;
     let tokenLimited = 0;
+    let awaitingApproval = 0;
     let loginRequired = 0;
     let vpnUnavailable = 0;
     let googleDriveConnected = 0;
@@ -894,6 +1013,7 @@ export class MuseAccountStore {
       const st = this._effectiveState(acc, vpnStatusByRegion);
       if (st === 'healthy') healthy += 1;
       else if (st === 'token_limited') tokenLimited += 1;
+      else if (st === 'awaiting_approval') awaitingApproval += 1;
       else if (st === 'login_required') loginRequired += 1;
       else if (st === 'vpn_unavailable') vpnUnavailable += 1;
     }
@@ -905,6 +1025,7 @@ export class MuseAccountStore {
       enabled,
       healthy,
       tokenLimited,
+      awaitingApproval,
       loginRequired,
       vpnUnavailable,
       googleDriveConnected,

@@ -60,16 +60,31 @@ async function startTestServer({ vpnHealthy = true, rateLimitPerAccountRpm = 6, 
 
   const sentLog = [];
   const aktaSyncLog = [];
+  let nextSendOverride = null;
+  let nextCheckOverride = null;
   const transport = {
-    async sendMessage({ account, prompt }) {
+    async sendMessage({ account, prompt, threadId, replyWaitMs }) {
       const vpn = await vpnGuard.assertUsEgress(account.vpnRegion);
-      sentLog.push({ account: account.name, prompt });
+      sentLog.push({ account: account.name, prompt, threadId, replyWaitMs, autoApproveDriveTools: account.autoApproveDriveTools });
+      if (nextSendOverride) {
+        const res = typeof nextSendOverride === 'function' ? nextSendOverride({ account, prompt, vpn }) : nextSendOverride;
+        nextSendOverride = null;
+        return res;
+      }
       return {
         ok: true,
         status: 200,
+        state: 'healthy',
+        reply: `ack:${account.name}`,
         replyText: `ack:${account.name}`,
         threadId: `thr-${account.name}`,
         tokenLimited: false,
+        tokenLimitResetAt: null,
+        tokenLimitReason: null,
+        awaitingApproval: false,
+        approvalType: null,
+        approvalPrompt: null,
+        autoApprovedActions: [],
         loginRequired: false,
         refreshedSessionBlob: { cookies: [{ name: 'sid', value: `refreshed-${account.name}` }] },
         egressIp: vpn.ip,
@@ -100,10 +115,21 @@ async function startTestServer({ vpnHealthy = true, rateLimitPerAccountRpm = 6, 
     async cancelLoginSession() {},
     async checkSession({ account }) {
       const vpn = await vpnGuard.assertUsEgress(account.vpnRegion);
+      if (nextCheckOverride) {
+        const res = typeof nextCheckOverride === 'function' ? nextCheckOverride({ account, vpn }) : nextCheckOverride;
+        nextCheckOverride = null;
+        return res;
+      }
       const isExhausted = account.name === 'muse-2';
       return {
         state: isExhausted ? 'token_limited' : 'healthy',
         detail: isExhausted ? 'muse_usage_100pct' : 'ok',
+        tokenLimited: isExhausted,
+        tokenLimitResetAt: isExhausted ? '2026-12-23T00:00:00.000Z' : null,
+        tokenLimitReason: isExhausted ? 'Weekly limit 100% (resets Dec 23)' : null,
+        awaitingApproval: false,
+        approvalType: null,
+        approvalPrompt: null,
         usage: {
           plan: 'Free plan',
           weeklyUsedPct: isExhausted ? 100 : 15,
@@ -181,6 +207,8 @@ async function startTestServer({ vpnHealthy = true, rateLimitPerAccountRpm = 6, 
     sentLog,
     aktaSyncLog,
     museStore,
+    setNextSend: (fn) => { nextSendOverride = fn; },
+    setNextCheck: (fn) => { nextCheckOverride = fn; },
     setVpnUp: (val) => {
       vpnIsUp = val;
       vpnGuard.updateConfig(museCfg);
@@ -401,13 +429,20 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
   it('probes Muse usage & Google Drive via /check and /check-all with strict RBAC and viewer redaction', async () => {
     const env = await startTestServer();
     try {
-      // Station client key and viewer cannot invoke /check or /check-all (403)
-      const rClientCheck = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+      // Non-muse client key and viewer cannot invoke /check or /check-all (403); muse station key cannot invoke /check-all (403)
+      const rNonMuseCheck = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-claude-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rNonMuseCheck.status, 403);
+
+      const rStationCheckAll = await fetch(`${env.baseUrl}/api/muse/check-all`, {
         method: 'POST',
         headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
         body: JSON.stringify({}),
       });
-      assert.equal(rClientCheck.status, 403);
+      assert.equal(rStationCheckAll.status, 403);
 
       const rViewerCheck = await fetch(`${env.baseUrl}/api/muse/check-all`, {
         method: 'POST',
@@ -424,14 +459,14 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       });
       assert.equal(rNoSess.status, 409);
 
-      // Operator probes muse-1 -> persists usage (15%) & Google Drive connected
-      const rCheck1 = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+      // Muse station key (akta-trans) CAN invoke single-account passive /check
+      const rStationCheck1 = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
         method: 'POST',
-        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
         body: JSON.stringify({}),
       });
-      assert.equal(rCheck1.status, 200);
-      const j1 = await rCheck1.json();
+      assert.equal(rStationCheck1.status, 200);
+      const j1 = await rStationCheck1.json();
       assert.equal(j1.ok, true);
       assert.equal(j1.account.usage.weeklyUsedPct, 15);
       assert.equal(j1.account.usage.additionalRemainingText, '4B tokens left');
@@ -448,7 +483,29 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       assert.equal(jAll.total, 2);
       assert.equal(jAll.succeeded, 2);
       assert.equal(env.museStore.getPublic('muse-2').state, 'token_limited');
+      assert.equal(env.museStore.getPublic('muse-2').tokenLimitResetAt, '2026-12-23T00:00:00.000Z');
       assert.ok(env.aktaSyncLog.some((x) => x.workerName === 'muse-2' && x.action === 'report'));
+
+      // Passive check returning healthy auto-clears token_limited and syncs clear to akta-trans
+      env.setNextCheck(({ vpn }) => ({
+        state: 'healthy',
+        detail: 'ok',
+        tokenLimited: false,
+        awaitingApproval: false,
+        usage: { plan: 'Free plan', weeklyUsedPct: 0, weeklyResetsText: 'Dec 30', additionalUsedPct: 0 },
+        connectors: { googleDriveConnected: true, connectedApps: ['Google Drive'] },
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+      }));
+      const rRecover = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rRecover.status, 200);
+      assert.equal(env.museStore.getPublic('muse-2').state, 'healthy');
+      assert.equal(env.museStore.getPublic('muse-2').tokenLimitResetAt, null);
+      assert.ok(env.aktaSyncLog.some((x) => x.workerName === 'muse-2' && x.action === 'clear'));
 
       // Viewer sees anonymized usage % & googleDriveConnected, zero email / exchangeDir / connectedApps
       const rViewerGet = await fetch(`${env.baseUrl}/api/muse/accounts`, {
@@ -470,6 +527,93 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       });
       assert.equal(r503.status, 503);
       assert.equal((await r503.json()).error, 'muse_us_vpn_unavailable');
+    } finally {
+      await env.close();
+    }
+  });
+
+  it('returns structured reply, tokenLimitResetAt, awaitingApproval, and audits auto-approved Drive actions on /send', async () => {
+    const env = await startTestServer();
+    try {
+      // Enable autoApproveDriveTools via admin PATCH
+      const rPatch = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1`, {
+        method: 'PATCH',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ autoApproveDriveTools: true }),
+      });
+      assert.equal(rPatch.status, 200);
+      assert.equal((await rPatch.json()).account.autoApproveDriveTools, true);
+
+      // 1. /send returning awaiting_approval + autoApprovedActions
+      env.setNextSend(({ vpn }) => ({
+        ok: true,
+        state: 'awaiting_approval',
+        reply: 'Need confirmation to share file',
+        replyText: 'Need confirmation to share file',
+        threadId: 'thr-approval',
+        tokenLimited: false,
+        awaitingApproval: true,
+        approvalType: 'ui',
+        approvalPrompt: 'Allow Muse to share file publicly?',
+        autoApprovedActions: [{ at: '2026-12-17T12:00:00.000Z', button: 'Allow', prompt: 'Read _akta_trans_exchange/inbox', outcome: 'approved' }],
+        loginRequired: false,
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+        latencyMs: 35,
+      }));
+      const rAppr = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/send`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Sprawdź inbox/', replyWaitMs: 8000 }),
+      });
+      assert.equal(rAppr.status, 200);
+      const jAppr = await rAppr.json();
+      assert.equal(jAppr.ok, true);
+      assert.equal(jAppr.state, 'awaiting_approval');
+      assert.equal(jAppr.reply, 'Need confirmation to share file');
+      assert.equal(jAppr.awaitingApproval, true);
+      assert.equal(jAppr.approvalType, 'ui');
+      assert.equal(jAppr.approvalPrompt, 'Allow Muse to share file publicly?');
+      assert.equal(jAppr.autoApprovedActions.length, 1);
+      assert.equal(env.sentLog[0].replyWaitMs, 8000);
+
+      // GET /api/muse/accounts reflects awaiting_approval & autoApprovalCount
+      const rGet = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'key-muse-only-123456' },
+      });
+      const jGet = await rGet.json();
+      const m1 = jGet.accounts.find((a) => a.name === 'muse-1');
+      assert.equal(m1.state, 'awaiting_approval');
+      assert.equal(m1.awaitingApproval, true);
+      assert.equal(m1.autoApprovalCount, 1);
+
+      // 2. /send hitting token limit banner with parsed resetAt -> 429 + store updated immediately
+      env.setNextSend(({ vpn }) => ({
+        ok: false,
+        state: 'token_limited',
+        reply: 'You reached your limit. Resets on Dec 24.',
+        tokenLimited: true,
+        tokenLimitResetAt: '2026-12-24T00:00:00.000Z',
+        tokenLimitReason: 'You reached your limit. Resets on Dec 24.',
+        awaitingApproval: false,
+        loginRequired: false,
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+        latencyMs: 22,
+      }));
+      const rLim = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2/send`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Sprawdź inbox/' }),
+      });
+      assert.equal(rLim.status, 429);
+      const jLim = await rLim.json();
+      assert.equal(jLim.state, 'token_limited');
+      assert.equal(jLim.tokenLimited, true);
+      assert.equal(jLim.tokenLimitResetAt, '2026-12-24T00:00:00.000Z');
+      assert.match(jLim.tokenLimitReason, /reached your limit/i);
+      assert.equal(env.museStore.getPublic('muse-2').state, 'token_limited');
+      assert.equal(env.museStore.getPublic('muse-2').tokenLimitResetAt, '2026-12-24T00:00:00.000Z');
     } finally {
       await env.close();
     }

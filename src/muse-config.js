@@ -57,6 +57,8 @@ export const DEFAULT_MUSE_CONFIG = Object.freeze({
   rateLimitPerAccountRpm: 6,
   maxPromptBytes: 64 * 1024,
   sendTimeoutMs: 120_000,
+  replyWaitMs: 10_000,
+  periodicCheckIntervalMs: 1_800_000,
   broadcastDelayRangeMs: Object.freeze([15_000, 30_000]),
   regions: Object.freeze({
     'us-east': DEFAULT_MUSE_REGIONS['us-east'],
@@ -89,6 +91,8 @@ const TOP_LEVEL_KEYS = new Set([
   'rateLimitPerAccountRpm',
   'maxPromptBytes',
   'sendTimeoutMs',
+  'replyWaitMs',
+  'periodicCheckIntervalMs',
   'broadcastDelayRangeMs',
   'regions',
   'aktaSync',
@@ -499,6 +503,13 @@ export function validateMuseConfig(raw) {
     broadcastDelayRangeMs = [minMs, maxMs];
   }
 
+  const replyWaitMs = raw.replyWaitMs === undefined
+    ? DEFAULT_MUSE_CONFIG.replyWaitMs
+    : assertIntRange(raw.replyWaitMs, 2_000, 30_000, 'muse.replyWaitMs');
+  const periodicCheckIntervalMs = raw.periodicCheckIntervalMs === undefined
+    ? DEFAULT_MUSE_CONFIG.periodicCheckIntervalMs
+    : assertIntRange(raw.periodicCheckIntervalMs, 300_000, 7_200_000, 'muse.periodicCheckIntervalMs');
+
   let storagePath = null;
   if (raw.storagePath !== undefined && raw.storagePath !== null && String(raw.storagePath).trim() !== '') {
     if (typeof raw.storagePath !== 'string' || CONTROL_CHAR_RE.test(raw.storagePath) || raw.storagePath.length > 512) {
@@ -628,6 +639,8 @@ export function validateMuseConfig(raw) {
     rateLimitPerAccountRpm,
     maxPromptBytes,
     sendTimeoutMs,
+    replyWaitMs,
+    periodicCheckIntervalMs,
     broadcastDelayRangeMs,
     regions,
     aktaSync,

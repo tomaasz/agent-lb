@@ -148,15 +148,17 @@ export class BrowserBridgeTransport {
    *   prompt: string,
    *   threadId?: string | null,
    *   timeoutMs?: number,
+   *   replyWaitMs?: number,
    * }} params
    */
-  async sendMessage({ account, sessionBlob, prompt, threadId = null, timeoutMs = undefined }) {
+  async sendMessage({ account, sessionBlob, prompt, threadId = null, timeoutMs = undefined, replyWaitMs = undefined }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'us-east';
     const region = this._regionConfig(regionId);
     const vpn = await this._vpnGuard.assertUsEgress(regionId);
     const startedAt = Date.now();
 
     const effectiveTimeout = timeoutMs || this._config?.sendTimeoutMs || 120_000;
+    const effectiveReplyWait = replyWaitMs || this._config?.replyWaitMs || 10_000;
     const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/send', {
       secret: this._bridgeSecret(),
       timeoutMs: effectiveTimeout,
@@ -167,6 +169,9 @@ export class BrowserBridgeTransport {
         timezone: region.timezone || 'America/New_York',
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         threadId: threadId || account.defaultThreadId || null,
+        exchangeDir: account.exchangeDir || null,
+        autoApproveDriveTools: Boolean(account.autoApproveDriveTools),
+        replyWaitMs: effectiveReplyWait,
         prompt,
         sessionBlob,
         timeoutMs: effectiveTimeout,
@@ -189,10 +194,18 @@ export class BrowserBridgeTransport {
       return {
         ok: false,
         status: res.status || 502,
+        state: 'error',
         error: res.json?.error || `bridge_http_${res.status || 0}`,
+        reply: null,
         replyText: null,
         threadId: null,
         tokenLimited: Boolean(res.json?.tokenLimited),
+        tokenLimitResetAt: typeof res.json?.tokenLimitResetAt === 'string' ? res.json.tokenLimitResetAt : null,
+        tokenLimitReason: typeof res.json?.tokenLimitReason === 'string' ? res.json.tokenLimitReason : null,
+        awaitingApproval: Boolean(res.json?.awaitingApproval),
+        approvalType: typeof res.json?.approvalType === 'string' ? res.json.approvalType : null,
+        approvalPrompt: typeof res.json?.approvalPrompt === 'string' ? res.json.approvalPrompt : null,
+        autoApprovedActions: Array.isArray(res.json?.autoApprovedActions) ? res.json.autoApprovedActions : [],
         loginRequired: Boolean(res.json?.loginRequired),
         refreshedSessionBlob: null,
         egressIp: vpn.ip,
@@ -201,14 +214,32 @@ export class BrowserBridgeTransport {
       };
     }
 
+    const reply = typeof res.json.reply === 'string'
+      ? res.json.reply
+      : (typeof res.json.replyText === 'string' && res.json.replyText !== 'dispatched' ? res.json.replyText : null);
+    const awaitingApproval = Boolean(res.json.awaitingApproval);
+    const tokenLimited = Boolean(res.json.tokenLimited);
+    const loginRequired = Boolean(res.json.loginRequired);
+    const state = typeof res.json.state === 'string'
+      ? res.json.state
+      : (loginRequired ? 'login_required' : (tokenLimited ? 'token_limited' : (awaitingApproval ? 'awaiting_approval' : 'healthy')));
+
     return {
       ok: Boolean(res.json.ok),
       status: res.status,
+      state,
       error: res.json.error || null,
-      replyText: typeof res.json.replyText === 'string' ? res.json.replyText : null,
+      reply,
+      replyText: typeof res.json.replyText === 'string' ? res.json.replyText : (reply || null),
       threadId: typeof res.json.threadId === 'string' ? res.json.threadId : null,
-      tokenLimited: Boolean(res.json.tokenLimited),
-      loginRequired: Boolean(res.json.loginRequired),
+      tokenLimited,
+      tokenLimitResetAt: typeof res.json.tokenLimitResetAt === 'string' ? res.json.tokenLimitResetAt : null,
+      tokenLimitReason: typeof res.json.tokenLimitReason === 'string' ? res.json.tokenLimitReason : null,
+      awaitingApproval,
+      approvalType: typeof res.json.approvalType === 'string' ? res.json.approvalType : null,
+      approvalPrompt: typeof res.json.approvalPrompt === 'string' ? res.json.approvalPrompt : null,
+      autoApprovedActions: Array.isArray(res.json.autoApprovedActions) ? res.json.autoApprovedActions : [],
+      loginRequired,
       refreshedSessionBlob: res.json.refreshedSessionBlob && typeof res.json.refreshedSessionBlob === 'object'
         ? res.json.refreshedSessionBlob
         : null,
@@ -238,6 +269,7 @@ export class BrowserBridgeTransport {
         bridgeProxyUrl: region.bridgeProxyUrl,
         timezone: region.timezone || 'America/New_York',
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
+        exchangeDir: account.exchangeDir || null,
         sessionBlob,
         includeUsage: includeUsage !== false,
       },
@@ -260,6 +292,12 @@ export class BrowserBridgeTransport {
     return {
       state: res.json.state || 'error',
       detail: res.json.detail || null,
+      tokenLimited: Boolean(res.json.tokenLimited || res.json.state === 'token_limited'),
+      tokenLimitResetAt: typeof res.json.tokenLimitResetAt === 'string' ? res.json.tokenLimitResetAt : null,
+      tokenLimitReason: typeof res.json.tokenLimitReason === 'string' ? res.json.tokenLimitReason : null,
+      awaitingApproval: Boolean(res.json.awaitingApproval || res.json.state === 'awaiting_approval'),
+      approvalType: typeof res.json.approvalType === 'string' ? res.json.approvalType : null,
+      approvalPrompt: typeof res.json.approvalPrompt === 'string' ? res.json.approvalPrompt : null,
       usage: res.json.usage && typeof res.json.usage === 'object' ? res.json.usage : null,
       connectors: res.json.connectors && typeof res.json.connectors === 'object' ? res.json.connectors : null,
       refreshedSessionBlob: res.json.refreshedSessionBlob || null,
