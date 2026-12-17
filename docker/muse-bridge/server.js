@@ -391,13 +391,13 @@ function parseUsageSection(usageText, bars) {
 
 function parseConnectedApps(connectedText) {
   const safe = String(connectedText || '');
-  const idx = safe.indexOf('Connected');
+  const idx = safe.lastIndexOf('Connected');
   const tail = idx >= 0 ? safe.slice(idx + 'Connected'.length) : safe;
   const apps = [];
   const seen = new Set();
   for (const part of tail.split(/\b(?:View|Manage|Disconnect|Connect)\b/g)) {
     const cleaned = part.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '').trim();
-    if (!cleaned || cleaned.length > 48 || /^Available$/i.test(cleaned)) continue;
+    if (!cleaned || cleaned.length > 48 || /^(?:Available|Featured|Productivity|Social)$/i.test(cleaned)) continue;
     const key = cleaned.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -405,10 +405,27 @@ function parseConnectedApps(connectedText) {
     if (apps.length >= 20) break;
   }
   return {
-    googleDriveConnected: /\bGoogle Drive\b/i.test(tail),
+    googleDriveConnected: /Google\s*Drive/i.test(tail),
     connectedApps: apps,
     checkedAt: new Date().toISOString(),
   };
+}
+
+async function readDialogSpacedText(page, maxLen = 2000) {
+  return page.evaluate((limit) => {
+    const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
+    if (!d) return '';
+    const parts = [];
+    const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (parent && /^(SCRIPT|STYLE|NOSCRIPT|SVG)$/.test(parent.tagName)) continue;
+      const t = (node.nodeValue || '').trim();
+      if (t) parts.push(t);
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, limit);
+  }, maxLen).catch(() => '');
 }
 
 async function scrapeUsageAndConnectors(page) {
@@ -416,7 +433,7 @@ async function scrapeUsageAndConnectors(page) {
   let connectors = null;
   try {
     const gear = page.locator('button[aria-label="Settings"]').first();
-    if (!(await gear.isVisible({ timeout: 5000 }).catch(() => false))) {
+    if (!(await gear.isVisible({ timeout: 12000 }).catch(() => false))) {
       return { usage, connectors };
     }
     await gear.click();
@@ -428,44 +445,35 @@ async function scrapeUsageAndConnectors(page) {
       await page.keyboard.press('Control+,');
     }
     const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
-    await dlg.waitFor({ state: 'visible', timeout: 5000 });
+    await dlg.waitFor({ state: 'visible', timeout: 6000 });
 
     const usageBtn = dlg.getByText('Usage', { exact: true }).first();
-    if (await usageBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
+    if (await usageBtn.isVisible({ timeout: 4000 }).catch(() => false)) {
       await usageBtn.click();
-      await page.waitForTimeout(1500);
-      const rawUsage = await page.evaluate(() => {
+      await page.waitForTimeout(1800);
+      const rawText = await readDialogSpacedText(page, 1800);
+      const bars = await page.evaluate(() => {
         const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
-        if (!d) return { text: '', bars: [] };
-        const c = d.cloneNode(true);
-        c.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
-        const txt = (c.textContent || '').replace(/\s+/g, ' ').trim();
-        const uIdx = txt.indexOf('Usage');
-        const bars = Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
+        if (!d) return [];
+        return Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
           label: el.getAttribute('aria-label') || '',
           now: el.getAttribute('aria-valuenow'),
           max: el.getAttribute('aria-valuemax') || '100',
         }));
-        return { text: uIdx >= 0 ? txt.slice(uIdx, uIdx + 600) : txt.slice(0, 600), bars };
-      }).catch(() => ({ text: '', bars: [] }));
-      usage = parseUsageSection(rawUsage.text, rawUsage.bars);
+      }).catch(() => []);
+      const uIdx = rawText.indexOf('Usage');
+      usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 700) : rawText.slice(0, 700), bars);
     }
 
     const connTab = dlg.getByText('Connectors', { exact: true }).first();
-    if (await connTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+    if (await connTab.isVisible({ timeout: 4000 }).catch(() => false)) {
       await connTab.click();
       await page.waitForTimeout(1000);
       const connectedTab = dlg.getByText('Connected', { exact: true }).first();
-      if (await connectedTab.isVisible({ timeout: 3000 }).catch(() => false)) {
+      if (await connectedTab.isVisible({ timeout: 4000 }).catch(() => false)) {
         await connectedTab.click();
-        await page.waitForTimeout(1200);
-        const connText = await page.evaluate(() => {
-          const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
-          if (!d) return '';
-          const c = d.cloneNode(true);
-          c.querySelectorAll('script, style, noscript, svg').forEach((n) => n.remove());
-          return (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 1500);
-        }).catch(() => '');
+        await page.waitForTimeout(1800);
+        const connText = await readDialogSpacedText(page, 1800);
         connectors = parseConnectedApps(connText);
       }
     }
@@ -489,8 +497,13 @@ async function handleCheckSession(body) {
       const ctx = await browser.newContext(await contextOptions(body));
       const page = await ctx.newPage();
       const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
-      await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
-      await page.waitForTimeout(2500);
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+      // Wait for either Settings button (hydrated logged-in shell) or login redirect
+      await Promise.race([
+        page.locator('button[aria-label="Settings"]').first().waitFor({ state: 'visible', timeout: 15000 }),
+        page.waitForURL(/auth\.meta\.com|login|checkpoint/i, { timeout: 15000 }),
+      ]).catch(() => {});
+      await page.waitForTimeout(1500);
       const txt = await getCleanVisibleText(page, 4000);
       if (looksLikeLoginRequired(page.url(), txt) || /\bmuse is disconnected\b/i.test(txt)) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
