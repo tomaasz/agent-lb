@@ -1,4 +1,5 @@
 // Read-only Google diagnostics. Never return raw upstream responses or credentials.
+import { getLatestObservedAgyVersion } from './provider-models.js';
 const CLIENT_ID = '1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const API = 'https://daily-cloudcode-pa.googleapis.com/v1internal:';
@@ -126,7 +127,7 @@ export async function probeAgyAccount(rawToken, {
     for (let attempt = 0; attempt < 2; attempt++) {
       // The signal remains active until the bounded body has been read.
       const signal = AbortSignal.timeout(15_000);
-      const headers = { Accept: 'application/json', 'User-Agent': 'antigravity/1.20.5 linux/amd64 google-api-nodejs-client/10.3.0', 'Content-Type': accessToken ? 'application/json' : 'application/x-www-form-urlencoded' };
+      const headers = { Accept: 'application/json', 'User-Agent': `antigravity/${getLatestObservedAgyVersion()} linux/amd64 google-api-nodejs-client/10.3.0`, 'Content-Type': accessToken ? 'application/json' : 'application/x-www-form-urlencoded' };
       if (accessToken) { headers.Authorization = `Bearer ${accessToken}`; headers['x-goog-api-client'] = 'gl-node/22.21.1'; }
       const response = await fetchImpl(url, { method: 'POST', headers, body: accessToken ? JSON.stringify(payload) : new URLSearchParams(payload).toString(), redirect: 'error', signal });
       let text = '';

@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { ProviderModelCatalog, codexModelClientVersion } from '../src/provider-models.js';
+import {
+  ProviderModelCatalog,
+  codexModelClientVersion,
+  observeProviderClientVersions,
+  getObservedClientVersions,
+  resetObservedClientVersionsForTest,
+} from '../src/provider-models.js';
 import { AccountManager } from '../src/account-manager.js';
 import { createProxyServer } from '../src/server.js';
 
@@ -191,4 +197,44 @@ test('concurrent client-version changes cannot exceed the discovery cache or act
   const result = catalog.list('0.999.0');
   finish.at(-1)(response({ models: [{ slug: 'gpt-after-slot-freed' }] }));
   assert.deepEqual((await result).map(m => m.id), ['gpt-after-slot-freed']);
+});
+
+test('auto-learns highest observed client versions across Codex, Claude, AGY, and Grok without downgrading or accepting absurd values', async t => {
+  t.after(() => resetObservedClientVersionsForTest());
+  resetObservedClientVersionsForTest();
+
+  observeProviderClientVersions({ headers: { 'user-agent': 'codex_cli_rs/0.192.0 (Linux)' } });
+  observeProviderClientVersions({ headers: { 'user-agent': 'codex_cli_rs/0.170.0 (Linux)' } });
+  observeProviderClientVersions({ headers: { 'user-agent': 'codex_cli_rs/999.999.999 (Fake)' } });
+  observeProviderClientVersions({ headers: { 'user-agent': 'antigravity/1.25.0 linux/amd64' } });
+  observeProviderClientVersions({ headers: { 'user-agent': 'claude-cli/2.3.10', 'anthropic-version': '2025-05-14' } });
+  observeProviderClientVersions({ headers: { 'user-agent': 'grok-cli/1.4.2' } });
+
+  const learned = getObservedClientVersions();
+  assert.equal(learned.codex, '0.192.0');
+  assert.equal(learned.agy, '1.25.0');
+  assert.equal(learned.claudeCli, '2.3.10');
+  assert.equal(learned.anthropicVersion, '2025-05-14');
+  assert.equal(learned.grok, '1.4.2');
+
+  // Requests without explicit client_version/UA automatically use the highest observed Codex version
+  assert.equal(codexModelClientVersion({ headers: {} }, new URLSearchParams(), {}), '0.192.0');
+
+  // BYOK accounts with custom upstream are also discovered live via ProviderModelCatalog
+  const byok = {
+    name: 'openrouter',
+    provider: 'byok',
+    type: 'api_key',
+    credential: 'sk-byok',
+    upstream: 'http://127.0.0.1:19999',
+    allowPrivateUpstream: true,
+  };
+  const catalog = new ProviderModelCatalog({
+    accounts: () => [byok],
+    fetch: async () => response({ data: [{ id: 'meta/muse-spark-1.2', name: 'Muse Spark 1.2' }] }),
+  });
+  const models = await catalog.list();
+  assert.equal(models.length, 1);
+  assert.equal(models[0].id, 'meta/muse-spark-1.2');
+  assert.equal(models[0].provider, 'byok');
 });

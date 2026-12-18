@@ -1,4 +1,4 @@
-import { ProviderModelCatalog, codexModelClientVersion } from "./provider-models.js";
+import { ProviderModelCatalog, codexModelClientVersion, observeProviderClientVersions, probeLocalCliVersions, getObservedClientVersions } from "./provider-models.js";
 import { MODEL_METADATA } from "./model-metadata.js";
 import { AgyCheckScheduler } from './agy-checks.js';
 import { createAgyQuotaCliReader } from './agy-quota-cli.js';
@@ -408,6 +408,7 @@ export function createProxyServer(
   const providerModelCatalog = hooks.providerModels || new ProviderModelCatalog({
     accounts: () => accountManager.accounts, config, sx,
   });
+  if (!hooks.providerModels) probeLocalCliVersions();
   const resolveAndroidDownload = hooks.resolveAndroidDownload || createAndroidDownloadResolver({
     getRepo: () => resolveAndroidGithubRepo(config),
     fetchImpl: hooks.androidReleaseFetch || globalThis.fetch,
@@ -854,6 +855,7 @@ export function createProxyServer(
   let backupDrillRunning = false;
   const requestHandler = async (req, res) => {
     try {
+      observeProviderClientVersions(req);
       // Dashboard page — served BEFORE the auth gate on purpose. The page is a
       // static asset containing no data: everything it shows comes from
       // /agentlb/status, which stays behind the gate and is fetched by the
@@ -1667,6 +1669,7 @@ export function createProxyServer(
             models: modelsList,
             has_more: false,
             catalog: providerModelCatalog.status?.(clientVersion),
+            clientVersions: getObservedClientVersions(),
           }),
         );
         return;

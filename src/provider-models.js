@@ -1,5 +1,6 @@
 // Availability comes from each enabled account, never from compatibility metadata.
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor, validateByokUpstreamUrl } from './provider.js';
 import { isCursorGrokSession } from './grok-auth.js';
 import { upstreamFetch } from './upstream-fetch.js';
@@ -10,19 +11,137 @@ const MAX_STALE_MS = 15 * 60_000;
 const RETRY_MS = 30_000;
 const TIMEOUT_MS = 10_000;
 const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[a-zA-Z0-9.-]{1,40})?$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const DEFAULT_CODEX_MODEL_CLIENT_VERSION = '0.178.0';
+export const DEFAULT_AGY_CLIENT_VERSION = '1.20.5';
+export const DEFAULT_CLAUDE_CLI_VERSION = '2.1.351';
+export const DEFAULT_ANTHROPIC_API_VERSION = '2023-06-01';
+
+const observedVersions = {
+  codex: DEFAULT_CODEX_MODEL_CLIENT_VERSION,
+  agy: DEFAULT_AGY_CLIENT_VERSION,
+  claudeCli: DEFAULT_CLAUDE_CLI_VERSION,
+  anthropicVersion: DEFAULT_ANTHROPIC_API_VERSION,
+  grok: null,
+};
+
+/**
+ * Compare two X.Y.Z semver strings numerically (ignoring prerelease suffix).
+ * Returns >0 if a > b, <0 if a < b, 0 if equal.
+ */
+export function compareSemver(a, b) {
+  const pa = String(a || '').split('-')[0].split('.').map(n => Number(n) || 0);
+  const pb = String(b || '').split('-')[0].split('.').map(n => Number(n) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+function recordHigherSemver(key, candidate) {
+  if (typeof candidate !== 'string' || !VERSION.test(candidate)) return false;
+  // Guard against synthetic absurd versions (e.g. 999.999.999) polluting real client UAs
+  const major = Number(candidate.split('.')[0]);
+  if (!Number.isFinite(major) || major > 50) return false;
+  if (!observedVersions[key] || compareSemver(candidate, observedVersions[key]) > 0) {
+    observedVersions[key] = candidate;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Passively learn the highest real client versions observed in incoming proxy traffic
+ * across all providers (Codex CLI, Claude Code, Antigravity/AGY, Grok CLI).
+ */
+export function observeProviderClientVersions(req, query = null) {
+  const headers = req?.headers || {};
+  const ua = typeof headers['user-agent'] === 'string' ? headers['user-agent'] : '';
+  if (ua) {
+    const codexMatch = /codex_cli_rs\/(\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(ua);
+    if (codexMatch) recordHigherSemver('codex', codexMatch[1]);
+    const agyMatch = /antigravity\/(\d{1,3}\.\d{1,3}\.\d{1,3})/i.exec(ua);
+    if (agyMatch) recordHigherSemver('agy', agyMatch[1]);
+    const claudeMatch = /claude-cli\/(\d{1,3}\.\d{1,3}\.\d{1,3})/i.exec(ua);
+    if (claudeMatch) recordHigherSemver('claudeCli', claudeMatch[1]);
+    const grokMatch = /grok[-_]?cli\/(\d{1,3}\.\d{1,3}\.\d{1,3})/i.exec(ua);
+    if (grokMatch) recordHigherSemver('grok', grokMatch[1]);
+  }
+  const qVer = query && typeof query.get === 'function' ? query.get('client_version') : null;
+  if (qVer) recordHigherSemver('codex', qVer);
+  const anthVer = typeof headers['anthropic-version'] === 'string' ? headers['anthropic-version'].trim() : '';
+  if (ISO_DATE.test(anthVer) && anthVer > observedVersions.anthropicVersion) {
+    observedVersions.anthropicVersion = anthVer;
+  }
+}
+
+export function getLatestObservedCodexVersion() {
+  return observedVersions.codex;
+}
+
+export function getLatestObservedAgyVersion() {
+  return observedVersions.agy;
+}
+
+export function getLatestObservedAnthropicVersion() {
+  return observedVersions.anthropicVersion;
+}
+
+export function getObservedClientVersions() {
+  return { ...observedVersions };
+}
+
+export function resetObservedClientVersionsForTest() {
+  observedVersions.codex = DEFAULT_CODEX_MODEL_CLIENT_VERSION;
+  observedVersions.agy = DEFAULT_AGY_CLIENT_VERSION;
+  observedVersions.claudeCli = DEFAULT_CLAUDE_CLI_VERSION;
+  observedVersions.anthropicVersion = DEFAULT_ANTHROPIC_API_VERSION;
+  observedVersions.grok = null;
+}
+
+let cliProbeStarted = false;
+/**
+ * Non-blocking one-shot probe of locally installed CLI tools (`codex`, `claude`)
+ * so fresh AgentLB startups immediately adopt newly updated local CLIs.
+ */
+export function probeLocalCliVersions() {
+  if (cliProbeStarted) return;
+  if (process.env.NODE_ENV === 'test' || process.env.NODE_TEST_CONTEXT) return;
+  cliProbeStarted = true;
+  const run = (bin, key) => {
+    try {
+      const child = execFile(bin, ['--version'], { timeout: 3000, windowsHide: true }, (err, stdout) => {
+        if (err || !stdout) return;
+        const m = /(\d{1,3}\.\d{1,3}\.\d{1,3})/.exec(String(stdout));
+        if (m) recordHigherSemver(key, m[1]);
+      });
+      child.unref?.();
+    } catch { /* non-fatal */ }
+  };
+  run('codex', 'codex');
+  run('claude', 'claudeCli');
+}
 
 export function codexModelClientVersion(req, query, config) {
   const agentVersion = /codex_cli_rs\/(\d+\.\d+\.\d+)/.exec(req.headers['user-agent'] || '')?.[1];
-  return [query.get('client_version'), agentVersion, config.models?.codexClientVersion]
-    .find(v => typeof v === 'string' && VERSION.test(v)) || DEFAULT_CODEX_MODEL_CLIENT_VERSION;
+  if (agentVersion) recordHigherSemver('codex', agentVersion);
+  const qVer = query?.get?.('client_version');
+  if (qVer) recordHigherSemver('codex', qVer);
+  return [qVer, agentVersion, config.models?.codexClientVersion]
+    .find(v => typeof v === 'string' && VERSION.test(v)) || observedVersions.codex;
+}
+
+function catalogProviderOf(account) {
+  if (account?.provider === 'byok') return 'byok';
+  return providerOf(account);
 }
 
 function identity(account, config, version) {
   // A rotated credential or a changed upstream must not inherit old entitlements.
   return createHash('sha256').update(JSON.stringify([
-    providerOf(account), upstreamFor(account, config.upstream), account.id || account.name,
-    account.accountId, account.type, account.credential, providerOf(account) === 'codex' ? version : '',
+    catalogProviderOf(account), upstreamFor(account, config.upstream), account.id || account.name,
+    account.accountId, account.type, account.credential, catalogProviderOf(account) === 'codex' ? version : '',
   ])).digest('hex');
 }
 
@@ -37,7 +156,9 @@ export class ProviderModelCatalog {
   entries(version) {
     const accounts = this.accounts().filter(a => {
       if (a.disabled || !a.credential) return false;
-      if (!['anthropic', 'codex', 'grok'].includes(providerOf(a))) return false;
+      const prov = catalogProviderOf(a);
+      if (!['anthropic', 'codex', 'grok', 'byok'].includes(prov)) return false;
+      if (prov === 'byok' && !a.upstream) return false;
       // Never send a long-lived Cursor session token to cli-chat-proxy.grok.com/v1/models
       if (isCursorGrokSession(a) && (!a._grokMint || a.credential !== a._grokMint.accessToken)) return false;
       return true;
@@ -69,7 +190,7 @@ export class ProviderModelCatalog {
   }
 
   async load(account, version) {
-    const provider = providerOf(account);
+    const provider = catalogProviderOf(account);
     const subscription = provider === 'codex' && !isApiKeyAccount(account);
     const base = upstreamFor(account, this.config.upstream).replace(/\/$/, '');
     let pinnedLookup = null;
@@ -93,7 +214,7 @@ export class ProviderModelCatalog {
     const headers = { accept: 'application/json' };
     applyAuthHeaders(headers, account);
     if (provider === 'anthropic') {
-      headers['anthropic-version'] = '2023-06-01';
+      headers['anthropic-version'] = observedVersions.anthropicVersion || DEFAULT_ANTHROPIC_API_VERSION;
       if (account.type === 'oauth') headers['anthropic-beta'] = 'oauth-2025-04-20';
     } else if (subscription) {
       headers.originator = 'codex_cli_rs';
@@ -155,7 +276,7 @@ export class ProviderModelCatalog {
     return entry.inflight;
   }
 
-  async list(version = DEFAULT_CODEX_MODEL_CLIENT_VERSION) {
+  async list(version = observedVersions.codex) {
     const entries = this.entries(version);
     const pending = entries.map(entry => this.refresh(entry)).filter(Boolean);
     // Await refreshes within a bounded budget, including warm refreshes: healthy
@@ -179,10 +300,10 @@ export class ProviderModelCatalog {
     return [...result.values()];
   }
 
-  status(version = DEFAULT_CODEX_MODEL_CLIENT_VERSION) {
+  status(version = observedVersions.codex) {
     const result = {};
-    for (const provider of ['anthropic', 'codex', 'grok']) {
-      const entries = this.entries(version).filter(e => providerOf(e.account) === provider);
+    for (const provider of ['anthropic', 'codex', 'grok', 'byok']) {
+      const entries = this.entries(version).filter(e => catalogProviderOf(e.account) === provider);
       result[provider] = {
         stale: entries.some(e => e.fetchedAt !== null && this.now() - e.fetchedAt >= this.ttlMs),
         unavailable: entries.some(e => e.fetchedAt === null || this.now() - e.fetchedAt >= this.maxStaleMs),
