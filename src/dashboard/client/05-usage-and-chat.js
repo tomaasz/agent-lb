@@ -979,10 +979,11 @@
         var opt = document.createElement('option');
         opt.value = a.name;
         var tags = [];
+        if (a.hasMuseCodeAuth) tags.push('API OAuth');
         if (a.enabled === false || a.state === 'disabled') tags.push(currentLang === 'pl' ? 'wyłączone' : 'disabled');
         else if (a.state === 'token_limited') tags.push(currentLang === 'pl' ? 'Limit' : 'Limit');
         else if (a.state === 'awaiting_approval' || a.awaitingApproval) tags.push(currentLang === 'pl' ? 'Zatwierdzenie' : 'Approval');
-        else if (a.state === 'login_required' || !a.hasSession) tags.push(currentLang === 'pl' ? 'Logowanie' : 'Login');
+        else if (a.state === 'login_required' || (!a.hasSession && !a.hasMuseCodeAuth)) tags.push(currentLang === 'pl' ? 'Logowanie' : 'Login');
         else if (a.usage && typeof a.usage.weeklyUsedPct === 'number') tags.push(a.usage.weeklyUsedPct + '%');
         if (a.email) tags.push(a.email);
         opt.textContent = tags.length ? (a.name + ' [' + tags.join(' · ') + ']') : a.name;

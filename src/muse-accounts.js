@@ -230,6 +230,7 @@ export class MuseAccountStore {
           connectorsCheckedAt: typeof acc.connectorsCheckedAt === 'string' ? acc.connectorsCheckedAt : null,
           createdAt: acc.createdAt || new Date(this._now()).toISOString(),
           sessionBlob: acc.sessionBlob || null,
+          museCodeAuth: acc.museCodeAuth && typeof acc.museCodeAuth === 'object' ? acc.museCodeAuth : null,
         });
       } catch {
         // Ignore corrupted entries while preserving valid accounts
@@ -284,18 +285,23 @@ export class MuseAccountStore {
    * @param {any} acc
    * @param {Record<string, any> | null} [vpnStatusByRegion]
    */
+  _hasMuseCodeAuth(acc) {
+    return Boolean(acc?.museCodeAuth && (acc.museCodeAuth.accessToken || acc.museCodeAuth.apiKey));
+  }
+
   _effectiveState(acc, vpnStatusByRegion = null) {
     if (!acc.enabled) return 'disabled';
+    const hasAnyAuth = Boolean(acc.sessionBlob) || this._hasMuseCodeAuth(acc);
     if (acc.state === 'token_limited' && acc.tokenLimitResetAt) {
       const resetMs = Date.parse(acc.tokenLimitResetAt);
       if (Number.isFinite(resetMs) && resetMs <= this._now()) {
-        acc.state = acc.sessionBlob ? 'healthy' : 'login_required';
+        acc.state = hasAnyAuth ? 'healthy' : 'login_required';
         acc.tokenLimitReportedAt = null;
         acc.tokenLimitResetAt = null;
         acc.tokenLimitReason = null;
       }
     }
-    if (!acc.sessionBlob || acc.state === 'login_required') return 'login_required';
+    if (!hasAnyAuth || acc.state === 'login_required') return 'login_required';
     if (acc.state === 'token_limited') return 'token_limited';
     if (
       acc.usage
@@ -402,6 +408,7 @@ export class MuseAccountStore {
       connectorsCheckedAt: null,
       createdAt: new Date(this._now()).toISOString(),
       sessionBlob: null,
+      museCodeAuth: null,
     };
     this._accounts.set(name, record);
     try {
@@ -545,6 +552,82 @@ export class MuseAccountStore {
   }
 
   /**
+   * Persist encrypted Muse Code OAuth credentials (`auth.meta.com` token + minted
+   * `/muse-code/key` API key) inside the encrypted account store.
+   *
+   * @param {string} rawName
+   * @param {{
+   *   accessToken?: string | null,
+   *   refreshToken?: string | null,
+   *   tokenExpiresAt?: string | null,
+   *   apiKey?: string | null,
+   *   apiKeyExpiresAt?: string | null,
+   *   mintedAt?: string | null,
+   *   updatedAt?: string | null,
+   *   tier?: string | null,
+   * }} authObj
+   */
+  async saveMuseCodeAuth(rawName, authObj) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    if (!authObj || typeof authObj !== 'object' || (!authObj.accessToken && !authObj.apiKey)) {
+      throw new Error('museCodeAuth must include accessToken or apiKey');
+    }
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.museCodeAuth = {
+      accessToken: typeof authObj.accessToken === 'string' && authObj.accessToken.trim() ? authObj.accessToken.trim() : null,
+      refreshToken: typeof authObj.refreshToken === 'string' && authObj.refreshToken.trim() ? authObj.refreshToken.trim() : null,
+      tokenExpiresAt: typeof authObj.tokenExpiresAt === 'string' ? authObj.tokenExpiresAt : null,
+      apiKey: typeof authObj.apiKey === 'string' && authObj.apiKey.trim() ? authObj.apiKey.trim() : null,
+      apiKeyExpiresAt: typeof authObj.apiKeyExpiresAt === 'string' ? authObj.apiKeyExpiresAt : null,
+      mintedAt: typeof authObj.mintedAt === 'string' ? authObj.mintedAt : null,
+      updatedAt: typeof authObj.updatedAt === 'string' ? authObj.updatedAt : iso,
+      tier: typeof authObj.tier === 'string' && authObj.tier.trim() ? authObj.tier.trim().slice(0, 48) : null,
+    };
+    acc.lastCheckedAt = iso;
+    acc.lastError = null;
+    acc.consecutiveFailures = 0;
+    if (acc.state !== 'token_limited') {
+      acc.state = 'healthy';
+    }
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /**
+   * Clear Muse Code OAuth credentials without disturbing any saved web `sessionBlob`.
+   *
+   * @param {string} rawName
+   * @param {string | null} [reason]
+   */
+  async clearMuseCodeAuth(rawName, reason = null) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) throw new Error(`Muse account "${name}" not found`);
+    const backup = structuredClone(acc);
+    const iso = new Date(this._now()).toISOString();
+    acc.museCodeAuth = null;
+    acc.lastCheckedAt = iso;
+    if (reason) acc.lastError = String(reason).slice(0, 160);
+    if (!acc.sessionBlob) {
+      acc.state = 'login_required';
+    }
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+  /**
    * @param {string} rawName
    * @param {{ resetAt?: string | null, reason?: string | null }} [opts]
    */
@@ -581,7 +664,7 @@ export class MuseAccountStore {
     acc.tokenLimitReportedAt = null;
     acc.tokenLimitResetAt = null;
     acc.tokenLimitReason = null;
-    acc.state = acc.sessionBlob ? 'healthy' : 'login_required';
+    acc.state = (acc.sessionBlob || this._hasMuseCodeAuth(acc)) ? 'healthy' : 'login_required';
     acc.lastCheckedAt = new Date(this._now()).toISOString();
     try {
       await this._persist();
@@ -867,6 +950,7 @@ export class MuseAccountStore {
     const eligible = [];
     for (const acc of this._accounts.values()) {
       if (excluded.has(acc.name)) continue;
+      if (!acc.sessionBlob) continue;
       if (this._effectiveState(acc, vpnStatusByRegion) !== 'healthy') continue;
       eligible.push(acc);
     }
@@ -889,6 +973,41 @@ export class MuseAccountStore {
   }
 
   /**
+   * Pick the least-loaded healthy Muse account with native Muse Code OAuth credentials
+   * for direct `https://api.meta.ai/v1` inference (does not require a web `sessionBlob`).
+   *
+   * @param {{ excludeNames?: string[] }} [opts]
+   */
+  selectHealthyMuseCodeAccount({ excludeNames = [] } = {}) {
+    const excluded = new Set(excludeNames.map((n) => String(n).trim().toLowerCase()));
+    const eligible = [];
+    for (const acc of this._accounts.values()) {
+      if (excluded.has(acc.name)) continue;
+      if (!acc.enabled) continue;
+      if (!this._hasMuseCodeAuth(acc)) continue;
+      const st = this._effectiveState(acc, null);
+      if (st === 'disabled' || st === 'token_limited') continue;
+      eligible.push(acc);
+    }
+    if (eligible.length === 0) return null;
+    eligible.sort((a, b) => {
+      const loadDiff = (this._activeLoads.get(a.name) || 0) - (this._activeLoads.get(b.name) || 0);
+      if (loadDiff !== 0) return loadDiff;
+      const aUsage = typeof a.usage?.weeklyUsedPct === 'number' ? a.usage.weeklyUsedPct : null;
+      const bUsage = typeof b.usage?.weeklyUsedPct === 'number' ? b.usage.weeklyUsedPct : null;
+      if (aUsage !== null || bUsage !== null) {
+        const usageDiff = (aUsage ?? 50) - (bUsage ?? 50);
+        if (usageDiff !== 0) return usageDiff;
+      }
+      const aTime = a.lastActivityAt ? Date.parse(a.lastActivityAt) : 0;
+      const bTime = b.lastActivityAt ? Date.parse(b.lastActivityAt) : 0;
+      if (aTime !== bTime) return aTime - bTime;
+      return a.name.localeCompare(b.name);
+    });
+    return this.toPublicView(eligible[0], null);
+  }
+
+  /**
    * Plan region-interleaved broadcast order (`us-east` -> `us-central` -> `us-west` -> round 2)
    * so accounts sharing a US IP are maximally spaced apart.
    *
@@ -898,6 +1017,7 @@ export class MuseAccountStore {
     /** @type {Map<string, any[]>} */
     const buckets = new Map();
     for (const acc of [...this._accounts.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!acc.sessionBlob) continue;
       if (this._effectiveState(acc, vpnStatusByRegion) !== 'healthy') continue;
       if (!buckets.has(acc.vpnRegion)) buckets.set(acc.vpnRegion, []);
       buckets.get(acc.vpnRegion).push(acc);
@@ -944,6 +1064,11 @@ export class MuseAccountStore {
       enabled: acc.enabled,
       state,
       hasSession: Boolean(acc.sessionBlob),
+      hasMuseCodeAuth: this._hasMuseCodeAuth(acc),
+      museCodeConnected: this._hasMuseCodeAuth(acc),
+      museCodeUpdatedAt: acc.museCodeAuth?.updatedAt || null,
+      museCodeKeyExpiresAt: acc.museCodeAuth?.apiKeyExpiresAt || null,
+      museCodeTier: acc.museCodeAuth?.tier || null,
       activeInflight: this._activeLoads.get(acc.name) || 0,
       tokenLimitReportedAt: acc.tokenLimitReportedAt,
       tokenLimitResetAt: acc.tokenLimitResetAt,
@@ -1019,11 +1144,13 @@ export class MuseAccountStore {
     let loginRequired = 0;
     let vpnUnavailable = 0;
     let googleDriveConnected = 0;
+    let museCodeConnected = 0;
     for (const acc of this._accounts.values()) {
       total += 1;
       if (!acc.enabled) continue;
       enabled += 1;
       if (acc.googleDriveConnected === true) googleDriveConnected += 1;
+      if (this._hasMuseCodeAuth(acc)) museCodeConnected += 1;
       const st = this._effectiveState(acc, vpnStatusByRegion);
       if (st === 'healthy') healthy += 1;
       else if (st === 'token_limited') tokenLimited += 1;
@@ -1043,6 +1170,7 @@ export class MuseAccountStore {
       loginRequired,
       vpnUnavailable,
       googleDriveConnected,
+      museCodeConnected,
       vpnTotalRegions,
       vpnHealthyRegions,
     };

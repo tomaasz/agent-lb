@@ -22,7 +22,8 @@ import { MuseVpnGuard } from "./muse-vpn-guard.js";
 import { MuseAccountStore } from "./muse-accounts.js";
 import { createMuseTransport } from "./muse-transport.js";
 import { createMuseControlHandler, isClientKeyAllowedForMuse, isMuseAgentAllowedPath } from "./control-muse.js";
-import { isMuseModelName, MUSE_OPENAI_MODELS, handleMuseOpenAiRequest } from "./muse-openai-adapter.js";
+import { isMuseModelName, listAvailableMuseModels, handleMuseOpenAiRequest } from "./muse-openai-adapter.js";
+import { resolveMuseCodeApiKey, executeMuseCodeApiCall } from "./muse-code-oauth.js";
 import { computeFleetCapacity } from "./fleet-capacity.js";
 import { createMcpHandler, MAX_MCP_BODY_BYTES } from "./mcp-server.js";
 import { buildT3CodeUsageResponse } from "./t3code-usage.js";
@@ -1533,8 +1534,8 @@ export function createProxyServer(
           });
         }
         const liveMuseCfg = resolveMuseConfig();
-        if (liveMuseCfg?.enabled && museStore.listPublic().some((a) => a.enabled && a.hasSession)) {
-          for (const mm of MUSE_OPENAI_MODELS) {
+        if (liveMuseCfg?.enabled) {
+          for (const mm of listAvailableMuseModels(museStore.listPublic())) {
             listedModels.push({ ...mm });
           }
         }
@@ -3922,24 +3923,29 @@ export function createProxyServer(
               : "muse-spark";
           const startedAt = Date.now();
           try {
-            const vpnMap = await museVpnGuard.probeAllRegions();
             let chosenName = targetAccount;
             if (!chosenName) {
-              const picked = museStore.selectHealthyAccount({ vpnStatusByRegion: vpnMap });
-              if (!picked) {
-                res.writeHead(503, { "Content-Type": "application/json" });
-                res.end(
-                  JSON.stringify({
-                    ok: false,
-                    provider: "muse",
-                    model: museModel,
-                    error: "Brak zdrowego konta Muse z aktywną sesją.",
-                    durationMs: Date.now() - startedAt,
-                  }),
-                );
-                return;
+              const pickedOauth = museStore.selectHealthyMuseCodeAccount();
+              if (pickedOauth) {
+                chosenName = pickedOauth.name;
+              } else {
+                const vpnMap = await museVpnGuard.probeAllRegions();
+                const picked = museStore.selectHealthyAccount({ vpnStatusByRegion: vpnMap });
+                if (!picked) {
+                  res.writeHead(503, { "Content-Type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      ok: false,
+                      provider: "muse",
+                      model: museModel,
+                      error: "Brak zdrowego konta Muse z aktywną sesją lub API OAuth.",
+                      durationMs: Date.now() - startedAt,
+                    }),
+                  );
+                  return;
+                }
+                chosenName = picked.name;
               }
-              chosenName = picked.name;
             }
             const internal = museStore.getInternalAccount(chosenName);
             if (!internal) {
@@ -3968,6 +3974,101 @@ export function createProxyServer(
               );
               return;
             }
+            const hasNativeOauth = Boolean(internal.museCodeAuth && (internal.museCodeAuth.accessToken || internal.museCodeAuth.apiKey));
+            if (hasNativeOauth) {
+              museStore.beginInflight(internal.name);
+              try {
+                let keyRes = await resolveMuseCodeApiKey({
+                  accountName: internal.name,
+                  store: museStore,
+                  forceRefresh: false,
+                });
+                if (!keyRes.ok) {
+                  res.writeHead(keyRes.authExpired ? 409 : 502, { "Content-Type": "application/json" });
+                  res.end(
+                    JSON.stringify({
+                      ok: false,
+                      status: keyRes.authExpired ? 409 : 502,
+                      provider: "muse",
+                      transport: "muse-code-oauth",
+                      account: internal.name,
+                      model: museModel,
+                      error: keyRes.error || "muse_code_key_unavailable",
+                      durationMs: Date.now() - startedAt,
+                    }),
+                  );
+                  return;
+                }
+                let callRes = await executeMuseCodeApiCall({
+                  apiFormat: "chat",
+                  requestedModel: museModel,
+                  parsedBody: { messages: [{ role: "user", content: message }] },
+                  stream: false,
+                  apiKey: keyRes.apiKey,
+                  accountName: internal.name,
+                  res: null,
+                  timeoutMs: museCfg.sendTimeoutMs || 120_000,
+                });
+                if (!callRes.ok && callRes.authError && !keyRes.minted) {
+                  const remint = await resolveMuseCodeApiKey({
+                    accountName: internal.name,
+                    store: museStore,
+                    forceRefresh: true,
+                  });
+                  if (remint.ok) {
+                    callRes = await executeMuseCodeApiCall({
+                      apiFormat: "chat",
+                      requestedModel: museModel,
+                      parsedBody: { messages: [{ role: "user", content: message }] },
+                      stream: false,
+                      apiKey: remint.apiKey,
+                      accountName: internal.name,
+                      res: null,
+                      timeoutMs: museCfg.sendTimeoutMs || 120_000,
+                    });
+                  }
+                }
+                if (callRes.ok) {
+                  await museStore.recordSendOutcome(internal.name, {
+                    ok: true,
+                    reply: callRes.replyText || null,
+                    threadId: null,
+                  });
+                } else if (callRes.rateLimited) {
+                  await museStore.reportTokenLimit(internal.name, {
+                    resetAt: callRes.resetAt || null,
+                    reason: callRes.error || "muse_code_rate_limited",
+                  }).catch(() => {});
+                } else {
+                  await museStore.recordSendOutcome(internal.name, {
+                    ok: false,
+                    error: callRes.error || "muse_code_api_error",
+                    threadId: null,
+                  }).catch(() => {});
+                }
+                const durationMs = Date.now() - startedAt;
+                const rawStatus = callRes.ok ? 200 : (callRes.status || 502);
+                const httpStatus = rawStatus === 401 || rawStatus === 403 ? 502 : rawStatus;
+                res.writeHead(httpStatus, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    ok: Boolean(callRes.ok),
+                    status: rawStatus,
+                    provider: "muse",
+                    transport: "muse-code-oauth",
+                    account: internal.name,
+                    model: callRes.upstreamModel || museModel,
+                    reply: callRes.ok ? (callRes.fullReplyText ?? callRes.replyText ?? "") : null,
+                    usage: callRes.ok ? { inputTokens: callRes.inputTokens || 0, outputTokens: callRes.outputTokens || 0 } : null,
+                    error: callRes.ok ? null : (callRes.error || "muse_code_api_error"),
+                    durationMs,
+                  }),
+                );
+              } finally {
+                museStore.endInflight(internal.name);
+              }
+              return;
+            }
             if (!internal.sessionBlob) {
               res.writeHead(409, { "Content-Type": "application/json" });
               res.end(
@@ -3976,7 +4077,7 @@ export function createProxyServer(
                   provider: "muse",
                   account: internal.name,
                   model: museModel,
-                  error: `Konto Muse "${internal.name}" wymaga zalogowania (noVNC / Import sesji).`,
+                  error: `Konto Muse "${internal.name}" wymaga zalogowania (API OAuth / noVNC / Import sesji).`,
                 }),
               );
               return;

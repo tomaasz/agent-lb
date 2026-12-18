@@ -1,7 +1,9 @@
-/* global apiCall:readonly, dashboardAuthed:readonly, el:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
+/* global apiCall:readonly, dashboardAuthed:readonly, el:readonly, loadTestModels:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
 /* exported loadMuseFleet */
 var museFleetModule = (function () {
   var activeGuided = null;
+  var activeOauth = null;
+  var oauthPollTimer = null;
   var startingAccount = null;
   var checkingAccounts = {};
   var checkingAll = false;
@@ -9,6 +11,63 @@ var museFleetModule = (function () {
   var guidedStatusText = null;
   var guidedStatusIsError = false;
   var lastMuseData = null;
+
+  function stopOauthPolling() {
+    if (oauthPollTimer) {
+      clearTimeout(oauthPollTimer);
+      oauthPollTimer = null;
+    }
+  }
+
+  function scheduleOauthPoll(flow) {
+    stopOauthPolling();
+    if (!flow || !activeOauth || activeOauth.flowId !== flow.flowId) return;
+    var delayMs = Math.max(1500, Math.min(30000, (Number(flow.intervalSec) || 5) * 1000));
+    oauthPollTimer = setTimeout(function () {
+      if (!activeOauth || activeOauth.flowId !== flow.flowId) return;
+      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(flow.account) + '/oauth/poll', 'POST', {
+        flowId: flow.flowId,
+      }).then(function (r) {
+        if (!activeOauth || activeOauth.flowId !== flow.flowId) return;
+        if (r && r.status === 'authorized' && r.ok) {
+          stopOauthPolling();
+          var accName = flow.account;
+          activeOauth = null;
+          guidedStatusText = null;
+          guidedStatusIsError = false;
+          renderLoginBanner();
+          loadMuseFleet();
+          if (typeof loadTestModels === 'function') loadTestModels(true);
+          var modelsSuffix = r.models && r.models.length ? (' (' + t('museModelsCount').replace('{n}', String(r.models.length)) + ')') : '';
+          note(t('museOauthConnected').replace('{name}', accName) + modelsSuffix);
+          return;
+        }
+        if (r && r.status === 'pending') {
+          if (r.intervalSec) flow.intervalSec = r.intervalSec;
+          scheduleOauthPoll(flow);
+          return;
+        }
+        stopOauthPolling();
+        var accErr = flow.account;
+        activeOauth = null;
+        if (r && r.status === 'denied') {
+          guidedStatusText = t('museOauthDenied').replace('{name}', accErr);
+        } else if (r && r.status === 'expired') {
+          guidedStatusText = t('museOauthExpired');
+        } else {
+          guidedStatusText = 'OAuth error (' + accErr + '): ' + ((r && r.error) || 'failed');
+        }
+        guidedStatusIsError = true;
+        renderLoginBanner();
+        if (lastMuseData) renderMusePayload(lastMuseData);
+        note(guidedStatusText, true);
+      }).catch(function () {
+        if (!activeOauth || activeOauth.flowId !== flow.flowId) return;
+        flow.intervalSec = Math.min(15, (Number(flow.intervalSec) || 5) + 2);
+        scheduleOauthPoll(flow);
+      });
+    }, delayMs);
+  }
 
   function byId(id) {
     return document.getElementById(id);
@@ -23,11 +82,48 @@ var museFleetModule = (function () {
     var banner = byId('museLoginBanner');
     if (!banner) return;
     clearEl(banner);
-    if (!activeGuided && !guidedStatusText) {
+    if (!activeGuided && !activeOauth && !guidedStatusText) {
       banner.classList.add('is-hidden');
       return;
     }
     banner.classList.remove('is-hidden');
+    if (activeOauth) {
+      var oInfo = el('span', '', activeOauth.account + ' · Muse Code OAuth · ' + t('museOauthCodeLabel') + ': ');
+      banner.appendChild(oInfo);
+      banner.appendChild(el('strong', 'badge badge-ok', activeOauth.userCode || ''));
+      var safeOauthHref = null;
+      try {
+        var ou = new URL(String(activeOauth.verificationUriComplete || activeOauth.verificationUri || ''));
+        if (ou.protocol === 'https:') safeOauthHref = ou.href;
+      } catch { /* ignore */ }
+      if (safeOauthHref) {
+        var oLink = document.createElement('a');
+        oLink.href = safeOauthHref;
+        oLink.target = '_blank';
+        oLink.rel = 'noopener noreferrer';
+        oLink.className = 'btn btn-xs btn-accent';
+        oLink.textContent = t('museOauthOpenLink');
+        banner.appendChild(oLink);
+      }
+      banner.appendChild(el('span', 'col-hint', t('museOauthWaiting')));
+      var btnOauthCancel = el('button', 'btn btn-xs', t('museLoginCancel'));
+      btnOauthCancel.type = 'button';
+      btnOauthCancel.addEventListener('click', function () {
+        var cur = activeOauth;
+        stopOauthPolling();
+        activeOauth = null;
+        guidedStatusText = null;
+        renderLoginBanner();
+        if (lastMuseData) renderMusePayload(lastMuseData);
+        if (cur) {
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/oauth/cancel', 'POST', {
+            flowId: cur.flowId,
+          }).catch(function () {});
+        }
+      });
+      banner.appendChild(btnOauthCancel);
+      return;
+    }
     if (!activeGuided && guidedStatusText) {
       var msg = el('span', guidedStatusIsError ? 'badge badge-bad' : 'col-hint', guidedStatusText);
       banner.appendChild(msg);
@@ -185,6 +281,13 @@ var museFleetModule = (function () {
           : ((acc.state === 'token_limited' || acc.state === 'awaiting_approval') ? 'badge-warn' : 'badge-bad'));
       head.appendChild(el('span', 'badge ' + stateCls, stateLabel(acc.state)));
       head.appendChild(el('span', 'badge', acc.vpnRegion || 'direct'));
+      if (acc.museCodeConnected) {
+        var oauthBadge = el('span', 'badge badge-ok', '⚡ ' + t('museOauthBadge'));
+        if (acc.museCodeTier || acc.museCodeKeyExpiresAt) {
+          oauthBadge.title = [acc.museCodeTier, acc.museCodeKeyExpiresAt ? ('Key exp: ' + acc.museCodeKeyExpiresAt) : ''].filter(Boolean).join(' · ');
+        }
+        head.appendChild(oauthBadge);
+      }
       card.appendChild(head);
 
       if (acc.email) {
@@ -341,6 +444,8 @@ var museFleetModule = (function () {
             if (startingAccount) return;
             var seq = ++loginRequestSeq;
             startingAccount = acc.name;
+            stopOauthPolling();
+            activeOauth = null;
             activeGuided = null;
             guidedStatusText = 'Uruchamianie sesji noVNC dla ' + acc.name + '...';
             guidedStatusIsError = false;
@@ -374,6 +479,80 @@ var museFleetModule = (function () {
             });
           });
           actions.appendChild(btnLogin);
+        }
+
+        var btnOauth = el('button', 'btn btn-xs btn-accent', t('museOauthBtn'));
+        btnOauth.type = 'button';
+        btnOauth.disabled = Boolean(startingAccount);
+        btnOauth.addEventListener('click', function () {
+          if (startingAccount) return;
+          var seq = ++loginRequestSeq;
+          stopOauthPolling();
+          activeGuided = null;
+          activeOauth = null;
+          startingAccount = acc.name;
+          guidedStatusText = t('museOauthStarting').replace('{name}', acc.name);
+          guidedStatusIsError = false;
+          renderLoginBanner();
+          if (lastMuseData) renderMusePayload(lastMuseData);
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/oauth/start', 'POST', {}).then(function (r) {
+            if (seq !== loginRequestSeq) return;
+            startingAccount = null;
+            if (r && r.ok && r.flowId && r.userCode) {
+              guidedStatusText = null;
+              guidedStatusIsError = false;
+              activeOauth = {
+                account: acc.name,
+                flowId: r.flowId,
+                userCode: r.userCode,
+                verificationUri: r.verificationUri,
+                verificationUriComplete: r.verificationUriComplete,
+                intervalSec: r.intervalSec || 5,
+              };
+              renderLoginBanner();
+              if (lastMuseData) renderMusePayload(lastMuseData);
+              var b = byId('museLoginBanner');
+              if (b && typeof b.scrollIntoView === 'function') b.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              scheduleOauthPoll(activeOauth);
+            } else {
+              guidedStatusText = 'OAuth error (' + acc.name + '): ' + ((r && r.error) || 'start_failed');
+              guidedStatusIsError = true;
+              renderLoginBanner();
+              if (lastMuseData) renderMusePayload(lastMuseData);
+              note((r && r.error) || 'OAuth start failed', true);
+            }
+          }).catch(function (err) {
+            if (seq !== loginRequestSeq) return;
+            startingAccount = null;
+            guidedStatusText = 'OAuth error: ' + (err && err.message ? err.message : 'unknown');
+            guidedStatusIsError = true;
+            renderLoginBanner();
+            if (lastMuseData) renderMusePayload(lastMuseData);
+          });
+        });
+        actions.appendChild(btnOauth);
+
+        if (acc.museCodeConnected) {
+          var btnRefreshOauth = el('button', 'btn btn-xs', t('museOauthRefreshBtn'));
+          btnRefreshOauth.type = 'button';
+          btnRefreshOauth.addEventListener('click', function () {
+            btnRefreshOauth.disabled = true;
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/oauth/refresh', 'POST', {}).then(function (r) {
+              btnRefreshOauth.disabled = false;
+              if (r && r.ok) {
+                var cnt = r.models && r.models.length ? (' (' + t('museModelsCount').replace('{n}', String(r.models.length)) + ')') : '';
+                note(t('museOauthRefreshed').replace('{name}', acc.name) + cnt);
+                loadMuseFleet();
+                if (typeof loadTestModels === 'function') loadTestModels(true);
+              } else {
+                note(acc.name + ': ' + ((r && r.error) || 'refresh failed'), true);
+                loadMuseFleet();
+              }
+            }).catch(function () {
+              btnRefreshOauth.disabled = false;
+            });
+          });
+          actions.appendChild(btnRefreshOauth);
         }
 
         if (acc.hasSession) {
@@ -581,6 +760,12 @@ var museFleetModule = (function () {
                 guidedStatusText = null;
                 renderLoginBanner();
               }
+              if (activeOauth && activeOauth.account === acc.name) {
+                stopOauthPolling();
+                activeOauth = null;
+                guidedStatusText = null;
+                renderLoginBanner();
+              }
               note(t('museDeletedMsg').replace('{name}', acc.name));
               loadMuseFleet();
             } else {
@@ -664,7 +849,10 @@ var museFleetModule = (function () {
     registerDashboardHook('accountsUpdated', function () { loadMuseFleet(); });
     registerDashboardHook('langChange', function () { loadMuseFleet(); });
     registerDashboardHook('logout', function () {
+      stopOauthPolling();
+      activeOauth = null;
       activeGuided = null;
+      guidedStatusText = null;
       renderLoginBanner();
       var sec = byId('museFleetSection');
       if (sec) sec.classList.add('is-hidden');

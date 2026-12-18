@@ -318,6 +318,8 @@ export function sanitizeMuseForViewer(payload) {
     enabled: a.enabled !== false,
     state: a.state || 'unknown',
     hasSession: Boolean(a.hasSession),
+    hasMuseCodeAuth: Boolean(a.hasMuseCodeAuth),
+    museCodeConnected: Boolean(a.museCodeConnected),
     tokenLimitReportedAt: a.tokenLimitReportedAt || null,
     tokenLimitResetAt: a.tokenLimitResetAt || null,
     awaitingApproval: Boolean(a.awaitingApproval || a.state === 'awaiting_approval'),

@@ -15,6 +15,7 @@
 // - Per-account RPM limiting (`SlidingWindowRpmLimiter`) + max prompt bytes cap (default 64 KiB).
 // - Fail-closed US VPN check (`503 muse_us_vpn_unavailable`) on every send/broadcast/login-session.
 
+import { randomBytes } from 'node:crypto';
 import { readControlBody } from './control-body.js';
 import { SlidingWindowRpmLimiter } from './routing-policy.js';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
@@ -22,6 +23,14 @@ import { normalizeMuseAccountName } from './muse-accounts.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
 import { normalizeImportedMuseSession } from './muse-session-import.js';
+import {
+  startMuseCodeDeviceFlow,
+  pollMuseCodeDeviceToken,
+  mintMuseCodeApiKey,
+  fetchMuseCodeModels,
+  normalizeMuseCodeAuthImport,
+  resolveMuseCodeApiKey,
+} from './muse-code-oauth.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -115,6 +124,7 @@ async function parseJsonObject(req, maxBytes) {
  *   sleep?: (ms: number) => Promise<void>,
  *   syncToAkta?: typeof syncTokenLimitToAkta,
  *   onAudit?: (entry: { account: string, action: string, button?: string | null, prompt?: string | null, exchangeDir?: string | null, outcome?: string | null, at?: string }) => void,
+ *   fetchImpl?: typeof fetch,
  *   now?: () => number,
  * }} deps
  */
@@ -126,16 +136,22 @@ export function createMuseControlHandler({
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   syncToAkta = syncTokenLimitToAkta,
   onAudit = null,
+  fetchImpl = fetch,
   now = () => Date.now(),
 }) {
   const rpmLimiter = new SlidingWindowRpmLimiter({ windowMs: 60_000, maxKeys: 256, now });
   /** @type {Map<string, { accountName: string, expiresAtMs: number }>} */
   const loginSessions = new Map();
+  /** @type {Map<string, { accountName: string, deviceCode: string, userCode: string, verificationUri: string, verificationUriComplete: string, intervalSec: number, expiresAtMs: number }>} */
+  const oauthFlows = new Map();
 
   function pruneExpiredLoginSessions() {
     const ts = now();
     for (const [sid, meta] of loginSessions) {
       if (meta.expiresAtMs <= ts) loginSessions.delete(sid);
+    }
+    for (const [fid, flow] of oauthFlows) {
+      if (flow.expiresAtMs <= ts) oauthFlows.delete(fid);
     }
   }
 
@@ -744,6 +760,261 @@ export function createMuseControlHandler({
         sendJson(res, 500, { ok: false, error: err?.message || 'session_import_failed' });
       }
       return true;
+    }
+
+    // 3c. Native Meta Muse Code OAuth Device Flow (`auth.meta.com` -> `/muse-code/key` -> `https://api.meta.ai/v1`)
+    // Strictly Admin or Operator ONLY (403 for station/client keys and viewers).
+    const oauthActionMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/oauth(?:\/(start|poll|cancel|refresh|import))?$/);
+    if (oauthActionMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for Muse Code OAuth' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(oauthActionMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const action = oauthActionMatch[2] || null;
+      const existing = store.getInternalAccount(name);
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+
+      if (req.method === 'DELETE' && !action) {
+        if (!isAdmin) {
+          sendJson(res, 403, { ok: false, error: 'administrator role required to disconnect Muse Code OAuth' });
+          return true;
+        }
+        try {
+          const updated = await store.clearMuseCodeAuth(name, null);
+          sendJson(res, 200, { ok: true, account: updated });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err?.message || 'oauth_disconnect_failed' });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && action === 'start') {
+        pruneExpiredLoginSessions();
+        if (oauthFlows.size >= 64) {
+          sendJson(res, 429, { ok: false, error: 'too_many_active_oauth_flows' });
+          return true;
+        }
+        try {
+          const flow = await startMuseCodeDeviceFlow({ fetchImpl, now });
+          const flowId = randomBytes(24).toString('hex');
+          oauthFlows.set(flowId, {
+            accountName: name,
+            deviceCode: flow.deviceCode,
+            userCode: flow.userCode,
+            verificationUri: flow.verificationUri,
+            verificationUriComplete: flow.verificationUriComplete,
+            intervalSec: flow.intervalSec,
+            expiresAtMs: flow.expiresAtMs,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            account: name,
+            flowId,
+            userCode: flow.userCode,
+            verificationUri: flow.verificationUri,
+            verificationUriComplete: flow.verificationUriComplete,
+            expiresInSec: flow.expiresInSec,
+            intervalSec: flow.intervalSec,
+            expiresAt: flow.expiresAt,
+          });
+        } catch (err) {
+          sendJson(res, 502, { ok: false, error: err?.message || 'muse_code_oauth_start_failed' });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && action === 'poll') {
+        pruneExpiredLoginSessions();
+        let body;
+        try {
+          body = await parseJsonObject(req, 4 * 1024);
+        } catch (err) {
+          sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
+          return true;
+        }
+        const flowId = typeof body.flowId === 'string' ? body.flowId.trim() : '';
+        const tracked = flowId ? oauthFlows.get(flowId) : null;
+        if (!tracked || tracked.accountName !== name) {
+          sendJson(res, 404, { ok: false, status: 'expired', error: 'unknown or expired OAuth flowId' });
+          return true;
+        }
+        if (tracked.expiresAtMs <= now()) {
+          oauthFlows.delete(flowId);
+          sendJson(res, 200, { ok: false, status: 'expired', error: 'expired_token' });
+          return true;
+        }
+        try {
+          const poll = await pollMuseCodeDeviceToken({
+            deviceCode: tracked.deviceCode,
+            fetchImpl,
+            now,
+          });
+          if (poll.status === 'pending') {
+            sendJson(res, 200, { ok: true, status: 'pending', intervalSec: tracked.intervalSec });
+            return true;
+          }
+          if (poll.status === 'slow_down') {
+            tracked.intervalSec = Math.min(30, tracked.intervalSec + 5);
+            sendJson(res, 200, { ok: true, status: 'pending', slowDown: true, intervalSec: tracked.intervalSec });
+            return true;
+          }
+          if (poll.status === 'denied' || poll.status === 'expired') {
+            oauthFlows.delete(flowId);
+            sendJson(res, 200, { ok: false, status: poll.status, error: poll.error || poll.status });
+            return true;
+          }
+          if (poll.status !== 'authorized' || !poll.accessToken) {
+            sendJson(res, 502, { ok: false, status: 'error', error: poll.error || 'oauth_poll_failed' });
+            return true;
+          }
+
+          oauthFlows.delete(flowId);
+          const minted = await mintMuseCodeApiKey({
+            accessToken: poll.accessToken,
+            fetchImpl,
+            now,
+          });
+          const authPayload = {
+            accessToken: poll.accessToken,
+            refreshToken: poll.refreshToken || null,
+            tokenExpiresAt: poll.tokenExpiresAt || null,
+            apiKey: minted.ok ? minted.apiKey : null,
+            apiKeyExpiresAt: minted.ok ? minted.apiKeyExpiresAt : null,
+            mintedAt: minted.ok ? minted.mintedAt : null,
+            updatedAt: new Date(now()).toISOString(),
+            tier: minted.ok ? minted.tier : null,
+          };
+          const updated = await store.saveMuseCodeAuth(name, authPayload);
+          let models = [];
+          if (minted.ok && minted.apiKey) {
+            const probeModels = await fetchMuseCodeModels({ apiKey: minted.apiKey, fetchImpl });
+            if (probeModels.ok) models = probeModels.models;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            status: 'authorized',
+            account: updated,
+            minted: Boolean(minted.ok),
+            mintWarning: minted.ok ? null : (minted.error || 'key_mint_deferred'),
+            models,
+          });
+        } catch (err) {
+          sendJson(res, 502, { ok: false, status: 'error', error: err?.message || 'oauth_poll_failed' });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && action === 'cancel') {
+        let body = {};
+        try {
+          body = await parseJsonObject(req, 4 * 1024);
+        } catch { /* ignore empty body */ }
+        const flowId = typeof body.flowId === 'string' ? body.flowId.trim() : '';
+        if (flowId) {
+          const tracked = oauthFlows.get(flowId);
+          if (tracked && tracked.accountName === name) oauthFlows.delete(flowId);
+        } else {
+          for (const [fid, flow] of oauthFlows) {
+            if (flow.accountName === name) oauthFlows.delete(fid);
+          }
+        }
+        sendJson(res, 200, { ok: true, cancelled: true });
+        return true;
+      }
+
+      if (req.method === 'POST' && action === 'refresh') {
+        try {
+          const keyRes = await resolveMuseCodeApiKey({
+            accountName: name,
+            store,
+            forceRefresh: true,
+            fetchImpl,
+            now,
+          });
+          if (!keyRes.ok) {
+            sendJson(res, keyRes.authExpired ? 409 : 502, {
+              ok: false,
+              authExpired: Boolean(keyRes.authExpired),
+              error: keyRes.error || 'muse_code_key_refresh_failed',
+              account: store.getPublic(name),
+            });
+            return true;
+          }
+          const modelsRes = await fetchMuseCodeModels({ apiKey: keyRes.apiKey, fetchImpl });
+          sendJson(res, 200, {
+            ok: true,
+            account: store.getPublic(name),
+            modelsOk: modelsRes.ok,
+            models: modelsRes.models,
+            ...(modelsRes.ok ? {} : { modelsError: modelsRes.error }),
+          });
+        } catch (err) {
+          sendJson(res, 502, { ok: false, error: err?.message || 'muse_code_key_refresh_failed' });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && action === 'import') {
+        let body;
+        try {
+          body = await parseJsonObject(req, 64 * 1024);
+        } catch (err) {
+          const tooLarge = err?.message === 'body too large';
+          sendJson(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'payload too large' : err.message });
+          return true;
+        }
+        let normalized;
+        try {
+          normalized = normalizeMuseCodeAuthImport(body.auth ?? body, now);
+        } catch (err) {
+          sendJson(res, 400, { ok: false, error: err?.message || 'invalid Muse Code auth payload' });
+          return true;
+        }
+        try {
+          let finalAuth = normalized;
+          let mintWarning = null;
+          if (!finalAuth.apiKey && finalAuth.accessToken) {
+            const minted = await mintMuseCodeApiKey({ accessToken: finalAuth.accessToken, fetchImpl, now });
+            if (minted.ok) {
+              finalAuth = {
+                ...finalAuth,
+                apiKey: minted.apiKey,
+                apiKeyExpiresAt: minted.apiKeyExpiresAt,
+                mintedAt: minted.mintedAt,
+                tier: minted.tier || finalAuth.tier,
+              };
+            } else {
+              mintWarning = minted.error || 'key_mint_deferred';
+            }
+          }
+          const updated = await store.saveMuseCodeAuth(name, finalAuth);
+          let models = [];
+          if (finalAuth.apiKey) {
+            const modelsRes = await fetchMuseCodeModels({ apiKey: finalAuth.apiKey, fetchImpl });
+            if (modelsRes.ok) models = modelsRes.models;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            account: updated,
+            minted: Boolean(finalAuth.apiKey),
+            mintWarning,
+            models,
+          });
+        } catch (err) {
+          sendJson(res, 500, { ok: false, error: err?.message || 'oauth_import_failed' });
+        }
+        return true;
+      }
     }
 
     // 4. POST /api/muse/accounts/:name/token-limit (bidirectional sync with akta-trans)

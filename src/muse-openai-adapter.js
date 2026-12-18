@@ -12,18 +12,44 @@
 
 import { randomBytes } from 'node:crypto';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
+import {
+  MUSE_CODE_MODELS,
+  resolveMuseCodeApiKey,
+  executeMuseCodeApiCall,
+} from './muse-code-oauth.js';
 
 export const MUSE_OPENAI_MODELS = Object.freeze([
   Object.freeze({
     id: 'muse-spark',
-    name: 'Meta Muse Spark (Web Fleet)',
+    name: 'Meta Muse Spark',
     display_name: 'Meta Muse Spark',
-    description: 'Meta Muse Spark routed across AgentLB Muse account pool',
+    description: 'Meta Muse Spark routed across AgentLB Muse account pool (prefers native Muse Code OAuth API, falls back to Web Fleet)',
     provider: 'muse',
     context_window: 128000,
     max_tokens: 16384,
   }),
 ]);
+
+/**
+ * List Muse models exposed in `/v1/models` based on active fleet capabilities:
+ * - Native Muse Code OAuth accounts unlock the full `api.meta.ai/v1` catalog
+ *   (`muse-spark-1.3`, `muse-wonder-1.0`, `muse-spark-1.2`, `muse-spark-1.1`) + `muse-spark`.
+ * - Web-only accounts unlock `muse-spark`.
+ *
+ * @param {Array<{ enabled?: boolean, hasSession?: boolean, hasMuseCodeAuth?: boolean }>} publicAccounts
+ */
+export function listAvailableMuseModels(publicAccounts) {
+  const list = Array.isArray(publicAccounts) ? publicAccounts : [];
+  const hasNativeOauth = list.some((a) => a && a.enabled !== false && a.hasMuseCodeAuth);
+  const hasWebSession = list.some((a) => a && a.enabled !== false && a.hasSession);
+  if (hasNativeOauth) {
+    return [...MUSE_CODE_MODELS, ...MUSE_OPENAI_MODELS];
+  }
+  if (hasWebSession) {
+    return [...MUSE_OPENAI_MODELS];
+  }
+  return [];
+}
 
 const MUSE_MODEL_RE = /^muse(?:[-_][a-z0-9._-]+)?$/i;
 
@@ -254,6 +280,7 @@ function estimateTokens(str) {
  *   getMuseVpnGuard: () => any,
  *   getMuseTransport: () => any,
  *   rpmLimiter?: { checkAndRecord: (key: string, rpm: number) => { allowed: boolean, retryAfterSec: number } },
+ *   fetchImpl?: typeof fetch,
  *   onComplete?: (meta: any) => void,
  * }} opts
  */
@@ -266,6 +293,7 @@ export async function handleMuseOpenAiRequest(req, res, {
   getMuseVpnGuard,
   getMuseTransport,
   rpmLimiter = null,
+  fetchImpl = fetch,
   onComplete = null,
 }) {
   const startedAt = Date.now();
@@ -312,6 +340,186 @@ export async function handleMuseOpenAiRequest(req, res, {
     return;
   }
 
+  const explicitHeader = typeof req.headers?.['x-muse-account'] === 'string'
+    ? req.headers['x-muse-account'].trim().toLowerCase()
+    : '';
+
+  // Fast Path: Native Meta Muse Code OAuth API (`https://api.meta.ai/v1`)
+  // Automatically used when explicit account has `museCodeAuth` OR when any healthy
+  // account in the pool has `museCodeAuth`. Supports native streaming SSE, native tools,
+  // vision, 1M context, 1x automatic key re-mint on 401, and multi-account failover.
+  const hasNativeInput = (Array.isArray(parsedBody.messages) && parsedBody.messages.length > 0)
+    || (typeof parsedBody.input === 'string' && parsedBody.input.trim().length > 0)
+    || (Array.isArray(parsedBody.input) && parsedBody.input.length > 0);
+  let explicitForNative = null;
+  if (explicitHeader) {
+    try {
+      explicitForNative = store.getInternalAccount(explicitHeader);
+    } catch (err) {
+      sendError(400, 'invalid_request_error', err?.message || 'Invalid X-Muse-Account header');
+      return;
+    }
+  }
+  const shouldTryNativeOauth = explicitHeader
+    ? Boolean(explicitForNative && explicitForNative.enabled && (explicitForNative.museCodeAuth?.accessToken || explicitForNative.museCodeAuth?.apiKey))
+    : Boolean(typeof store.selectHealthyMuseCodeAccount === 'function' && store.selectHealthyMuseCodeAccount());
+
+  if (shouldTryNativeOauth) {
+    if (!hasNativeInput) {
+      sendError(400, 'invalid_request_error', 'Request must include a non-empty message/input prompt');
+      return;
+    }
+    const nativeAttempts = [];
+    const nativeExcluded = new Set();
+    const maxNativeAttempts = explicitHeader ? 1 : 2;
+    let lastStatus = 502;
+    let lastCode = 'muse_code_api_error';
+    let lastMsg = 'Muse Code API dispatch failed';
+
+    for (let i = 0; i < maxNativeAttempts; i++) {
+      let targetName = null;
+      if (explicitHeader) {
+        targetName = explicitForNative.name;
+      } else {
+        const picked = store.selectHealthyMuseCodeAccount({ excludeNames: [...nativeExcluded] });
+        if (!picked) break;
+        targetName = picked.name;
+      }
+      nativeExcluded.add(targetName);
+
+      if (rpmLimiter) {
+        const rpmLimit = Math.max(Number(cfg?.rateLimitPerAccountRpm) || 6, 30);
+        const rpm = rpmLimiter.checkAndRecord(`muse-code:${targetName}`, rpmLimit);
+        if (!rpm.allowed) {
+          lastStatus = 429;
+          lastCode = 'rate_limit_error';
+          lastMsg = `Muse account "${targetName}" rate limited (retry after ${rpm.retryAfterSec}s)`;
+          nativeAttempts.push({ account: targetName, provider: 'muse', status: 429, reason: 'rate_limited', durationMs: 0 });
+          if (explicitHeader) {
+            sendError(429, 'rate_limit_error', lastMsg, { 'Retry-After': String(rpm.retryAfterSec) });
+            return;
+          }
+          continue;
+        }
+      }
+
+      const attemptStart = Date.now();
+      store.beginInflight(targetName);
+      try {
+        let keyRes = await resolveMuseCodeApiKey({
+          accountName: targetName,
+          store,
+          forceRefresh: false,
+          fetchImpl,
+        });
+        if (!keyRes.ok) {
+          const dur = Date.now() - attemptStart;
+          lastStatus = keyRes.authExpired ? 409 : 502;
+          lastCode = keyRes.authExpired ? 'muse_login_required' : 'muse_code_key_error';
+          lastMsg = keyRes.error || 'Muse Code OAuth key unavailable';
+          nativeAttempts.push({ account: targetName, provider: 'muse', status: lastStatus, reason: lastCode, durationMs: dur });
+          continue;
+        }
+
+        let callRes = await executeMuseCodeApiCall({
+          apiFormat,
+          requestedModel,
+          parsedBody,
+          stream,
+          apiKey: keyRes.apiKey,
+          accountName: targetName,
+          res,
+          fetchImpl,
+          timeoutMs: cfg?.sendTimeoutMs || 120_000,
+        });
+
+        // Single automatic key re-mint retry on upstream 401 when using a cached key
+        if (!callRes.ok && callRes.authError && !keyRes.minted && !res.headersSent) {
+          const remint = await resolveMuseCodeApiKey({
+            accountName: targetName,
+            store,
+            forceRefresh: true,
+            fetchImpl,
+          });
+          if (remint.ok) {
+            keyRes = remint;
+            callRes = await executeMuseCodeApiCall({
+              apiFormat,
+              requestedModel,
+              parsedBody,
+              stream,
+              apiKey: remint.apiKey,
+              accountName: targetName,
+              res,
+              fetchImpl,
+              timeoutMs: cfg?.sendTimeoutMs || 120_000,
+            });
+          }
+        }
+
+        const dur = Date.now() - attemptStart;
+        if (callRes.ok) {
+          await store.recordSendOutcome(targetName, {
+            ok: true,
+            reply: callRes.replyText || null,
+            threadId: null,
+          });
+          nativeAttempts.push({ account: targetName, provider: 'muse', status: 200, reason: 'ok', durationMs: dur });
+          onComplete?.({
+            status: 200,
+            requestedModel,
+            finalModel: callRes.upstreamModel || requestedModel,
+            accountName: targetName,
+            durationMs: Date.now() - startedAt,
+            inputTokens: callRes.inputTokens || 0,
+            outputTokens: callRes.outputTokens || 0,
+            failoverCount: Math.max(0, nativeAttempts.length - 1),
+            failoverReason: nativeAttempts.length > 1 ? nativeAttempts[0]?.reason || null : null,
+            attempts: nativeAttempts,
+          });
+          return;
+        }
+
+        if (callRes.rateLimited) {
+          await store.reportTokenLimit(targetName, {
+            resetAt: callRes.resetAt || null,
+            reason: callRes.error || 'muse_code_rate_limited',
+          }).catch(() => {});
+        } else {
+          await store.recordSendOutcome(targetName, {
+            ok: false,
+            error: callRes.error || `muse_code_http_${callRes.status}`,
+            threadId: null,
+          }).catch(() => {});
+        }
+        lastStatus = callRes.status || 502;
+        lastCode = callRes.rateLimited ? 'muse_token_limited' : (callRes.authError ? 'muse_login_required' : 'muse_code_api_error');
+        lastMsg = callRes.error || `Muse Code API HTTP ${lastStatus}`;
+        nativeAttempts.push({ account: targetName, provider: 'muse', status: lastStatus, reason: lastCode, durationMs: dur });
+        if (res.headersSent) {
+          onComplete?.({
+            status: lastStatus,
+            requestedModel,
+            finalModel: requestedModel,
+            accountName: targetName,
+            durationMs: Date.now() - startedAt,
+            inputTokens: 0,
+            outputTokens: 0,
+            failoverCount: Math.max(0, nativeAttempts.length - 1),
+            failoverReason: lastCode,
+            attempts: nativeAttempts,
+          });
+          return;
+        }
+      } finally {
+        store.endInflight(targetName);
+      }
+    }
+
+    sendError(lastStatus, lastCode, lastMsg);
+    return;
+  }
+
   const { prompt, tools } = buildMusePromptFromApiBody(parsedBody);
   if (!prompt) {
     sendError(400, 'invalid_request_error', 'Request must include a non-empty message/input prompt');
@@ -330,9 +538,6 @@ export async function handleMuseOpenAiRequest(req, res, {
     return;
   }
 
-  const explicitHeader = typeof req.headers?.['x-muse-account'] === 'string'
-    ? req.headers['x-muse-account'].trim().toLowerCase()
-    : '';
   const attempts = [];
   const excluded = new Set();
   const maxAttempts = explicitHeader ? 1 : 2;
@@ -471,6 +676,7 @@ export async function handleMuseOpenAiRequest(req, res, {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
         'X-Muse-Account': chosenAccountName,
+        'X-Muse-Transport': 'browser-bridge',
       });
       res.write(`event: message_start\ndata: ${JSON.stringify({
         type: 'message_start',
@@ -501,7 +707,7 @@ export async function handleMuseOpenAiRequest(req, res, {
       res.write(`event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`);
       res.end();
     } else {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName, 'X-Muse-Transport': 'browser-bridge' });
       res.end(JSON.stringify({
         id: msgId,
         type: 'message',
@@ -553,6 +759,7 @@ export async function handleMuseOpenAiRequest(req, res, {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
         'X-Muse-Account': chosenAccountName,
+        'X-Muse-Transport': 'browser-bridge',
       });
       res.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { ...responseObj, status: 'in_progress', output: [] } })}\n\n`);
       if (cleanText) {
@@ -562,7 +769,7 @@ export async function handleMuseOpenAiRequest(req, res, {
       res.write(`event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: responseObj })}\n\n`);
       res.end();
     } else {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName, 'X-Muse-Transport': 'browser-bridge' });
       res.end(JSON.stringify(responseObj));
     }
   } else {
@@ -582,6 +789,7 @@ export async function handleMuseOpenAiRequest(req, res, {
         'Cache-Control': 'no-cache',
         Connection: 'keep-alive',
         'X-Muse-Account': chosenAccountName,
+        'X-Muse-Transport': 'browser-bridge',
       });
       const firstDelta = { role: 'assistant', ...(cleanText ? { content: cleanText } : { content: null }) };
       if (openaiToolCalls.length > 0) firstDelta.tool_calls = openaiToolCalls;
@@ -608,7 +816,7 @@ export async function handleMuseOpenAiRequest(req, res, {
         content: cleanText || (openaiToolCalls.length > 0 ? null : ''),
         ...(openaiToolCalls.length > 0 ? { tool_calls: openaiToolCalls } : {}),
       };
-      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'X-Muse-Account': chosenAccountName, 'X-Muse-Transport': 'browser-bridge' });
       res.end(JSON.stringify({
         id: chatId,
         object: 'chat.completion',
