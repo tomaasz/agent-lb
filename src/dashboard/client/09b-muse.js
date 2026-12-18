@@ -671,6 +671,9 @@ var museFleetModule = (function () {
     });
   }
 
-  return { loadMuseFleet: loadMuseFleet };
+  return {
+    loadMuseFleet: loadMuseFleet,
+    getLastMuseData: function () { return lastMuseData; },
+  };
 })();
 var loadMuseFleet = museFleetModule.loadMuseFleet;

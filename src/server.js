@@ -3856,6 +3856,7 @@ export function createProxyServer(
         if (provider === "claude") provider = "anthropic";
         if (provider === "openai") provider = "codex";
         if (provider === "gemini" || provider === "google") provider = "agy";
+        if (provider === "muse.ai" || provider === "meta-muse") provider = "muse";
 
         const message =
           typeof body?.message === "string" && body.message.trim()
@@ -3896,6 +3897,132 @@ export function createProxyServer(
             "Content-Type": "application/json",
           });
           res.end(JSON.stringify(agyResult));
+          return;
+        }
+
+        if (provider === "muse") {
+          const museCfg = resolveMuseConfig();
+          if (!museCfg?.enabled) {
+            res.writeHead(503, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                provider: "muse",
+                error: "Muse.ai jest wyłączone w konfiguracji serwera.",
+              }),
+            );
+            return;
+          }
+          const museModel =
+            typeof body?.model === "string" && body.model.trim()
+              ? body.model.trim()
+              : "muse-spark";
+          const startedAt = Date.now();
+          try {
+            const vpnMap = await museVpnGuard.probeAllRegions();
+            let chosenName = targetAccount;
+            if (!chosenName) {
+              const picked = museStore.selectHealthyAccount({ vpnStatusByRegion: vpnMap });
+              if (!picked) {
+                res.writeHead(503, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({
+                    ok: false,
+                    provider: "muse",
+                    model: museModel,
+                    error: "Brak zdrowego konta Muse z aktywną sesją.",
+                    durationMs: Date.now() - startedAt,
+                  }),
+                );
+                return;
+              }
+              chosenName = picked.name;
+            }
+            const internal = museStore.getInternalAccount(chosenName);
+            if (!internal) {
+              res.writeHead(404, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  provider: "muse",
+                  account: chosenName,
+                  model: museModel,
+                  error: `Nie znaleziono konta Muse "${chosenName}".`,
+                }),
+              );
+              return;
+            }
+            if (!internal.enabled) {
+              res.writeHead(409, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  provider: "muse",
+                  account: internal.name,
+                  model: museModel,
+                  error: `Konto Muse "${internal.name}" jest wyłączone.`,
+                }),
+              );
+              return;
+            }
+            if (!internal.hasSession || !internal.sessionBlob) {
+              res.writeHead(409, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  provider: "muse",
+                  account: internal.name,
+                  model: museModel,
+                  error: `Konto Muse "${internal.name}" wymaga zalogowania (noVNC / Import sesji).`,
+                }),
+              );
+              return;
+            }
+            museStore.beginInflight(internal.name);
+            try {
+              const result = await museTransport.sendMessage({
+                account: internal,
+                sessionBlob: internal.sessionBlob,
+                prompt: message,
+                threadId: null,
+                newThread: true,
+                timeoutMs: museCfg.sendTimeoutMs || 120_000,
+                replyWaitMs: Math.max(Number(museCfg.replyWaitMs) || 12_000, 20_000),
+              });
+              await museStore.recordSendOutcome(internal.name, { ...result, threadId: null });
+              const durationMs = Date.now() - startedAt;
+              const rawStatus = result.ok ? 200 : (result.loginRequired ? 409 : (result.tokenLimited ? 429 : (result.status || 502)));
+              const httpStatus = rawStatus === 401 || rawStatus === 403 ? 502 : rawStatus;
+              res.writeHead(httpStatus, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: Boolean(result.ok),
+                  status: rawStatus,
+                  provider: "muse",
+                  account: internal.name,
+                  model: museModel,
+                  reply: result.reply || (result.replyText !== "dispatched" ? result.replyText : null) || null,
+                  error: result.ok ? null : (result.tokenLimitReason || result.error || "muse_send_failed"),
+                  durationMs,
+                }),
+              );
+            } finally {
+              museStore.endInflight(internal.name);
+            }
+          } catch (err) {
+            res.writeHead(502, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                status: 502,
+                provider: "muse",
+                account: targetAccount || null,
+                model: museModel,
+                error: err?.message || "muse_test_chat_failed",
+                durationMs: Date.now() - startedAt,
+              }),
+            );
+          }
           return;
         }
 

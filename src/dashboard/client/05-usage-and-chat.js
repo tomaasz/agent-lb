@@ -1,4 +1,4 @@
-/* global accountTokens:readonly, agyData:readonly, apiCall:readonly, cachedClientKeys:readonly, closeModal:readonly, copyQuickCmd:readonly, copyToClipboard:readonly, currentLang:readonly, currentTheme:readonly, deviceCodePollTimer:writable, doAddApiKey:readonly, doAddClientKey:readonly, doAddImportPath:readonly, doAddOAuth:readonly, doCompleteOAuth:readonly, doCompleteReloginOAuth:readonly, doExportRedactedBackup:readonly, doPullSetup:readonly, doStartDeviceCode:readonly, doStartOAuth:readonly, doStartReloginOAuth:readonly, doSubmitReloginImport:readonly, doSubmitReloginJson:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, getSelectedAddProvider:readonly, lastStatus:readonly, modalKeyVisible:writable, modalStationKey:writable, note:readonly, openAddAccountModal:readonly, openModal:readonly, openWorkstationSetup:readonly, poll:readonly, pollGeneration:readonly, primaryAdminKey:writable, primaryKeyMasked:readonly, registerModalDismissHandler:readonly, resetFleetRoutingDefaults:readonly, restartServer:readonly, saveCachedKeys:readonly, selectReloginTab:readonly, selectSetupTab:readonly, setBtnIconLabel:readonly, setCurrentQuickKey:readonly, setLang:readonly, setQuickTab:readonly, setQuickTool:readonly, setSetupAgylbUserChoice:readonly, setStationRelayPermission:readonly, setTheme:readonly, setupStationPolicies:readonly, stationCanUseAgylb:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, toggleDrain:readonly, updateAddAccountProviderUI:readonly, updateFleetRouting:readonly, updateI18nDOM:readonly, updateModalCommands:readonly, updateQuickCmd:readonly */
+/* global accountTokens:readonly, agyData:readonly, apiCall:readonly, cachedClientKeys:readonly, closeModal:readonly, copyQuickCmd:readonly, copyToClipboard:readonly, currentLang:readonly, currentTheme:readonly, deviceCodePollTimer:writable, doAddApiKey:readonly, doAddClientKey:readonly, doAddImportPath:readonly, doAddOAuth:readonly, doCompleteOAuth:readonly, doCompleteReloginOAuth:readonly, doExportRedactedBackup:readonly, doPullSetup:readonly, doStartDeviceCode:readonly, doStartOAuth:readonly, doStartReloginOAuth:readonly, doSubmitReloginImport:readonly, doSubmitReloginJson:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, getSelectedAddProvider:readonly, lastStatus:readonly, modalKeyVisible:writable, modalStationKey:writable, museFleetModule:readonly, note:readonly, openAddAccountModal:readonly, openModal:readonly, openWorkstationSetup:readonly, poll:readonly, pollGeneration:readonly, primaryAdminKey:writable, primaryKeyMasked:readonly, registerModalDismissHandler:readonly, resetFleetRoutingDefaults:readonly, restartServer:readonly, saveCachedKeys:readonly, selectReloginTab:readonly, selectSetupTab:readonly, setBtnIconLabel:readonly, setCurrentQuickKey:readonly, setLang:readonly, setQuickTab:readonly, setQuickTool:readonly, setSetupAgylbUserChoice:readonly, setStationRelayPermission:readonly, setTheme:readonly, setupStationPolicies:readonly, stationCanUseAgylb:readonly, statusDot:readonly, svgIcon:readonly, t:readonly, toggleDrain:readonly, updateAddAccountProviderUI:readonly, updateFleetRouting:readonly, updateI18nDOM:readonly, updateModalCommands:readonly, updateQuickCmd:readonly */
 /* exported openAccountUsageModal, selectTab, updateTestModelsAndAccounts */
   var bGenericAdd = document.getElementById('btnShowAddAccount');
   if (bGenericAdd) {
@@ -882,6 +882,20 @@
       provEl.value = 'anthropic';
     }
 
+    var museData = (typeof museFleetModule !== 'undefined' && museFleetModule && typeof museFleetModule.getLastMuseData === 'function')
+      ? museFleetModule.getLastMuseData()
+      : null;
+    var museVisible = Boolean(museData && (museData.enabled || (Array.isArray(museData.accounts) && museData.accounts.length > 0)))
+      || testModels.some(function (m) { return m.provider === 'muse'; });
+    var optMuse = document.getElementById('optTestProviderMuse');
+    if (optMuse) {
+      optMuse.hidden = !museVisible;
+      optMuse.disabled = !museVisible;
+    }
+    if (!museVisible && provEl.value === 'muse') {
+      provEl.value = 'anthropic';
+    }
+
     var prov = provEl.value;
     var prevModel = selModel.value;
     var prevAccount = selAccount.value;
@@ -908,6 +922,9 @@
     var models = testModels.filter(function (m) { return m.provider === prov && m.visibility !== 'hide' && m.visibility !== 'hidden'; });
     if (prov === 'grok' && !models.length) {
       models = [{ id: 'grok-4-1-fast-non-reasoning', name: 'grok-4-1-fast-non-reasoning', provider: 'grok' }];
+    }
+    if (prov === 'muse' && !models.length) {
+      models = [{ id: 'muse-spark', name: 'Meta Muse Spark', provider: 'muse' }];
     }
     if (prov === 'agy') {
       var modelNames = {};
@@ -954,6 +971,21 @@
         }
         var label = a.name || a.email || a.id;
         opt.textContent = tags.length ? (label + ' [' + tags.join(', ') + ']') : label;
+        selAccount.appendChild(opt);
+      });
+    } else if (prov === 'muse') {
+      var museAccounts = (museData && Array.isArray(museData.accounts)) ? museData.accounts : [];
+      museAccounts.forEach(function (a) {
+        var opt = document.createElement('option');
+        opt.value = a.name;
+        var tags = [];
+        if (a.enabled === false || a.state === 'disabled') tags.push(currentLang === 'pl' ? 'wyłączone' : 'disabled');
+        else if (a.state === 'token_limited') tags.push(currentLang === 'pl' ? 'Limit' : 'Limit');
+        else if (a.state === 'awaiting_approval' || a.awaitingApproval) tags.push(currentLang === 'pl' ? 'Zatwierdzenie' : 'Approval');
+        else if (a.state === 'login_required' || !a.hasSession) tags.push(currentLang === 'pl' ? 'Logowanie' : 'Login');
+        else if (a.usage && typeof a.usage.weeklyUsedPct === 'number') tags.push(a.usage.weeklyUsedPct + '%');
+        if (a.email) tags.push(a.email);
+        opt.textContent = tags.length ? (a.name + ' [' + tags.join(' · ') + ']') : a.name;
         selAccount.appendChild(opt);
       });
     } else {
@@ -1165,7 +1197,10 @@
     ta.value = '';
     ta.disabled = true;
     btnSend.disabled = true;
-    statusEl.textContent = (currentLang === 'pl' ? 'Łączenie z upstreamem (' : 'Connecting to upstream (') + (prov === 'codex' ? 'Codex' : prov === 'agy' ? 'AGY / Gemini' : 'Claude') + ')...';
+    var provLabel = prov === 'codex'
+      ? 'Codex'
+      : (prov === 'agy' ? 'AGY / Gemini' : (prov === 'grok' ? 'Grok' : (prov === 'muse' ? 'Muse.ai' : 'Claude')));
+    statusEl.textContent = (currentLang === 'pl' ? 'Łączenie z upstreamem (' : 'Connecting to upstream (') + provLabel + ')...';
 
     apiCall('/api/test/chat', 'POST', {
       provider: prov,

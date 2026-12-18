@@ -10,7 +10,7 @@ const MAX_STALE_MS = 15 * 60_000;
 const RETRY_MS = 30_000;
 const TIMEOUT_MS = 10_000;
 const VERSION = /^\d{1,3}\.\d{1,3}\.\d{1,3}(?:-[a-zA-Z0-9.-]{1,40})?$/;
-export const DEFAULT_CODEX_MODEL_CLIENT_VERSION = '0.165.0';
+export const DEFAULT_CODEX_MODEL_CLIENT_VERSION = '0.178.0';
 
 export function codexModelClientVersion(req, query, config) {
   const agentVersion = /codex_cli_rs\/(\d+\.\d+\.\d+)/.exec(req.headers['user-agent'] || '')?.[1];
