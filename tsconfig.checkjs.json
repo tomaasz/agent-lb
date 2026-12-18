@@ -38,6 +38,8 @@
     "src/muse-transport.js",
     "src/muse-transport-http.js",
     "src/muse-akta-sync.js",
+    "src/muse-openai-adapter.js",
+    "src/muse-session-import.js",
     "src/control-muse.js"
   ]
 }

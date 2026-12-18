@@ -488,7 +488,8 @@ async function handleSend(body) {
       await hydrateSessionIntoContext(ctx, body.sessionBlob);
       const page = ctx.pages()[0] || await ctx.newPage();
       const baseClean = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '');
-      const targetUrl = body.threadId
+      const wantsNewThread = Boolean(body.newThread);
+      const targetUrl = !wantsNewThread && body.threadId
         ? `${baseClean}/chat/${encodeURIComponent(body.threadId)}`
         : `${baseClean}/`;
 
@@ -496,6 +497,15 @@ async function handleSend(body) {
       // Wait for WebSocket hydration so Muse Connected & [role="log"] are live BEFORE touching composer!
       await waitForMuseChatHydration(page, 18000);
       await page.waitForTimeout(1000);
+      if (wantsNewThread) {
+        const newChatBtn = page.locator(
+          'button[aria-label="New chat"], button[aria-label="Nowy czat"], button[aria-label*="New chat"], button[aria-label*="Nowy czat"]',
+        ).first();
+        if (await newChatBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
+          await newChatBtn.click().catch(() => {});
+          await page.waitForTimeout(1200);
+        }
+      }
 
       const initialPageText = await getCleanVisibleText(page, 6000);
       if (looksLikeLoginRequired(page.url(), initialPageText)) {

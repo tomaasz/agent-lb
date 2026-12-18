@@ -22,6 +22,7 @@ import { MuseVpnGuard } from "./muse-vpn-guard.js";
 import { MuseAccountStore } from "./muse-accounts.js";
 import { createMuseTransport } from "./muse-transport.js";
 import { createMuseControlHandler, isClientKeyAllowedForMuse, isMuseAgentAllowedPath } from "./control-muse.js";
+import { isMuseModelName, MUSE_OPENAI_MODELS, handleMuseOpenAiRequest } from "./muse-openai-adapter.js";
 import { computeFleetCapacity } from "./fleet-capacity.js";
 import { createMcpHandler, MAX_MCP_BODY_BYTES } from "./mcp-server.js";
 import { buildT3CodeUsageResponse } from "./t3code-usage.js";
@@ -1528,6 +1529,12 @@ export function createProxyServer(
             id: g.id, name: g.name, display_name: g.name, description: g.name,
             provider: 'agy', context_window: AGY_CONTEXT_WINDOW, max_tokens: AGY_MAX_TOKENS,
           });
+        }
+        const liveMuseCfg = resolveMuseConfig();
+        if (liveMuseCfg?.enabled && museStore.listPublic().some((a) => a.enabled && a.hasSession)) {
+          for (const mm of MUSE_OPENAI_MODELS) {
+            listedModels.push({ ...mm });
+          }
         }
         const defaultReasoningLevels = [
           {
@@ -6142,6 +6149,12 @@ export function createProxyServer(
     toolDedupe,
     drainState,
     agyFactory: ensureAgyIfEnabled,
+    museFactory: () => ({
+      getMuseConfig: () => resolveMuseConfig(),
+      store: museStore,
+      vpnGuard: museVpnGuard,
+      transport: museTransport,
+    }),
     hostResolver,
     requestInspector,
     analyticsStore,
@@ -6242,6 +6255,12 @@ export function createProxyServer(
       clientUsage,
       dimensionUsage,
       agyFactory: ensureAgyIfEnabled,
+      museFactory: () => ({
+        getMuseConfig: () => resolveMuseConfig(),
+        store: museStore,
+        vpnGuard: museVpnGuard,
+        transport: museTransport,
+      }),
       drainState,
       relayUpgrade: (req, socket, head, target, sxArg, opts) =>
         relayUpgrade(req, socket, head, target, sxArg, {
@@ -6363,6 +6382,7 @@ export function createProxyRequestListener({
   toolDedupe: injectedToolDedupe = null,
   drainState = null,
   agyFactory = null,
+  museFactory = null,
   requestInspector = null,
   analyticsStore = null,
   hostResolver: injectedHostResolver = null,
@@ -7047,6 +7067,88 @@ export function createProxyRequestListener({
                 status,
                 model,
                 sessionId: entry.sessionId,
+                pinned: pinnedIndex != null,
+                client,
+              });
+            }
+          }
+          return;
+        }
+      }
+
+      if (isMuseModelName(model)) {
+        if (entry?.allowedProviders?.length && !entry.allowedProviders.includes('muse')) {
+          denyClientPolicy(res, { status: 403, error: 'Muse provider is not allowed for this key' });
+          return;
+        }
+        const museReqPath = (req.url || "").split("?")[0];
+        if (
+          req.method === "POST" &&
+          (museReqPath === "/v1/chat/completions" ||
+            museReqPath === "/v1/responses" ||
+            museReqPath === "/v1/messages")
+        ) {
+          let status = 502;
+          let museAccountUsed = "Muse";
+          drainTracker.activeRequests++;
+          try {
+            const muse = museFactory?.();
+            await handleMuseOpenAiRequest(req, res, {
+              body,
+              model,
+              pathname: museReqPath,
+              getMuseConfig: () => muse?.getMuseConfig?.() || null,
+              getMuseStore: () => muse?.store || null,
+              getMuseVpnGuard: () => muse?.vpnGuard || null,
+              getMuseTransport: () => muse?.transport || null,
+              onComplete: (museMeta) => {
+                museAccountUsed = museMeta.accountName || "Muse";
+                if (museMeta.inputTokens || museMeta.outputTokens) {
+                  usageRecorder.onUsage(museMeta.inputTokens || 0, museMeta.outputTokens || 0, 0, 0);
+                }
+                emitObservability({
+                  reqId: `req-${reqId}`,
+                  method: req.method,
+                  path: req.url,
+                  client,
+                  project: projectDim,
+                  sessionIdPrefix: sessionId ? String(sessionId).slice(0, 12) : null,
+                  provider: "muse",
+                  requestedModel: museMeta.requestedModel ?? model,
+                  finalModel: museMeta.finalModel ?? model,
+                  account: museMeta.accountName || "Muse",
+                  accountId: museMeta.accountName || null,
+                  status: museMeta.status || 502,
+                  ttftMs: museMeta.durationMs ?? null,
+                  durationMs:
+                    museMeta.durationMs ??
+                    Math.max(0, Math.round(performance.now() - reqStartedMs)),
+                  inputTokens: museMeta.inputTokens || 0,
+                  outputTokens: museMeta.outputTokens || 0,
+                  cacheReadTokens: 0,
+                  cacheCreationTokens: 0,
+                  failoverCount: museMeta.failoverCount || 0,
+                  cacheBreak: Boolean((museMeta.failoverCount || 0) > 0 || museMeta.failoverReason),
+                  failoverReason: museMeta.failoverReason || null,
+                  routingReason: "muse",
+                  attempts: museMeta.attempts || [],
+                });
+              },
+            });
+            status = res.statusCode || 200;
+          } finally {
+            drainTracker.activeRequests = Math.max(0, drainTracker.activeRequests - 1);
+            drainTracker._notifyIdle?.();
+            const open = openEntry;
+            openEntry = null;
+            if (open && !hideActivity) {
+              hooks.onRequestEnd?.(open.reqId, {
+                method: req.method,
+                path: req.url,
+                account: museAccountUsed,
+                status,
+                model,
+                sessionId: open.sessionId,
                 pinned: pinnedIndex != null,
                 client,
               });

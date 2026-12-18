@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "AgentLB Muse Session Exporter",
+  "version": "1.0.0",
+  "description": "Eksportuje wyłącznie cookies sesji muse.ai / auth.meta.com do AgentLB (szyfrowane AES-256-GCM).",
+  "permissions": [
+    "cookies",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*.muse.ai/*",
+    "https://*.auth.meta.com/*",
+    "https://*.meta.ai/*",
+    "http://100.*/*",
+    "http://127.0.0.1/*",
+    "http://192.168.*/*",
+    "http://10.*/*"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "AgentLB Muse Session Exporter"
+  }
+}

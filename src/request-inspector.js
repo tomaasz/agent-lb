@@ -5,7 +5,7 @@ export const DEFAULT_MAX_PENDING_BYTES = 256 * 1024;
 export const DEFAULT_MAX_BACKPRESSURE_STRIKES = 3;
 export const MAX_ATTEMPTS = 8;
 
-const ALLOWED_PROVIDERS = new Set(['anthropic', 'codex', 'agy', 'unknown']);
+const ALLOWED_PROVIDERS = new Set(['anthropic', 'codex', 'agy', 'grok', 'byok', 'muse', 'unknown']);
 const STATUS_CLASS_RE = /^[2-5]xx$/;
 const STATUS_CODE_RE = /^\d{3}$/;
 

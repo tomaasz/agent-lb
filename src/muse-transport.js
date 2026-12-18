@@ -147,11 +147,12 @@ export class BrowserBridgeTransport {
    *   sessionBlob: any,
    *   prompt: string,
    *   threadId?: string | null,
+   *   newThread?: boolean,
    *   timeoutMs?: number,
    *   replyWaitMs?: number,
    * }} params
    */
-  async sendMessage({ account, sessionBlob, prompt, threadId = null, timeoutMs = undefined, replyWaitMs = undefined }) {
+  async sendMessage({ account, sessionBlob, prompt, threadId = null, newThread = false, timeoutMs = undefined, replyWaitMs = undefined }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
     const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
@@ -170,7 +171,8 @@ export class BrowserBridgeTransport {
         bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
         timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
-        threadId: threadId || account.defaultThreadId || null,
+        threadId: newThread ? null : (threadId || account.defaultThreadId || null),
+        newThread: Boolean(newThread),
         exchangeDir: account.exchangeDir || null,
         autoApproveDriveTools: Boolean(account.autoApproveDriveTools),
         knownWeeklyUsedPct: typeof account.usage?.weeklyUsedPct === 'number' ? account.usage.weeklyUsedPct : null,

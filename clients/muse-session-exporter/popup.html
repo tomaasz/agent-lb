@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <title>AgentLB Muse Session Exporter</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 12px;
+      background: #0d1117;
+      color: #e6edf3;
+      font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: #58a6ff;
+    }
+    label {
+      display: block;
+      margin: 8px 0 3px;
+      font-size: 11px;
+      color: #8b949e;
+    }
+    input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #30363d;
+      background: #161b22;
+      color: #e6edf3;
+      font-size: 12px;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+    }
+    button {
+      flex: 1;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid #30363d;
+      background: #21262d;
+      color: #e6edf3;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: #238636;
+      border-color: #2ea043;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .chk {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: #c9d1d9;
+    }
+    .chk input { width: auto; }
+    #status {
+      margin-top: 10px;
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #8b949e;
+    }
+    #status.ok { color: #3fb950; }
+    #status.err { color: #f85149; }
+  </style>
+</head>
+<body>
+  <h1>AgentLB · Muse Session</h1>
+  <div id="cookieSummary" style="font-size:12px;color:#8b949e;">Sprawdzanie cookies muse.ai…</div>
+
+  <label for="serverUrl">Adres AgentLB (np. http://100.87.39.48:3456)</label>
+  <input id="serverUrl" type="text" placeholder="http://100.87.39.48:3456" />
+
+  <label for="apiKey">Klucz admina AgentLB (x-api-key)</label>
+  <input id="apiKey" type="password" placeholder="opcjonalnie do 1-klik wysyłki" />
+
+  <label for="accountName">Nazwa konta Muse (np. muse-9)</label>
+  <input id="accountName" type="text" placeholder="muse-9" />
+
+  <label class="chk">
+    <input id="verifyCheck" type="checkbox" checked />
+    Zweryfikuj sesję, limity i Google Drive po wysłaniu
+  </label>
+
+  <div class="row">
+    <button id="btnCopy" type="button">Kopiuj JSON</button>
+    <button id="btnPush" type="button" class="primary">Wyślij do AgentLB</button>
+  </div>
+
+  <div id="status"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

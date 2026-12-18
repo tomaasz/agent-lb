@@ -489,6 +489,40 @@ var museFleetModule = (function () {
           actions.appendChild(selEgress);
         }
 
+        var btnImport = el('button', 'btn btn-xs', t('museImportSessionBtn'));
+        btnImport.type = 'button';
+        btnImport.addEventListener('click', function () {
+          var raw = window.prompt(t('museImportSessionPrompt').replace('{name}', acc.name), '');
+          if (raw === null || !raw.trim()) return;
+          var parsed;
+          try {
+            parsed = JSON.parse(raw.trim());
+          } catch {
+            note('Invalid JSON payload', true);
+            return;
+          }
+          btnImport.disabled = true;
+          var payload = Array.isArray(parsed)
+            ? { cookies: parsed, verify: true }
+            : Object.assign({ verify: true }, parsed);
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/import-session', 'POST', payload)
+            .then(function (r) {
+              btnImport.disabled = false;
+              if (r && r.ok) {
+                var cnt = (r.imported && r.imported.cookieCount) ? r.imported.cookieCount : '?';
+                note(t('museImportSessionOk').replace('{name}', acc.name).replace('{count}', String(cnt)));
+                loadMuseFleet();
+              } else {
+                note((r && r.error) || 'Session import failed', true);
+              }
+            })
+            .catch(function (err) {
+              btnImport.disabled = false;
+              note((err && err.message) || 'Session import failed', true);
+            });
+        });
+        actions.appendChild(btnImport);
+
         var btnEmail = el('button', 'btn btn-xs muse-admin-only', t('museEmailEditBtn'));
         btnEmail.type = 'button';
         btnEmail.addEventListener('click', function () {

@@ -21,6 +21,7 @@ import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-gu
 import { normalizeMuseAccountName } from './muse-accounts.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
+import { normalizeImportedMuseSession } from './muse-session-import.js';
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -680,6 +681,67 @@ export function createMuseControlHandler({
         sendJson(res, 200, { ok: true, account: updated });
       } catch (err) {
         sendJson(res, 502, { ok: false, error: err?.message || 'login_session_action_failed' });
+      }
+      return true;
+    }
+
+    // 3b. Direct Browser Session Import (Admin or Operator ONLY — strictly 403 for client keys!)
+    const importSessionMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/import-session$/);
+    if (req.method === 'POST' && importSessionMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session import' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(importSessionMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const existing = store.getInternalAccount(name);
+      if (!existing) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+      let body;
+      try {
+        body = await parseJsonObject(req, 512 * 1024);
+      } catch (err) {
+        const tooLarge = err?.message === 'body too large';
+        sendJson(res, tooLarge ? 413 : 400, { ok: false, error: tooLarge ? 'session payload too large' : err.message });
+        return true;
+      }
+      let normalized;
+      try {
+        const rawSource = body.sessionBlob ?? body.cookies ?? body.storageState ?? body;
+        normalized = normalizeImportedMuseSession(rawSource);
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid session payload' });
+        return true;
+      }
+      try {
+        const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : undefined;
+        let updated = await store.saveSession(name, normalized.sessionBlob, { email });
+        let probe = null;
+        if (body.verify === true) {
+          const probeOut = await executeProbe(name, { includeUsage: true });
+          if (probeOut.body?.account) updated = probeOut.body.account;
+          probe = probeOut.body?.probe || { state: probeOut.body?.error || 'error' };
+        }
+        sendJson(res, 200, {
+          ok: true,
+          account: updated,
+          imported: {
+            cookieCount: normalized.cookieCount,
+            museCookieCount: normalized.museCookieCount,
+            strippedOtherDomains: normalized.strippedOtherDomains,
+            domains: normalized.domains,
+          },
+          ...(probe ? { probe } : {}),
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'session_import_failed' });
       }
       return true;
     }
