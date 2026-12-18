@@ -3968,7 +3968,7 @@ export function createProxyServer(
               );
               return;
             }
-            if (!internal.hasSession || !internal.sessionBlob) {
+            if (!internal.sessionBlob) {
               res.writeHead(409, { "Content-Type": "application/json" });
               res.end(
                 JSON.stringify({

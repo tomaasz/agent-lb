@@ -204,6 +204,17 @@ describe('Muse OpenAI / Anthropic /v1 gateway adapter', () => {
       assert.equal(json4.content[0].type, 'tool_use');
       assert.equal(json4.content[0].name, 'get_weather');
       assert.deepEqual(json4.content[0].input, { city: 'Krakow' });
+
+      // 5. Explicit X-Muse-Account header works against internal account (which has sessionBlob, not hasSession)
+      const res5 = createMockRes();
+      await handleMuseOpenAiRequest({ headers: { 'x-muse-account': 'muse-2' } }, res5, {
+        ...baseOpts,
+        body: { model: 'muse-spark', messages: [{ role: 'user', content: 'Explicit ping' }] },
+        model: 'muse-spark',
+        pathname: '/v1/chat/completions',
+      });
+      assert.equal(res5.statusCode, 200);
+      assert.equal(res5.headers['X-Muse-Account'], 'muse-2');
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(keyDir, { recursive: true, force: true });

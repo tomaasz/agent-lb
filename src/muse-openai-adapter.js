@@ -354,7 +354,7 @@ export async function handleMuseOpenAiRequest(req, res, {
         sendError(409, 'muse_account_disabled', `Muse account "${explicitHeader}" is disabled`);
         return;
       }
-      if (!explicitInternal.hasSession || !explicitInternal.sessionBlob) {
+      if (!explicitInternal.sessionBlob) {
         sendError(409, 'muse_login_required', `Muse account "${explicitHeader}" requires guided login`);
         return;
       }
