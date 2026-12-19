@@ -84,6 +84,14 @@ describe('Muse browser session import', () => {
       /No muse\.ai session cookies/i,
     );
     assert.throws(() => normalizeImportedMuseSession('not-json'), /valid JSON/i);
+    assert.throws(
+      () => normalizeImportedMuseSession([{ name: 'evil', value: 'x', domain: 'agentlb.gotova.pl/.muse.ai' }]),
+      /No muse\.ai session cookies/i,
+    );
+    const cleanedPath = normalizeImportedMuseSession([
+      { name: 'hatch_sess', value: 'ok', domain: '.muse.ai', path: '/chat?evil=1#frag' },
+    ]);
+    assert.equal(cleanedPath.sessionBlob.cookies[0].path, '/');
   });
 
   it('enforces admin/operator RBAC on POST /api/muse/accounts/:name/import-session and supports verify=true', async () => {

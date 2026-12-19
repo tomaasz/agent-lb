@@ -744,6 +744,40 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       assert.equal(revJson.ok, true);
       assert.equal(revJson.account, 'anna@example.com');
       assert.equal(revJson.password, secretPwd);
+
+      // POST /export-session: strictly admin-only (403 for operator, viewer, station key)
+      await env.museStore.saveSession('anna@example.com', {
+        cookies: [
+          { name: 'hatch_sess', value: 'muse-cookie-secret', domain: '.muse.ai', path: '/', httpOnly: true, secure: true, sameSite: 'Lax' },
+          { name: 'evil_third_party', value: 'must-strip', domain: '.evil.example', path: '/', secure: true, sameSite: 'Lax' },
+        ],
+      });
+      for (const headers of [
+        { cookie: env.opCookie, 'content-type': 'application/json' },
+        { cookie: env.viewerCookie, 'content-type': 'application/json' },
+        { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+      ]) {
+        const rExpDeny = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/export-session`, {
+          method: 'POST',
+          headers,
+          body: '{}',
+        });
+        assert.equal(rExpDeny.status, 403);
+      }
+
+      const rExpAdmin = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/export-session`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rExpAdmin.status, 200);
+      assert.equal(rExpAdmin.headers.get('cache-control'), 'no-store');
+      const expJson = await rExpAdmin.json();
+      assert.equal(expJson.ok, true);
+      assert.equal(expJson.baseUrl, 'https://muse.ai');
+      assert.equal(expJson.cookies.length, 1);
+      assert.equal(expJson.cookies[0].name, 'hatch_sess');
+      assert.equal(expJson.cookies[0].value, 'muse-cookie-secret');
     } finally {
       await env.close();
     }

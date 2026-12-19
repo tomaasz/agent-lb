@@ -1,23 +1,39 @@
 {
   "manifest_version": 3,
-  "name": "AgentLB Muse Session Exporter",
-  "version": "1.0.0",
-  "description": "Eksportuje wyłącznie cookies sesji muse.ai / auth.meta.com do AgentLB (szyfrowane AES-256-GCM).",
+  "name": "AgentLB Muse Session Bridge",
+  "version": "2.0.0",
+  "description": "Mostek sesji muse.ai dla AgentLB: zapis sesji bez noVNC oraz otwieranie wybranego konta Muse w zwykłej karcie przeglądarki.",
   "permissions": [
     "cookies",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "host_permissions": [
     "https://*.muse.ai/*",
     "https://*.auth.meta.com/*",
     "https://*.meta.ai/*",
-    "http://100.*/*",
+    "https://agentlb.gotova.pl/*",
+    "http://100.87.39.48/*",
     "http://127.0.0.1/*",
-    "http://192.168.*/*",
-    "http://10.*/*"
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://agentlb.gotova.pl/*",
+        "http://100.87.39.48/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    }
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "AgentLB Muse Session Exporter"
+    "default_title": "AgentLB Muse Session Bridge"
   }
 }

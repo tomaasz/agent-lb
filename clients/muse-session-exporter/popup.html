@@ -2,10 +2,10 @@
 <html lang="pl">
 <head>
   <meta charset="utf-8" />
-  <title>AgentLB Muse Session Exporter</title>
+  <title>AgentLB Muse Session Bridge</title>
   <style>
     body {
-      width: 320px;
+      width: 340px;
       margin: 0;
       padding: 12px;
       background: #0d1117;
@@ -13,17 +13,31 @@
       font: 13px/1.4 system-ui, -apple-system, sans-serif;
     }
     h1 {
-      margin: 0 0 8px;
+      margin: 0 0 6px;
       font-size: 14px;
       color: #58a6ff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
     }
+    .ver { font-size: 11px; color: #8b949e; font-weight: 400; }
+    .pill {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      margin-bottom: 8px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      color: #8b949e;
+    }
+    .pill.ok { color: #3fb950; border-color: #238636; }
     label {
       display: block;
       margin: 8px 0 3px;
       font-size: 11px;
       color: #8b949e;
     }
-    input {
+    input, select {
       width: 100%;
       box-sizing: border-box;
       padding: 6px 8px;
@@ -40,7 +54,7 @@
     }
     button {
       flex: 1;
-      padding: 7px 10px;
+      padding: 7px 8px;
       border-radius: 6px;
       border: 1px solid #30363d;
       background: #21262d;
@@ -52,6 +66,10 @@
     button.primary {
       background: #238636;
       border-color: #2ea043;
+    }
+    button.accent {
+      background: #1f6feb;
+      border-color: #388bfd;
     }
     button:disabled {
       opacity: 0.5;
@@ -66,6 +84,8 @@
       color: #c9d1d9;
     }
     .chk input { width: auto; }
+    details { margin-top: 8px; }
+    summary { font-size: 11px; color: #8b949e; cursor: pointer; }
     #status {
       margin-top: 10px;
       font-size: 12px;
@@ -78,17 +98,13 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Session</h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.0</span></h1>
+  <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
   <div id="cookieSummary" style="font-size:12px;color:#8b949e;">Sprawdzanie cookies muse.ai…</div>
 
-  <label for="serverUrl">Adres AgentLB (np. http://100.87.39.48:3456)</label>
-  <input id="serverUrl" type="text" placeholder="http://100.87.39.48:3456" />
-
-  <label for="apiKey">Klucz admina AgentLB (x-api-key)</label>
-  <input id="apiKey" type="password" placeholder="opcjonalnie do 1-klik wysyłki" />
-
-  <label for="accountName">Nazwa / login konta Muse (np. jan@gmail.com)</label>
-  <input id="accountName" type="text" placeholder="jan@gmail.com" />
+  <label for="accountSelect">Konto Muse</label>
+  <select id="accountSelect" style="display:none;"></select>
+  <input id="accountName" type="text" placeholder="jan@gmail.com lub muse-1" style="margin-top:4px;" />
 
   <label class="chk">
     <input id="verifyCheck" type="checkbox" checked />
@@ -96,9 +112,22 @@
   </label>
 
   <div class="row">
-    <button id="btnCopy" type="button">Kopiuj JSON</button>
-    <button id="btnPush" type="button" class="primary">Wyślij do AgentLB</button>
+    <button id="btnPush" type="button" class="primary">Wyślij sesję</button>
+    <button id="btnOpen" type="button" class="accent">Otwórz w karcie</button>
   </div>
+  <div class="row">
+    <button id="btnCopy" type="button">Kopiuj JSON</button>
+    <button id="btnRefresh" type="button">Odśwież listę</button>
+  </div>
+
+  <details id="manualCfg">
+    <summary>Połączenie ręczne (gdy brak otwartej karty AgentLB)</summary>
+    <label for="serverUrl">Adres AgentLB</label>
+    <input id="serverUrl" type="text" placeholder="https://agentlb.gotova.pl" />
+
+    <label for="apiKey">Klucz admina AgentLB (x-api-key)</label>
+    <input id="apiKey" type="password" placeholder="wymagane tylko bez otwartej karty AgentLB" />
+  </details>
 
   <div id="status"></div>
   <script src="popup.js"></script>

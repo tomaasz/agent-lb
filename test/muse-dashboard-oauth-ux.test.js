@@ -443,3 +443,130 @@ test("Muse card supports copyable login, on-demand masked password reveal copy, 
   );
   assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("nowy@example.com")), true);
 });
+
+test("Dashboard extension bridge renders Open in tab & Save from browser buttons and exchanges messages on same origin", async () => {
+  const apiCalls = [];
+  const winListeners = new Map();
+  const postedToBridge = [];
+
+  const i18nSrc = fs.readFileSync(path.join(ROOT, "src/dashboard/client/01-i18n.js"), "utf8");
+  const museSrc = fs.readFileSync(path.join(ROOT, "src/dashboard/client/09b-muse.js"), "utf8");
+  const nodesById = {
+    museFleetSection: createMockElement("section"),
+    listMuse: createMockElement("div"),
+    museVpnPills: createMockElement("div"),
+    countMuse: createMockElement("span"),
+    museLoginBanner: createMockElement("div"),
+  };
+  const notes = [];
+
+  const sandbox = {
+    URL, Date, Math, Number, String, Boolean, Array, Object, JSON, Promise, encodeURIComponent,
+    setTimeout(fn) { return fn; },
+    clearTimeout() {},
+    localStorage: { getItem(k) { return k === "agentlb_lang" ? "pl" : null; }, setItem() {} },
+    document: {
+      documentElement: { setAttribute() {}, lang: "pl", dataset: { agentlbMuseExt: "2.0.0" } },
+      getElementById(id) { return nodesById[id] || null; },
+      querySelectorAll() { return []; },
+      createElement(tag) { return createMockElement(tag); },
+    },
+    window: null,
+    navigator: {},
+    dashboardAuthed: true,
+    el(tag, cls, text) {
+      const node = createMockElement(tag);
+      if (cls) {
+        node.className = cls;
+        for (const c of String(cls).split(/\s+/).filter(Boolean)) node.classList.add(c);
+      }
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    },
+    note(kind, text) { notes.push({ kind, text }); },
+    copyToClipboard() {},
+    apiCall(url, method, body) {
+      apiCalls.push({ url, method, body });
+      if (url === "/agent-lb/api/muse/accounts") {
+        return Promise.resolve({
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            { name: "jan@gmail.com", email: "jan@gmail.com", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+          ],
+        });
+      }
+      if (url.endsWith("/export-session")) {
+        return Promise.resolve({
+          ok: true,
+          account: "jan@gmail.com",
+          baseUrl: "https://muse.ai",
+          cookies: [{ name: "hatch_sess", value: "tok123", domain: ".muse.ai", path: "/", httpOnly: true, secure: true, sameSite: "Lax" }],
+        });
+      }
+      if (url.endsWith("/import-session")) {
+        return Promise.resolve({ ok: true, imported: { cookieCount: 2 } });
+      }
+      return Promise.resolve({ ok: true });
+    },
+    registerDashboardHook() {},
+    loadTestModels() {},
+  };
+
+  const mockWin = {
+    location: { origin: "https://agentlb.gotova.pl" },
+    prompt() { return null; },
+    confirm() { return true; },
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    postMessage(data, targetOrigin) {
+      postedToBridge.push({ data, targetOrigin });
+      if (data?.channel !== "agentlb-muse-ext-req") return;
+      const result = data.action === "open_session"
+        ? { ok: true, appliedCount: data.cookies.length, url: data.baseUrl }
+        : { ok: true, museCookieCount: 1, cookieCount: 2, cookies: [{ name: "hatch_sess", value: "fresh", domain: ".muse.ai", path: "/", secure: true, httpOnly: true, sameSite: "Lax" }] };
+      for (const fn of winListeners.get("message") || []) {
+        fn({
+          source: mockWin,
+          origin: "https://agentlb.gotova.pl",
+          data: { channel: "agentlb-muse-ext-res", reqId: data.reqId, result },
+        });
+      }
+    },
+  };
+  sandbox.window = mockWin;
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${i18nSrc}\n${museSrc}\nthis.__museFleetModule = museFleetModule;`, sandbox);
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const btnOpen = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Otwórz w karcie")[0];
+  const btnSave = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Zapisz z przeglądarki")[0];
+  assert.ok(btnOpen && btnOpen.classList.contains("muse-admin-only"), "expected admin-only Open in tab button");
+  assert.ok(btnSave, "expected Save from browser button");
+
+  btnOpen.click();
+  await flushMicrotasks();
+  assert.equal(postedToBridge.some((m) => m.data.action === "open_session" && m.targetOrigin === "https://agentlb.gotova.pl"), true);
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Otwarto jan@gmail.com")), true);
+
+  btnSave.click();
+  await flushMicrotasks();
+  assert.equal(apiCalls.some((c) => c.url.endsWith("/import-session") && c.body?.verify === true), true);
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Zaimportowano sesję")), true);
+
+  // Manifest includes https://agentlb.gotova.pl/* and MV3 service worker + bridge content script, with valid Chrome match patterns only
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "clients/muse-session-exporter/manifest.json"), "utf8"));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.host_permissions.includes("https://agentlb.gotova.pl/*"), true);
+  assert.equal(manifest.background?.service_worker, "background.js");
+  assert.equal(manifest.content_scripts?.[0]?.js?.includes("content-bridge.js"), true);
+  for (const pat of [...(manifest.host_permissions || []), ...(manifest.content_scripts?.[0]?.matches || [])]) {
+    assert.equal(/https?:\/\/[^/]+\*[^/]*\//.test(pat), false, `invalid mid-host wildcard in MV3 match pattern: ${pat}`);
+  }
+});

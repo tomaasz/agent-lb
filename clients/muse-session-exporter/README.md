@@ -1,15 +1,17 @@
-# AgentLB Muse Session Exporter (Chrome / Edge MV3)
+# AgentLB Muse Session Bridge (Chrome / Edge MV3 v2.0)
 
-Lekkie, bez-zależnościowe rozszerzenie Chrome/Edge do **15-sekundowego** importu sesji z własnej przeglądarki do `AgentLB` (bez problemów z Google OAuth w noVNC).
+Lekki mostek Chrome/Edge do bezproblemowej pracy z kontami **Meta Muse** z poziomu dashboardu `AgentLB` (`https://agentlb.gotova.pl` lub LAN/Tailscale):
+- **Zero wpisywania adresu ani klucza admina**, gdy masz otwarty zalogowany panel AgentLB w przeglądarce.
+- **Zapisz z przeglądarki** (1 klik w dashboardzie lub w popupie wtyczki) — zapisuje sesję `muse.ai` bez noVNC.
+- **Otwórz w karcie** (1 klik w dashboardzie lub w popupie wtyczki, tylko admin) — pobiera zapisaną sesję wybranego konta z AgentLB, podmienia cookies `muse.ai` w bieżącym profilu przeglądarki i otwiera zwykłą kartę `https://muse.ai`.
 
 ## Bezpieczeństwo
-- Odczytuje **wyłącznie** cookies z domen `muse.ai`, `auth.meta.com` i `meta.ai` (w tym `httpOnly` `hatch_sess` / `hatch_vml`).
-- Brak skryptów w tle, brak telemetrii, brak zewnętrznych serwerów — wysyła wyłącznie na Twój prywatny adres AgentLB (Tailscale/LAN), gdzie sesja jest natychmiast szyfrowana `AES-256-GCM`.
+- Odczytuje i zapisuje **wyłącznie** cookies domen `muse.ai`, `auth.meta.com` i `meta.ai`.
+- Mostek aktywuje się wyłącznie na autoryzowanej stronie dashboardu AgentLB (`https://agentlb.gotova.pl` oraz lokalne/Tailscale adresy zawierające panel AgentLB).
+- Eksport sesji z AgentLB wymaga roli **administratora** (`POST /api/muse/accounts/:name/export-session`, `403` dla operatorów, viewerów i kluczy stacji).
 
-## Instalacja (Chrome / Edge / Brave)
-1. Otwórz `chrome://extensions` (lub `edge://extensions`) i włącz **Tryb programisty** (*Developer mode*).
-2. Kliknij **Załaduj rozpakowane** (*Load unpacked*) i wskaż katalog `clients/muse-session-exporter`.
-3. Zaloguj się normalnie na `https://muse.ai` (w osobnym profilu przeglądarki per konto Muse) i podłącz Google Drive.
-4. Kliknij ikonę rozszerzenia:
-   - **Kopiuj JSON** → wklej w dashboardzie AgentLB przy koncie `muse-N` przyciskiem **Import sesji**, ALBO
-   - wpisz adres AgentLB (`http://100.87.39.48:3456`), klucz admina i nazwę konta (`muse-N`) i kliknij **Wyślij do AgentLB**.
+## Instalacja / aktualizacja (Chrome / Edge / Brave)
+1. Pobierz folder `clients/muse-session-exporter` z serwera (np. PowerShell: `scp -r tomaasz@100.87.39.48:agent-lb/clients/muse-session-exporter $HOME`).
+2. Otwórz `chrome://extensions` (lub `edge://extensions`) i włącz **Tryb programisty** (*Developer mode*).
+3. Przy pierwszej instalacji kliknij **Załaduj rozpakowane** (*Load unpacked*) i wskaż folder `muse-session-exporter`; przy aktualizacji kliknij ikonę odświeżenia (`↻`) przy wtyczce.
+4. Odśwież kartę `https://agentlb.gotova.pl` — na kartach kont Muse pojawią się przyciski **Zapisz z przeglądarki** oraz **Otwórz w karcie**.

@@ -27,6 +27,9 @@ const MAX_COOKIES = 200;
 const MAX_ORIGINS = 10;
 const MAX_LS_ENTRIES = 200;
 
+const STRICT_COOKIE_DOMAIN_RE = /^\.?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+
 /**
  * @param {any} rawDomain
  * @returns {string | null}
@@ -34,7 +37,9 @@ const MAX_LS_ENTRIES = 200;
 function normalizeAllowedDomain(rawDomain) {
   if (typeof rawDomain !== 'string') return null;
   const cleaned = rawDomain.trim().toLowerCase();
-  if (!cleaned || cleaned.length > 128) return null;
+  if (!cleaned || cleaned.length > 128 || cleaned.includes('..') || !STRICT_COOKIE_DOMAIN_RE.test(cleaned)) {
+    return null;
+  }
   if (ALLOWED_COOKIE_DOMAINS.has(cleaned)) return cleaned;
   if (cleaned.endsWith('.muse.ai') || cleaned.endsWith('.auth.meta.com') || cleaned.endsWith('.meta.ai')) {
     return cleaned;
@@ -68,7 +73,8 @@ function normalizeCookie(raw) {
   const domain = normalizeAllowedDomain(raw.domain);
   if (!domain) return { skippedOtherDomain: true };
 
-  const path = typeof raw.path === 'string' && raw.path.startsWith('/') ? raw.path.slice(0, 256) : '/';
+  const rawPath = typeof raw.path === 'string' && raw.path.startsWith('/') ? raw.path.slice(0, 256) : '/';
+  const path = (rawPath.includes('?') || rawPath.includes('#') || CONTROL_CHAR_RE.test(rawPath)) ? '/' : rawPath;
   const rawExp = raw.expires !== undefined ? raw.expires : raw.expirationDate;
   let expires = -1;
   if (typeof rawExp === 'number' && Number.isFinite(rawExp) && rawExp > 0) {

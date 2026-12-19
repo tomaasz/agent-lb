@@ -668,6 +668,48 @@ export function createMuseControlHandler({
       return true;
     }
 
+    // 2c. Admin-only browser session export: POST /api/muse/accounts/:name/export-session
+    // Strictly Admin ONLY (403 for operator, viewer, and station/client keys).
+    // Returns only sanitized muse.ai / auth.meta.com / meta.ai cookies for the local Chrome/Edge extension bridge.
+    const exportSessionMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/export-session$/);
+    if (req.method === 'POST' && exportSessionMatch) {
+      if (isClientKeyCaller || !isAdmin) {
+        sendJson(res, 403, { ok: false, error: 'administrator role required' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(exportSessionMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const internal = store.getInternalAccount(name);
+      if (!internal) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+      if (!internal.sessionBlob) {
+        sendJson(res, 404, { ok: false, error: 'no browser session saved for this account' });
+        return true;
+      }
+      let normalized;
+      try {
+        normalized = normalizeImportedMuseSession(internal.sessionBlob);
+      } catch (err) {
+        sendJson(res, 409, { ok: false, error: err?.message || 'saved session has no valid muse.ai cookies' });
+        return true;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        account: name,
+        baseUrl: 'https://muse.ai',
+        cookies: normalized.sessionBlob.cookies,
+        cookieCount: normalized.cookieCount,
+      });
+      return true;
+    }
+
     // 3. Guided Human Login (Admin or Operator ONLY — explicitly 403 for client keys!)
     const loginStartMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/login-session$/);
     if (req.method === 'POST' && loginStartMatch) {

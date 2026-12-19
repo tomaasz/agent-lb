@@ -11,6 +11,54 @@ var museFleetModule = (function () {
   var guidedStatusText = null;
   var guidedStatusIsError = false;
   var lastMuseData = null;
+  var extBridgeVersion = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.agentlbMuseExt) || null;
+  var extReqSeq = 0;
+  var extPending = Object.create(null);
+
+  function callMuseExtension(action, extra) {
+    return new Promise(function (resolve) {
+      var targetOrigin = (window.location && window.location.origin && window.location.origin !== 'null')
+        ? window.location.origin
+        : null;
+      if (!extBridgeVersion || !targetOrigin || typeof window.postMessage !== 'function') {
+        resolve({ ok: false, error: !targetOrigin ? 'invalid_origin' : 'AgentLB Muse browser extension not detected' });
+        return;
+      }
+      var reqId = 'muse_ext_' + (++extReqSeq) + '_' + Date.now();
+      var timer = setTimeout(function () {
+        if (extPending[reqId]) {
+          delete extPending[reqId];
+          resolve({ ok: false, error: 'Extension bridge timed out' });
+        }
+      }, 15000);
+      extPending[reqId] = { resolve: resolve, timer: timer };
+      var payload = Object.assign({ channel: 'agentlb-muse-ext-req', reqId: reqId, action: action }, extra || {});
+      window.postMessage(payload, targetOrigin);
+    });
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', function (ev) {
+      if (!ev || ev.source !== window) return;
+      if (!window.location || !window.location.origin || window.location.origin === 'null' || ev.origin !== window.location.origin) return;
+      var data = ev.data;
+      if (!data || typeof data !== 'object' || data.channel !== 'agentlb-muse-ext-res') return;
+      var entry = data.reqId ? extPending[data.reqId] : null;
+      if (!entry) return;
+      delete extPending[data.reqId];
+      clearTimeout(entry.timer);
+      entry.resolve(data.result || { ok: false, error: 'empty_extension_response' });
+    });
+    window.addEventListener('agentlb-muse-ext-ready', function (ev) {
+      var ver = (ev && ev.detail && ev.detail.version)
+        || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.agentlbMuseExt)
+        || '2.0.0';
+      if (ver !== extBridgeVersion) {
+        extBridgeVersion = ver;
+        if (lastMuseData) renderMusePayload(lastMuseData);
+      }
+    });
+  }
 
   function notifyMuse(msg, isError) {
     if (typeof note === 'function') note(isError ? 'error' : 'ok', msg);
@@ -800,6 +848,76 @@ var museFleetModule = (function () {
             });
           });
           actions.appendChild(selEgress);
+        }
+
+        if (extBridgeVersion) {
+          if (acc.hasSession) {
+            var btnExtOpen = el('button', 'btn btn-xs btn-accent muse-admin-only', t('museExtOpenTabBtn'));
+            btnExtOpen.type = 'button';
+            btnExtOpen.addEventListener('click', function () {
+              btnExtOpen.disabled = true;
+              btnExtOpen.textContent = t('museExtOpeningTabBtn');
+              apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/export-session', 'POST', {})
+                .then(function (r) {
+                  if (!r || !r.ok || !Array.isArray(r.cookies)) {
+                    throw new Error((r && r.error) || 'Failed to export Muse session');
+                  }
+                  return callMuseExtension('open_session', {
+                    cookies: r.cookies,
+                    baseUrl: r.baseUrl || 'https://muse.ai/',
+                  });
+                })
+                .then(function (opened) {
+                  btnExtOpen.disabled = false;
+                  btnExtOpen.textContent = t('museExtOpenTabBtn');
+                  if (opened && opened.ok) {
+                    notifyMuse(t('museExtOpenedMsg').replace('{name}', acc.name).replace('{count}', String(opened.appliedCount || 0)));
+                  } else {
+                    notifyMuse((opened && opened.error) || 'Failed to open Muse session in browser tab', true);
+                  }
+                })
+                .catch(function (err) {
+                  btnExtOpen.disabled = false;
+                  btnExtOpen.textContent = t('museExtOpenTabBtn');
+                  notifyMuse((err && err.message) || 'Failed to open Muse session in browser tab', true);
+                });
+            });
+            actions.appendChild(btnExtOpen);
+          }
+
+          var btnExtSave = el('button', 'btn btn-xs btn-ok', t('museExtSaveBrowserBtn'));
+          btnExtSave.type = 'button';
+          btnExtSave.addEventListener('click', function () {
+            btnExtSave.disabled = true;
+            btnExtSave.textContent = t('museExtSavingBrowserBtn');
+            callMuseExtension('get_cookies')
+              .then(function (res) {
+                if (!res || !res.ok || !Array.isArray(res.cookies) || !res.museCookieCount) {
+                  throw new Error(t('museExtNoCookiesErr'));
+                }
+                return apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/import-session', 'POST', {
+                  cookies: res.cookies,
+                  verify: true,
+                });
+              })
+              .then(function (r) {
+                btnExtSave.disabled = false;
+                btnExtSave.textContent = t('museExtSaveBrowserBtn');
+                if (r && r.ok) {
+                  var cnt = (r.imported && r.imported.cookieCount) ? r.imported.cookieCount : '?';
+                  notifyMuse(t('museImportSessionOk').replace('{name}', acc.name).replace('{count}', String(cnt)));
+                  loadMuseFleet();
+                } else {
+                  notifyMuse((r && r.error) || 'Session import failed', true);
+                }
+              })
+              .catch(function (err) {
+                btnExtSave.disabled = false;
+                btnExtSave.textContent = t('museExtSaveBrowserBtn');
+                notifyMuse((err && err.message) || 'Session import failed', true);
+              });
+          });
+          actions.appendChild(btnExtSave);
         }
 
         var btnImport = el('button', 'btn btn-xs', t('museImportSessionBtn'));
