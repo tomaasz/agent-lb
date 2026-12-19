@@ -200,7 +200,7 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Bridge <span class="ver">v2.2.2</span></h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.3.0</span></h1>
   <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
   <div id="updateBanner" class="pill warn" style="display:none;">
     <div id="updateBannerText" style="margin-bottom:6px;"></div>
@@ -236,6 +236,9 @@
       <button id="btnCopy" type="button">Kopiuj JSON</button>
       <button id="btnRefresh" type="button">Odśwież listę</button>
     </div>
+    <div class="row">
+      <button id="btnMaxPerms" type="button">Ustaw uprawnienia MAX (Przeglądarka + GD)</button>
+    </div>
   </div>
 
   <!-- TAB 2: AUTO-ADD ACCOUNTS FROM TMAIL CREDENTIALS -->
@@ -256,6 +259,10 @@
     <label class="chk">
       <input id="optAutoApproveGd" type="checkbox" checked />
       Włącz auto-zatwierdzanie Google Drive (autoApproveDriveTools)
+    </label>
+    <label class="chk">
+      <input id="optMaxPermissions" type="checkbox" checked />
+      Ustaw uprawnienia MAX (Przeglądarka + Dysk Google → Zezwól) i połącz GD
     </label>
 
     <div class="row">

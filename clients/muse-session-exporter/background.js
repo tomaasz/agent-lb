@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.2.2';
+const EXT_VERSION = '2.3.0';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -902,6 +902,373 @@ function inspectAndActOnLoginPage(stepInput) {
 }
 
 // ---------------------------------------------------------------------------
+// In-page Muse Settings permission automator (Browser + Google Drive -> Allow)
+// Runs strictly on https://muse.ai/*; NEVER touches accounts.google.com consent.
+// ---------------------------------------------------------------------------
+
+async function configureMusePermissionsInPage(opts) {
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (host !== 'muse.ai' && !host.endsWith('.muse.ai')) {
+    return { ok: false, status: 'wrong_origin', error: 'Otwórz najpierw zalogowaną kartę https://muse.ai/.' };
+  }
+
+  const triggerDriveConnect = Boolean(opts && opts.triggerDriveConnect);
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function isVis(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }
+
+  function normLabel(el) {
+    const raw = (el.innerText && el.innerText.trim())
+      || (el.textContent && el.textContent.trim())
+      || (el.getAttribute && el.getAttribute('aria-label'))
+      || '';
+    return String(raw).replace(/\s+/g, ' ').trim();
+  }
+
+  function findSettingsDialog() {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVis);
+    for (const d of dialogs) {
+      const txt = String(d.innerText || d.textContent || '').slice(0, 800);
+      if (/\b(?:Ustawienia|Settings|Przegl[aą]darka|Browser|[LŁ][aą]czniki|Connectors|Og[oó]lne|General)\b/i.test(txt)) {
+        return d;
+      }
+    }
+    return null;
+  }
+
+  async function ensureSettingsDialogOpen() {
+    let dlg = findSettingsDialog();
+    if (dlg) return dlg;
+
+    // 1. Direct Settings / Ustawienia aria-label button
+    const directBtn = document.querySelector(
+      'button[aria-label="Settings"], button[aria-label="Ustawienia"], button[aria-label*="Settings" i], button[aria-label*="Ustawienia" i]',
+    );
+    if (directBtn && isVis(directBtn)) {
+      directBtn.click();
+      await pause(700);
+      dlg = findSettingsDialog();
+      if (dlg) return dlg;
+    }
+
+    // 2. Bottom-left nav rail `=` menu icon
+    const vh = window.innerHeight || 960;
+    const railBtns = Array.from(document.querySelectorAll('button, [role="button"]'))
+      .filter((el) => {
+        if (!isVis(el)) return false;
+        const r = el.getBoundingClientRect();
+        return r.left >= 0 && r.right <= 110 && r.bottom >= vh - 160 && r.top <= vh && r.width <= 84 && r.height <= 84;
+      })
+      .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+
+    if (railBtns.length > 0) {
+      railBtns[0].click();
+      await pause(700);
+      dlg = findSettingsDialog();
+      if (dlg) return dlg;
+      const menuItems = Array.from(document.querySelectorAll(
+        '[role="menu"] [role="menuitem"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"], [role="menuitem"]',
+      )).filter(isVis);
+      const settingsItem = menuItems.find((el) => /^(?:ustawienia|settings)$/i.test(normLabel(el)));
+      if (settingsItem) {
+        settingsItem.click();
+        for (let i = 0; i < 8; i += 1) {
+          await pause(400);
+          dlg = findSettingsDialog();
+          if (dlg) return dlg;
+        }
+      }
+    }
+
+    // 3. Keyboard shortcut Control+,
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: true, bubbles: true }));
+    for (let i = 0; i < 6; i += 1) {
+      await pause(400);
+      dlg = findSettingsDialog();
+      if (dlg) return dlg;
+    }
+    return null;
+  }
+
+  function clickLeftNavTab(dlg, pattern) {
+    const dlgRect = dlg.getBoundingClientRect();
+    function findIn(selector) {
+      return Array.from(dlg.querySelectorAll(selector)).filter((el) => {
+        if (!isVis(el)) return false;
+        const r = el.getBoundingClientRect();
+        // Left sidebar sits in the left ~40% of the Settings dialog
+        if (r.left > dlgRect.left + Math.max(240, dlgRect.width * 0.4)) return false;
+        if ((el.tagName === 'DIV' || el.tagName === 'SPAN') && el.children && el.children.length > 2) return false;
+        return pattern.test(normLabel(el));
+      });
+    }
+    const primary = findIn('button, [role="tab"], [role="button"], a');
+    const candidates = primary.length > 0 ? primary : findIn('div, span');
+    if (candidates.length === 0) return false;
+    const target = (candidates[0].closest && candidates[0].closest('button, [role="tab"], [role="button"], a')) || candidates[0];
+    target.click();
+    return true;
+  }
+
+  function findRightScrollPane(dlg) {
+    const dlgRect = dlg.getBoundingClientRect();
+    const panes = Array.from(dlg.querySelectorAll('div, section, main')).filter((el) => {
+      if (!isVis(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.left < dlgRect.left + 120) return false;
+      if (r.width < 220 || r.height < 180) return false;
+      return el.scrollHeight > el.clientHeight + 24;
+    });
+    panes.sort((a, b) => b.scrollHeight - a.scrollHeight);
+    return panes[0] || null;
+  }
+
+  async function setAllDropdownsToAllow(dlg) {
+    const NON_ALLOW_RE = /^(?:zapytaj|ask|zablokuj|block|nie\s+zezw[aą]laj|deny|never|nigdy|ask\s+every\s+time|pytaj\s+za\s+ka[zż]dym\s+razem)$/i;
+    const ALLOW_OPT_RE = /^(?:zezw[oó]l|zawsze\s+zezw[oó]l|allow|always\s+allow)$/i;
+    const attempted = new WeakSet();
+    let changed = 0;
+
+    async function sweepVisible() {
+      const dlgRect = dlg.getBoundingClientRect();
+      // Native <select> fallback
+      for (const sel of Array.from(dlg.querySelectorAll('select')).filter(isVis)) {
+        if (attempted.has(sel)) continue;
+        const r = sel.getBoundingClientRect();
+        if (r.left < dlgRect.left + 120) continue;
+        attempted.add(sel);
+        const curText = sel.options?.[sel.selectedIndex]?.textContent?.trim() || '';
+        if (!NON_ALLOW_RE.test(curText)) continue;
+        const allowOpt = Array.from(sel.options || []).find((o) => ALLOW_OPT_RE.test(String(o.textContent || '').trim()));
+        if (allowOpt) {
+          sel.value = allowOpt.value;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          changed += 1;
+          await pause(250);
+        }
+      }
+
+      // Custom button / combobox dropdowns (Radix / Meta UI)
+      for (let guard = 0; guard < 20; guard += 1) {
+        const triggers = Array.from(dlg.querySelectorAll('button, [role="combobox"], [role="button"]')).filter((el) => {
+          if (!isVis(el) || attempted.has(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+          const r = el.getBoundingClientRect();
+          if (r.left < dlgRect.left + 120) return false;
+          if (r.width > 240 || r.height > 64) return false;
+          return NON_ALLOW_RE.test(normLabel(el));
+        });
+        if (triggers.length === 0) break;
+        const trig = triggers[0];
+        attempted.add(trig);
+        try { trig.scrollIntoView({ block: 'center' }); } catch { /* ignore */ }
+        await pause(120);
+        trig.click();
+        await pause(350);
+
+        const menuNodes = Array.from(document.querySelectorAll(
+          '[role="menu"] [role="menuitem"], [role="menu"] [role="menuitemradio"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] [role="menuitem"], [data-radix-popper-content-wrapper] [role="menuitemradio"], [data-radix-popper-content-wrapper] [role="option"], [data-radix-popper-content-wrapper] button, [data-floating-ui-portal] [role="menuitem"], [data-floating-ui-portal] [role="option"], [data-floating-ui-portal] button',
+        )).filter(isVis);
+        const allowItem = menuNodes.find((el) => ALLOW_OPT_RE.test(normLabel(el)));
+        if (allowItem) {
+          allowItem.click();
+          changed += 1;
+          await pause(350);
+        } else {
+          // Close stray popover without closing the Settings dialog
+          trig.click();
+          await pause(200);
+        }
+      }
+    }
+
+    const scrollPane = findRightScrollPane(dlg);
+    if (scrollPane) {
+      scrollPane.scrollTop = 0;
+      await pause(200);
+      await sweepVisible();
+      for (let step = 0; step < 5; step += 1) {
+        const prevTop = scrollPane.scrollTop;
+        scrollPane.scrollTop = Math.min(scrollPane.scrollHeight, prevTop + 340);
+        await pause(250);
+        await sweepVisible();
+        if (scrollPane.scrollTop === prevTop) break;
+      }
+    } else {
+      await sweepVisible();
+    }
+    return changed;
+  }
+
+  function findGoogleDriveRowInfo(dlg) {
+    const dlgRect = dlg.getBoundingClientRect();
+    const driveNodes = Array.from(dlg.querySelectorAll('div, span, p, h3, h4, button')).filter((el) => {
+      if (!isVis(el)) return false;
+      const r = el.getBoundingClientRect();
+      if (r.left < dlgRect.left + 120) return false;
+      if (el.children && el.children.length > 2) return false;
+      return /^(?:dysk\s+google|google\s+drive)$/i.test(normLabel(el));
+    });
+    for (const node of driveNodes) {
+      let cur = node.parentElement;
+      for (let depth = 0; depth < 6 && cur && cur !== dlg; depth += 1) {
+        const r = cur.getBoundingClientRect();
+        if (r.height > 180) break;
+        const btns = Array.from(cur.querySelectorAll('button, a, [role="button"]')).filter(isVis);
+        const connectBtn = btns.find((b) => /^(?:po[lł][aą]cz|connect|zaloguj\s+si[eę]|sign\s*in|reconnect|po[lł][aą]cz\s+ponownie)$/i.test(normLabel(b)));
+        const viewBtn = btns.find((b) => /^(?:wy[sś]wietl|view|zarz[aą]dzaj|manage)$/i.test(normLabel(b)));
+        if (connectBtn || viewBtn) {
+          const rowText = String(cur.innerText || cur.textContent || '');
+          const needsRelogin = /wymagane\s+(?:ponowne\s+)?zalogowanie|wymaga\s+(?:ponownego\s+)?(?:zalogowania|po[lł][aą]czenia)|sign\s*in\s+required|log\s*in\s+required|login\s+required|reconnect\s+required/i.test(rowText);
+          return { row: cur, connectBtn: connectBtn || null, viewBtn: viewBtn || null, needsRelogin };
+        }
+        cur = cur.parentElement;
+      }
+    }
+    return null;
+  }
+
+  function closeDialog(dlg) {
+    const closeBtn = dlg.querySelector('button[aria-label="Close"], button[aria-label="Zamknij"]');
+    if (closeBtn && isVis(closeBtn)) {
+      closeBtn.click();
+      return;
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+  }
+
+  const dlg = await ensureSettingsDialogOpen();
+  if (!dlg) {
+    return { ok: false, status: 'settings_not_found', error: 'Nie udało się otworzyć okna Ustawień na muse.ai.' };
+  }
+  await pause(500);
+
+  // 1. Browser / Przeglądarka permissions -> set all dropdowns to Zezwól / Allow
+  let browserChanged = 0;
+  if (clickLeftNavTab(dlg, /^(?:przegl[aą]darka|browser)$/i)) {
+    await pause(700);
+    browserChanged = await setAllDropdownsToAllow(dlg);
+  }
+
+  // 2. Connectors / Łączniki -> Google Drive / Dysk Google
+  let driveChanged = 0;
+  if (!clickLeftNavTab(dlg, /^(?:[lł][aą]czniki|connectors|integrations|integracje)$/i)) {
+    closeDialog(dlg);
+    return {
+      ok: true,
+      status: 'connectors_not_found',
+      driveConnected: null,
+      browserChanged,
+      driveChanged: 0,
+    };
+  }
+  await pause(900);
+
+  // Check current tab (usually Dostępne/Available — shows red "Wymagane zalogowanie" if revoked!),
+  // then check Połączone/Connected tab if Google Drive wasn't visible yet.
+  let rowInfo = findGoogleDriveRowInfo(dlg);
+  if (!rowInfo) {
+    const subTabs = Array.from(dlg.querySelectorAll('button, [role="tab"]')).filter(isVis);
+    const connSub = subTabs.find((el) => /^(?:po[lł][aą]czone|connected)$/i.test(normLabel(el)));
+    if (connSub) {
+      connSub.click();
+      await pause(900);
+      rowInfo = findGoogleDriveRowInfo(dlg);
+    }
+  }
+  if (!rowInfo) {
+    const scrollPane = findRightScrollPane(dlg);
+    if (scrollPane) {
+      scrollPane.scrollTop = 300;
+      await pause(400);
+      rowInfo = findGoogleDriveRowInfo(dlg);
+    }
+  }
+
+  if (!rowInfo) {
+    if (triggerDriveConnect) closeDialog(dlg);
+    return {
+      ok: true,
+      status: 'drive_row_not_found',
+      driveConnected: null,
+      browserChanged,
+      driveChanged: 0,
+    };
+  }
+
+  const isDriveReady = Boolean(rowInfo.viewBtn && !rowInfo.connectBtn && !rowInfo.needsRelogin);
+  if (isDriveReady) {
+    rowInfo.viewBtn.click();
+    await pause(900);
+    driveChanged = await setAllDropdownsToAllow(dlg);
+    closeDialog(dlg);
+    return {
+      ok: true,
+      status: 'configured',
+      driveConnected: true,
+      browserChanged,
+      driveChanged,
+    };
+  }
+
+  // Google Drive is not connected or requires re-login ("Wymagane zalogowanie")
+  if (triggerDriveConnect) {
+    if (rowInfo.connectBtn) {
+      rowInfo.connectBtn.click();
+    } else if (rowInfo.viewBtn) {
+      rowInfo.viewBtn.click();
+      await pause(800);
+      const dlgRect = dlg.getBoundingClientRect();
+      const detailConnectBtn = Array.from(dlg.querySelectorAll('button, a, [role="button"]')).find((el) => {
+        if (!isVis(el)) return false;
+        if (el.getBoundingClientRect().left < dlgRect.left + 120) return false;
+        return /^(?:po[lł][aą]cz|connect|zaloguj\s+si[eę]|sign\s*in|reconnect|po[lł][aą]cz\s+ponownie)$/i.test(normLabel(el));
+      });
+      if (detailConnectBtn) {
+        detailConnectBtn.click();
+      }
+    }
+    return {
+      ok: true,
+      status: 'needs_drive_oauth',
+      driveConnected: false,
+      browserChanged,
+      driveChanged: 0,
+    };
+  }
+
+  // Standalone button mode: leave Connectors open so user can click Połącz immediately
+  return {
+    ok: true,
+    status: 'drive_not_connected',
+    driveConnected: false,
+    browserChanged,
+    driveChanged: 0,
+  };
+}
+
+async function configureMusePermissionsOnTab(tabId, opts) {
+  const tab = await chrome.tabs.get(tabId);
+  const tabUrl = String(tab?.url || '');
+  if (!/^https:\/\/([^/]*\.)?muse\.ai\//i.test(tabUrl)) {
+    return { ok: false, status: 'wrong_origin', error: 'Karta nie jest na https://muse.ai/.' };
+  }
+  const injected = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: configureMusePermissionsInPage,
+    args: [{ triggerDriveConnect: Boolean(opts && opts.triggerDriveConnect) }],
+  });
+  return injected?.[0]?.result || { ok: false, status: 'no_result', error: 'Brak odpowiedzi ze skryptu uprawnień.' };
+}
+
+// ---------------------------------------------------------------------------
 // Background Auto-Onboard Queue & State Machine
 // ---------------------------------------------------------------------------
 
@@ -975,7 +1342,8 @@ async function waitForTabReady(tabId, maxWaitMs) {
 async function waitWhilePaused(job) {
   while (job.state === 'paused' && !job.cancelRequested && !job.skipRequested && !job.forceImportRequested) {
     // Passively check if user finished logging in manually on the tab!
-    if (job.tabId) {
+    // Skip login auto-resume when paused specifically for Google Drive OAuth consent.
+    if (job.tabId && job.pauseMode !== 'drive_oauth') {
       try {
         const tab = await chrome.tabs.get(job.tabId);
         if (tab?.url && /^https:\/\/([^/]*\.)?muse\.ai\//i.test(tab.url) && !/\/(oidc|login|auth)/i.test(tab.url)) {
@@ -999,6 +1367,7 @@ async function waitWhilePaused(job) {
     }
     await sleep(2000);
   }
+  job.pauseMode = null;
   return 'resumed';
 }
 
@@ -1392,8 +1761,71 @@ async function runSingleAccountOnboard(job, item, conn, options) {
     throw new Error('Przekroczono limit czasu logowania do muse.ai.');
   }
 
-  // 5. Let auth cookies settle briefly, then import session into AgentLB
-  await sleep(2000);
+  // 5. Configure max permissions (Browser + Google Drive -> Allow) & optional Google Drive OAuth handoff
+  await sleep(2200);
+  if (options.configureMaxPermissions !== false && job.tabId && !job.cancelRequested && !job.skipRequested) {
+    job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: ustawianie uprawnień MAX (Przeglądarka + GD)…`;
+    persistJobSnapshot(job);
+    try {
+      const permRes = await configureMusePermissionsOnTab(job.tabId, { triggerDriveConnect: true });
+      if (permRes && permRes.ok && permRes.status === 'configured') {
+        addJobLog(
+          job,
+          `⚙ ${item.accountName}: uprawnienia MAX gotowe (Przeglądarka: +${permRes.browserChanged || 0}, Dysk Google: +${permRes.driveChanged || 0}).`,
+        );
+      } else if (permRes && permRes.ok && permRes.status === 'needs_drive_oauth') {
+        addJobLog(
+          job,
+          `⚙ ${item.accountName}: Przeglądarka (+${permRes.browserChanged || 0}). Otwarto łączenie z Google Drive — wybierz robocze konto Google i kliknij Wznów.`,
+        );
+        job.state = 'paused';
+        job.pauseMode = 'drive_oauth';
+        job.pauseReason = 'Wybierz robocze konto Google (np. gotovalues@gmail.com) i zatwierdź dostęp do Google Drive, a po powrocie na muse.ai kliknij Wznów (ustawię wtedy uprawnienia Dysku Google na MAX i zapiszę sesję).';
+        job.currentStep = `PAUZA (${item.accountName}): zatwierdź Google Drive i kliknij Wznów`;
+        setBadge('GD', '#d29922');
+        persistJobSnapshot(job);
+        await waitWhilePaused(job);
+
+        if (job.cancelRequested) {
+          item.status = 'cancelled';
+          item.detail = 'Przerwano przez użytkownika';
+          return;
+        }
+        if (job.skipRequested) {
+          job.skipRequested = false;
+          item.status = 'skipped';
+          item.detail = 'Pominięto przez użytkownika';
+          addJobLog(job, `↷ Pominięto ${item.accountName}.`);
+          return;
+        }
+        if (!job.forceImportRequested) {
+          await sleep(1500);
+          try {
+            const afterOauth = await configureMusePermissionsOnTab(job.tabId, { triggerDriveConnect: false });
+            if (afterOauth && afterOauth.ok && afterOauth.driveConnected) {
+              addJobLog(job, `✓ ${item.accountName}: uprawnienia Dysku Google ustawione na MAX (+${afterOauth.driveChanged || 0}).`);
+            } else {
+              addJobLog(job, `⚠ ${item.accountName}: Dysk Google nadal niepołączony — zapisuję sesję mimo to.`);
+            }
+          } catch (permErr) {
+            addJobLog(job, `⚠ ${item.accountName}: nie udało się dokończyć uprawnień GD (${permErr?.message || 'err'}).`);
+          }
+        }
+      } else if (permRes && !permRes.ok) {
+        addJobLog(job, `⚠ ${item.accountName}: uprawnienia MAX pominięte (${permRes.error || permRes.status}).`);
+      } else if (permRes && permRes.ok) {
+        addJobLog(
+          job,
+          `⚠ ${item.accountName}: Przeglądarka (+${permRes.browserChanged || 0}), Dysk Google nieznaleziony (${permRes.status}).`,
+        );
+      }
+    } catch (permErr) {
+      addJobLog(job, `⚠ ${item.accountName}: błąd ustawiania uprawnień (${permErr?.message || 'err'}).`);
+    }
+  }
+
+  // 6. Let auth cookies settle briefly, then import session into AgentLB
+  await sleep(1500);
   await importCurrentSessionForItem(job, item, conn, options.verifyOnImport !== false);
 }
 
@@ -1503,6 +1935,32 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (type === 'AGENTLB_MUSE_APPLY_MAX_PERMISSIONS') {
+    (async () => {
+      let targetTabId = typeof message.tabId === 'number' ? message.tabId : null;
+      if (!targetTabId) {
+        const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const activeMuse = activeTabs.find((t) => t && t.id && /^https:\/\/([^/]*\.)?muse\.ai\//i.test(String(t.url || '')));
+        if (activeMuse) {
+          targetTabId = activeMuse.id;
+        } else {
+          const allTabs = await chrome.tabs.query({});
+          const anyMuse = allTabs.find((t) => t && t.id && /^https:\/\/([^/]*\.)?muse\.ai\//i.test(String(t.url || '')));
+          if (anyMuse) targetTabId = anyMuse.id;
+        }
+      }
+      if (!targetTabId) {
+        return { ok: false, error: 'Brak otwartej karty https://muse.ai/ — otwórz najpierw konto Muse w karcie.' };
+      }
+      return configureMusePermissionsOnTab(targetTabId, {
+        triggerDriveConnect: Boolean(message.triggerDriveConnect),
+      });
+    })()
+      .then((out) => sendResponse(out))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'apply_permissions_failed' }));
+    return true;
+  }
+
   if (type === 'AGENTLB_MUSE_TMAIL_LATEST_OTP') {
     (async () => {
       const tabContext = { tabId: null };
@@ -1600,6 +2058,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       currentIndex: 0,
       currentStep: 'Uruchamianie…',
       pauseReason: null,
+      pauseMode: null,
       lastOtp: null,
       tabId: null,
       cancelRequested: false,

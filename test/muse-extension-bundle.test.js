@@ -57,7 +57,7 @@ test('isAllowedExtensionFilename strictly allows flat safe extension assets and 
 
 test('loadMuseExtensionBundle & buildMuseExtensionZip produce valid verified ZIP excluding native-updater subdir', () => {
   const bundle = loadMuseExtensionBundle();
-  assert.match(bundle.version, /^2\.2\.\d+$/);
+  assert.match(bundle.version, /^2\.\d+\.\d+$/);
   assert.match(bundle.sha256, /^[0-9a-f]{64}$/);
   assert.ok(bundle.files.some((f) => f.name === 'manifest.json'));
   assert.ok(bundle.files.some((f) => f.name === 'background.js'));
@@ -104,7 +104,7 @@ test('GET /api/muse/extension/* enforces RBAC and serves version, bundle.json, a
   assert.equal(rVer.statusCode, 200);
   const verJson = rVer.json();
   assert.equal(verJson.ok, true);
-  assert.match(verJson.version, /^2\.2\.\d+$/);
+  assert.match(verJson.version, /^2\.\d+\.\d+$/);
   assert.equal(verJson.files[0].contentBase64, undefined);
 
   // Version, bundle JSON & ZIP: 403 for viewer and station key

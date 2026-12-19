@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.2.2 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.3.0 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.2.2');
+  assert.equal(manifest.version, '2.3.0');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -574,7 +574,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.2.2 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.3.0 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -585,7 +585,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.2.2' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.3.0' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -613,7 +613,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.2.2' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.3.0' };
           return [];
         },
       },
@@ -624,4 +624,198 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const count = await sandbox.__reinject();
   assert.equal(count, 1);
   assert.deepEqual(injectedTabs, [{ tabId: 2, files: ['content-bridge.js'] }]);
+});
+
+test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns to Zezwól and pauses cleanly on Google Drive OAuth', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const start = bgSrc.indexOf('async function configureMusePermissionsInPage(');
+  const end = bgSrc.indexOf('async function configureMusePermissionsOnTab(');
+  assert.ok(start > 0 && end > start);
+  const fnSrc = bgSrc.slice(start, end);
+
+  // 1. Rejects non-muse.ai origin
+  const badSandbox = {
+    window: { location: { hostname: 'accounts.google.com' } },
+    document: {},
+    String, Boolean, Promise, Array, WeakSet, Set, Math, setTimeout: (fn) => fn(),
+  };
+  vm.runInNewContext(`${fnSrc}\nthis.__run = configureMusePermissionsInPage;`, badSandbox);
+  const wrongOrigin = await badSandbox.__run({ triggerDriveConnect: true });
+  assert.equal(wrongOrigin.ok, false);
+  assert.equal(wrongOrigin.status, 'wrong_origin');
+
+  // 2. Simulated Muse Settings DOM: Przeglądarka ("Zapytaj" -> "Zezwól") + Łączniki -> Dysk Google ("Wyświetl" -> "Zapytaj" -> "Zezwól")
+  function makeMusePermHarness({ driveConnected }) {
+    let activeTab = 'general';
+    let inDriveDetail = false;
+    let menuOpenFor = null;
+    let connectClicked = false;
+    let closed = false;
+
+    function mkEl(props) {
+      const el = {
+        tagName: (props.tagName || 'BUTTON').toUpperCase(),
+        innerText: props.text || '',
+        textContent: props.text || '',
+        disabled: false,
+        children: props.children || [],
+        parentElement: null,
+        scrollHeight: 200,
+        clientHeight: 200,
+        scrollTop: 0,
+        getAttribute(a) {
+          if (a === 'aria-label') return props.ariaLabel || null;
+          if (a === 'role') return props.role || null;
+          return null;
+        },
+        getBoundingClientRect() {
+          return props.rect || { left: 400, right: 520, top: 200, bottom: 236, width: 120, height: 36 };
+        },
+        closest() { return el; },
+        scrollIntoView() {},
+        click() { if (props.onClick) props.onClick(el); },
+        querySelector(sel) { return props.querySelector ? props.querySelector(sel) : null; },
+        querySelectorAll(sel) { return props.querySelectorAll ? props.querySelectorAll(sel) : []; },
+      };
+      for (const ch of el.children) ch.parentElement = el;
+      return el;
+    }
+
+    const browserDropdown = mkEl({
+      text: 'Zapytaj',
+      rect: { left: 600, right: 690, top: 260, bottom: 292, width: 90, height: 32 },
+      onClick() { menuOpenFor = browserDropdown; },
+    });
+    const driveDropdown = mkEl({
+      text: 'Zapytaj',
+      rect: { left: 600, right: 690, top: 320, bottom: 352, width: 90, height: 32 },
+      onClick() { menuOpenFor = driveDropdown; },
+    });
+    const allowMenuOption = mkEl({
+      text: 'Zezwól',
+      role: 'menuitem',
+      onClick() {
+        if (menuOpenFor) {
+          menuOpenFor.innerText = 'Zezwól';
+          menuOpenFor.textContent = 'Zezwól';
+          menuOpenFor = null;
+        }
+      },
+    });
+    const navBrowser = mkEl({
+      text: 'Przeglądarka',
+      rect: { left: 120, right: 240, top: 180, bottom: 212, width: 120, height: 32 },
+      onClick() { activeTab = 'browser'; inDriveDetail = false; },
+    });
+    const navConnectors = mkEl({
+      text: 'Łączniki',
+      rect: { left: 120, right: 240, top: 220, bottom: 252, width: 120, height: 32 },
+      onClick() { activeTab = 'connectors'; inDriveDetail = false; },
+    });
+    const driveTitle = mkEl({
+      tagName: 'DIV',
+      text: 'Dysk Google',
+      rect: { left: 360, right: 480, top: 220, bottom: 244, width: 120, height: 24 },
+    });
+    const driveActionBtn = mkEl({
+      text: driveConnected ? 'Wyświetl' : 'Połącz',
+      rect: { left: 620, right: 700, top: 220, bottom: 250, width: 80, height: 30 },
+      onClick() {
+        if (driveConnected) inDriveDetail = true;
+        else connectClicked = true;
+      },
+    });
+    const driveRow = mkEl({
+      tagName: 'DIV',
+      text: driveConnected ? 'Dysk Google Wyświetl' : 'Dysk Google Połącz',
+      rect: { left: 350, right: 710, top: 210, bottom: 266, width: 360, height: 56 },
+      children: [driveTitle, driveActionBtn],
+      querySelectorAll(sel) {
+        if (sel.includes('button')) return [driveActionBtn];
+        return [];
+      },
+    });
+    const closeBtn = mkEl({
+      ariaLabel: 'Close',
+      rect: { left: 740, right: 772, top: 110, bottom: 142, width: 32, height: 32 },
+      onClick() { closed = true; },
+    });
+
+    const dialog = mkEl({
+      tagName: 'DIV',
+      role: 'dialog',
+      text: 'Ustawienia Przeglądarka Łączniki',
+      rect: { left: 100, right: 780, top: 100, bottom: 680, width: 680, height: 580 },
+      querySelector(sel) {
+        if (sel.includes('Close')) return closeBtn;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === 'select') return [];
+        if (sel.includes('[role="tab"]')) return [navBrowser, navConnectors];
+        if (sel.includes('combobox')) {
+          if (activeTab === 'browser') return [browserDropdown];
+          if (activeTab === 'connectors' && inDriveDetail) return [driveDropdown];
+          return [];
+        }
+        if (sel.includes('h3')) {
+          return activeTab === 'connectors' && !inDriveDetail ? [driveTitle] : [];
+        }
+        return [];
+      },
+    });
+    driveRow.parentElement = dialog;
+
+    const sandbox = {
+      String, Boolean, Promise, Array, WeakSet, Set, Math,
+      Event: class {},
+      KeyboardEvent: class {},
+      setTimeout: (fn) => fn(),
+      window: {
+        location: { hostname: 'muse.ai' },
+        innerHeight: 900,
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      },
+      document: {
+        dispatchEvent() {},
+        querySelector: () => null,
+        querySelectorAll(sel) {
+          if (sel.includes('[role="dialog"]')) return closed ? [] : [dialog];
+          if (sel.includes('[role="menuitem"]')) return menuOpenFor ? [allowMenuOption] : [];
+          return [];
+        },
+      },
+    };
+    vm.runInNewContext(`${fnSrc}\nthis.__run = configureMusePermissionsInPage;`, sandbox);
+    return {
+      run: (opts) => sandbox.__run(opts),
+      getState: () => ({
+        browserVal: browserDropdown.textContent,
+        driveVal: driveDropdown.textContent,
+        connectClicked,
+        closed,
+      }),
+    };
+  }
+
+  // Connected GD: configures both Browser and Google Drive to Zezwól and closes dialog
+  const h1 = makeMusePermHarness({ driveConnected: true });
+  const r1 = await h1.run({ triggerDriveConnect: true });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.status, 'configured');
+  assert.equal(r1.driveConnected, true);
+  assert.equal(r1.browserChanged, 1);
+  assert.equal(r1.driveChanged, 1);
+  assert.equal(h1.getState().browserVal, 'Zezwól');
+  assert.equal(h1.getState().driveVal, 'Zezwól');
+  assert.equal(h1.getState().closed, true);
+
+  // Disconnected GD with triggerDriveConnect: configures Browser, clicks Połącz, and hands off to human OAuth
+  const h2 = makeMusePermHarness({ driveConnected: false });
+  const r2 = await h2.run({ triggerDriveConnect: true });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.status, 'needs_drive_oauth');
+  assert.equal(r2.driveConnected, false);
+  assert.equal(r2.browserChanged, 1);
+  assert.equal(h2.getState().connectClicked, true);
 });

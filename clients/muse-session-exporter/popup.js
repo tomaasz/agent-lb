@@ -15,6 +15,7 @@
   const btnOpen = document.getElementById('btnOpen');
   const btnCopy = document.getElementById('btnCopy');
   const btnRefresh = document.getElementById('btnRefresh');
+  const btnMaxPerms = document.getElementById('btnMaxPerms');
 
   // Self-updater controls
   const elUpdateBanner = document.getElementById('updateBanner');
@@ -39,6 +40,7 @@
   const optAutoLogin = document.getElementById('optAutoLogin');
   const optSkipActive = document.getElementById('optSkipActive');
   const optAutoApproveGd = document.getElementById('optAutoApproveGd');
+  const optMaxPermissions = document.getElementById('optMaxPermissions');
   const btnStartOnboard = document.getElementById('btnStartOnboard');
   const btnFetchOtp = document.getElementById('btnFetchOtp');
 
@@ -61,7 +63,7 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.2.2' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.3.0' };
   let latestServerExt = null;
   let selfUpdateInFlight = false;
 
@@ -465,7 +467,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.2.2';
+    const localVersion = nativeUpdaterState.version || '2.3.0';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -621,6 +623,36 @@
     }
   });
 
+  btnMaxPerms.addEventListener('click', async () => {
+    btnMaxPerms.disabled = true;
+    setStatus('Ustawianie maksymalnych uprawnień (Przeglądarka + Dysk Google → Zezwól)…', '');
+    try {
+      const res = await sendBg({
+        type: 'AGENTLB_MUSE_APPLY_MAX_PERMISSIONS',
+        triggerDriveConnect: false,
+      });
+      if (!res || !res.ok) {
+        setStatus(`Nie udało się ustawić uprawnień: ${(res && res.error) || 'unknown'}`, 'err');
+        return;
+      }
+      if (res.status === 'configured') {
+        setStatus(
+          `✓ Uprawnienia MAX gotowe (Przeglądarka: +${res.browserChanged || 0}, Dysk Google: +${res.driveChanged || 0}).`,
+          'ok',
+        );
+      } else if (res.status === 'drive_not_connected') {
+        setStatus(
+          `✓ Przeglądarka (+${res.browserChanged || 0}). Dysk Google nie jest połączony — kliknij „Połącz” w otwartym oknie Łączników, wybierz konto robocze, a potem kliknij ponownie „Ustaw uprawnienia MAX”.`,
+          'ok',
+        );
+      } else {
+        setStatus(`Zakończono (${res.status}): Przeglądarka +${res.browserChanged || 0}, Dysk Google +${res.driveChanged || 0}.`, 'ok');
+      }
+    } finally {
+      btnMaxPerms.disabled = false;
+    }
+  });
+
   btnPush.addEventListener('click', async () => {
     const accountName = getSelectedAccountName();
     if (!isValidMuseAccountName(accountName)) {
@@ -767,6 +799,7 @@
         autoLogin: Boolean(optAutoLogin.checked),
         skipExistingWithSession: Boolean(optSkipActive.checked),
         autoApproveDriveTools: Boolean(optAutoApproveGd.checked),
+        configureMaxPermissions: Boolean(optMaxPermissions && optMaxPermissions.checked),
         verifyOnImport: Boolean(elVerify.checked),
       },
     });
