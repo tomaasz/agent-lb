@@ -1232,7 +1232,20 @@ async function clickPopoverSettingsItem(page, diag = []) {
   }
 
   if (!clicked) {
-    diag.push('pop_none');
+    const snap = await page.evaluate(() => {
+      const dlgs = document.querySelectorAll('[role="dialog"], [aria-modal="true"]').length;
+      const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menu"] button, [role="dialog"] button, [role="dialog"] [role="button"]'))
+        .filter((el) => {
+          if (el.closest('[role="log"]')) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 8 && r.height > 8;
+        })
+        .map((el) => (el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 28))
+        .filter(Boolean)
+        .slice(-6);
+      return `d=${dlgs},m=[${items.join('|')}]`;
+    }).catch(() => '');
+    diag.push(`pop_none(${snap})`);
     return null;
   }
   const opened = await findOpenSettingsDialog(page, 8000);
@@ -1253,8 +1266,18 @@ async function openMuseSettingsDialog(page, diag = []) {
   // Strategy 1: Exact Settings / Ustawienia trigger button (waits up to 6s for slow sidebar hydration)
   const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 6000);
   if (trigger) {
-    diag.push('s1_trig');
-    await trigger.click({ timeout: 3000 }).catch(() => {});
+    const tInfo = await trigger.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return `${(el.getAttribute('aria-label') || el.tagName).slice(0, 24)}@${Math.round(r.x)},${Math.round(r.y)}`;
+    }).catch(() => '?');
+    let clickTag = '';
+    try {
+      await trigger.click({ timeout: 3000 });
+    } catch (clickErr) {
+      clickTag = `:err=${String(clickErr?.message || 'click').split('\n')[0].slice(0, 24)}`;
+      await trigger.click({ timeout: 2000, force: true }).catch(() => {});
+    }
+    diag.push(`s1_trig(${tInfo}${clickTag})`);
     await page.waitForTimeout(1000);
     const opened = await clickPopoverSettingsItem(page, diag);
     if (opened) return opened;
@@ -1296,6 +1319,7 @@ async function openMuseSettingsDialog(page, diag = []) {
         x: Math.round(r.left + r.width / 2),
         y: Math.round(r.top + r.height / 2),
         bottom: r.bottom,
+        aria: (el.getAttribute('aria-label') || el.tagName || '').slice(0, 24),
       });
     }
     candidates.sort((a, b) => b.bottom - a.bottom);
@@ -1303,7 +1327,7 @@ async function openMuseSettingsDialog(page, diag = []) {
   }).catch(() => null);
 
   if (bottomLeftBtn) {
-    diag.push('s3_bl');
+    diag.push(`s3_bl(${bottomLeftBtn.aria}@${bottomLeftBtn.x},${bottomLeftBtn.y})`);
     await page.mouse.click(bottomLeftBtn.x, bottomLeftBtn.y).catch(() => {});
     await page.waitForTimeout(900);
     const opened = await clickPopoverSettingsItem(page, diag);
@@ -1489,7 +1513,7 @@ async function handleCheckSession(body) {
         : { usage: null, connectors: null, diag: '' };
       const { usage, connectors } = scraped;
       const healthyDetail = includeUsage && (!usage || !connectors) && scraped.diag
-        ? `ok|scrape:${scraped.diag.slice(0, 120)}`
+        ? `ok|scrape:${scraped.diag.slice(0, 260)}`
         : 'ok';
 
       const exhaustedByUsage = Boolean(
