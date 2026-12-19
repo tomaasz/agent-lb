@@ -457,13 +457,66 @@ export function extractLatestReply(beforeText, afterText, prompt) {
   const delta = extractAppendedDelta(beforeText, afterText);
   if (!delta) return null;
 
+  const cleanBefore = sanitizeUiText(beforeText, 64_000);
   const cleanPrompt = sanitizeUiText(prompt, 64_000);
   let tail = delta;
+  let anchoredOnPrompt = false;
 
-  // 1. If Muse explicitly labels messages (`Assistant message:` / `User message:`), prefer assistant segments after user prompt
-  const assistantRe = /Assistant\s+message:\s*/gi;
-  if (assistantRe.test(tail)) {
-    // Strip any leading user prompt block before the first Assistant message
+  // 1. Anchor strictly AFTER our sent prompt first so old history (e.g. initial greeting when
+  // `beforeText` was captured before WebSocket hydration) can NEVER be returned as the new reply.
+  if (cleanPrompt) {
+    const endProbe = cleanPrompt.slice(-Math.min(cleanPrompt.length, 90)).trim();
+    const startProbe = cleanPrompt.slice(0, Math.min(cleanPrompt.length, 90)).trim();
+    const minProbe = cleanPrompt.length >= 12 ? 12 : Math.max(2, cleanPrompt.length);
+
+    // If Muse explicitly labels turns (`User message:` ... `Assistant message:`), anchor on the last
+    // User block before its Assistant reply so an assistant quoting our prompt never truncates itself.
+    let labelAnchored = false;
+    if (/Assistant\s+message:\s*/i.test(tail) && /\b(?:User\s+message:|You:)\s*/i.test(tail)) {
+      const userMatches = [...tail.matchAll(/\b(?:User\s+message:|You:)\s*/gi)];
+      for (let i = userMatches.length - 1; i >= 0; i -= 1) {
+        const uStart = userMatches[i].index;
+        const uSlice = tail.slice(uStart);
+        const asstRel = uSlice.search(/Assistant\s+message:\s*/i);
+        const userOnly = asstRel >= 0 ? uSlice.slice(0, asstRel) : uSlice;
+        const matchesUser = (endProbe.length >= minProbe && userOnly.includes(endProbe))
+          || (startProbe.length >= minProbe && userOnly.includes(startProbe));
+        if (matchesUser) {
+          if (asstRel < 0) return null; // assistant has not replied to this user turn yet
+          tail = uSlice.slice(asstRel).trim();
+          anchoredOnPrompt = true;
+          labelAnchored = true;
+          break;
+        }
+      }
+    }
+
+    if (!labelAnchored) {
+      const endIdx = endProbe.length >= minProbe ? tail.lastIndexOf(endProbe) : -1;
+      if (endIdx !== -1) {
+        tail = tail.slice(endIdx + endProbe.length).trim();
+        anchoredOnPrompt = true;
+      } else {
+        const startIdx = startProbe.length >= minProbe ? tail.lastIndexOf(startProbe) : -1;
+        if (startIdx !== -1) {
+          const afterStart = tail.slice(startIdx);
+          if (afterStart.length <= cleanPrompt.length + 24) {
+            // Only our own prompt bubble is visible so far — assistant has not replied yet
+            return null;
+          }
+          tail = afterStart.slice(cleanPrompt.length).trim();
+          anchoredOnPrompt = true;
+        } else if (!cleanBefore) {
+          // Chat log was empty before send and our prompt is not in the log yet:
+          // everything visible so far is pre-existing history loading asynchronously.
+          return null;
+        }
+      }
+    }
+  }
+
+  // 2. If Muse explicitly labels messages (`Assistant message:` / `User message:`), prefer assistant segments
+  if (/Assistant\s+message:\s*/i.test(tail)) {
     const firstAsst = tail.search(/Assistant\s+message:\s*/i);
     if (firstAsst >= 0) {
       const segments = tail
@@ -473,25 +526,8 @@ export function extractLatestReply(beforeText, afterText, prompt) {
         .trim();
       if (segments) tail = segments;
     }
-  } else if (cleanPrompt) {
-    // 2. Strip the FULL sent prompt (anchoring on its end so long >500 char prompts never leak their tail!)
-    const endProbe = cleanPrompt.slice(-Math.min(cleanPrompt.length, 90)).trim();
-    const endIdx = endProbe.length >= 12 ? tail.lastIndexOf(endProbe) : -1;
-    if (endIdx !== -1) {
-      tail = tail.slice(endIdx + endProbe.length).trim();
-    } else {
-      const startProbe = cleanPrompt.slice(0, Math.min(cleanPrompt.length, 90)).trim();
-      const startIdx = startProbe.length >= 12 ? tail.lastIndexOf(startProbe) : -1;
-      if (startIdx !== -1) {
-        const afterStart = tail.slice(startIdx);
-        if (afterStart.length <= cleanPrompt.length + 24) {
-          // Only our own prompt bubble is visible so far — assistant has not replied yet
-          return null;
-        }
-        // Skip past full prompt length if rendered inline
-        tail = afterStart.slice(cleanPrompt.length).trim();
-      }
-    }
+  } else if (anchoredOnPrompt && /^(?:User\s+message:|You:)\s*$/i.test(tail)) {
+    return null;
   }
 
   // Strip trailing composer / UI chrome noise
@@ -535,6 +571,8 @@ const DRIVE_AUTH_ERROR_PHRASE_RE = new RegExp(
     'disconnected',
     'nie\\s*po[lł][aą]czon\\w*',
     'od[lł][aą]czon\\w*',
+    'roz[lł][aą]czon\\w*',
+    'b[lł][aą]d\\s+uwierzytelni[ae]nia',
     'brak\\s+po[lł][aą]czenia',
   ].join('|'),
   'i',

@@ -436,6 +436,10 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
 
     assert.deepEqual(parseDriveAccountReply('BRAK_DOSTEPU'), { connected: false, email: null });
     assert.deepEqual(
+      parseDriveAccountReply('Dysk Google jest rozłączony (błąd uwierzytelniania od 15:12).'),
+      { connected: false, email: null },
+    );
+    assert.deepEqual(
       parseDriveAccountReply('Widzę tylko konto serwisowe akta-exchange@morphe-updater.iam.gserviceaccount.com.'),
       { connected: null, email: null },
     );

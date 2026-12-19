@@ -337,5 +337,28 @@ describe('Muse UI parser & approval safety evaluator', () => {
       detectDriveAuthErrorText('Sprawdziłam Dysk Google — pełnomocnictwo wygasło w 2022 r., a plik ma expired records.'),
       false,
     );
+    // Real muse-6 Polish auth error phrasing ("rozłączony" + "błąd uwierzytelnienia")
+    assert.equal(
+      detectDriveAuthErrorText('Nie mogę przetworzyć tych paczek — Dysk Google jest rozłączony (błąd uwierzytelnienia od 15:12).'),
+      true,
+    );
+  });
+
+  it('extractLatestReply never leaks old top-of-chat greeting when beforeText was empty before hydration', () => {
+    const prompt = 'Tylko odczyt: sprawdź połączenie z Google Drive i podaj adres e-mail.';
+    const oldHistoryOnly = 'Assistant message: Hey James, I’m your personal agent, not just a regular assistant. What would you like to call me?';
+    assert.equal(extractLatestReply('', oldHistoryOnly, prompt), null);
+
+    const withPromptAndReply = `${oldHistoryOnly} User message: ${prompt} Assistant message: Połączony z gotovalues@gmail.com.`;
+    assert.equal(extractLatestReply('', withPromptAndReply, prompt), 'Połączony z gotovalues@gmail.com.');
+
+    // Short prompt (< 12 chars) must also never leak old greeting when beforeText was empty
+    assert.equal(extractLatestReply('', oldHistoryOnly, 'OK'), null);
+    // Assistant quoting our prompt inside Assistant message must not truncate the reply
+    const quotedReply = `${oldHistoryOnly} User message: Sprawdź Google Drive Assistant message: Wykonałem „Sprawdź Google Drive”: połączony z gotovalues@gmail.com.`;
+    assert.equal(
+      extractLatestReply('', quotedReply, 'Sprawdź Google Drive'),
+      'Wykonałem „Sprawdź Google Drive”: połączony z gotovalues@gmail.com.',
+    );
   });
 });

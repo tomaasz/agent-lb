@@ -202,9 +202,9 @@ export function createMuseControlHandler({
    * RPM check, UI state/reply/approval/limit extraction, encrypted session refresh, and akta-trans sync.
    *
    * @param {string} accountName
-   * @param {{ prompt: string, threadId?: string | null, timeoutMs?: number, replyWaitMs?: number, inflightReserved?: boolean }} opts
+   * @param {{ prompt: string, threadId?: string | null, newThread?: boolean, timeoutMs?: number, replyWaitMs?: number, inflightReserved?: boolean }} opts
    */
-  async function executeSend(accountName, { prompt, threadId = null, timeoutMs = undefined, replyWaitMs = undefined, inflightReserved = false }) {
+  async function executeSend(accountName, { prompt, threadId = null, newThread = false, timeoutMs = undefined, replyWaitMs = undefined, inflightReserved = false }) {
     const cfg = getMuseConfig();
     const store = getMuseStore();
     const vpnGuard = getMuseVpnGuard();
@@ -276,11 +276,13 @@ export function createMuseControlHandler({
         sessionBlob: internal.sessionBlob,
         prompt,
         threadId,
+        newThread: Boolean(newThread),
         timeoutMs,
         replyWaitMs,
       });
 
-      const updatedPublic = await store.recordSendOutcome(accountName, result);
+      const outcomeForStore = newThread ? { ...result, threadId: null } : result;
+      const updatedPublic = await store.recordSendOutcome(accountName, outcomeForStore);
 
       if (Array.isArray(result.autoApprovedActions)) {
         for (const act of result.autoApprovedActions) {
@@ -1289,7 +1291,7 @@ export function createMuseControlHandler({
       }
       const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i podaj wyłącznie adres e-mail konta Google, z którym jesteś połączony. Jeśli nie masz dostępu do Dysku Google, napisz dokładnie: BRAK_DOSTEPU.';
       const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 25_000);
-      const out = await executeSend(name, { prompt: probePrompt, replyWaitMs });
+      const out = await executeSend(name, { prompt: probePrompt, newThread: true, replyWaitMs });
       if (!out.body?.ok) {
         sendJson(res, out.status, out.body);
         return true;

@@ -779,7 +779,8 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       assert.equal(expJson.cookies[0].name, 'hatch_sess');
       assert.equal(expJson.cookies[0].value, 'muse-cookie-secret');
 
-      // POST /check-drive: 403 for viewer and station key; 200 for operator & admin; viewer GET strips googleDriveEmail
+      // POST /check-drive: 403 for viewer and station key; 200 for operator & admin; preserves defaultThreadId; viewer GET strips googleDriveEmail
+      await env.museStore.updateAccount('anna@example.com', { defaultThreadId: 'akta-main-thread-1' });
       for (const headers of [
         { cookie: env.viewerCookie, 'content-type': 'application/json' },
         { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
@@ -797,6 +798,7 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
         body: '{}',
       });
       assert.equal(rDriveOp.status, 200);
+      assert.equal(env.museStore.getPublic('anna@example.com').defaultThreadId, 'akta-main-thread-1');
       await env.museStore.recordDriveAccountCheck('anna@example.com', { connected: true, email: 'drive-owner@gmail.com' });
       const rViewerAfter = await fetch(`${env.baseUrl}/api/muse/accounts`, {
         headers: { cookie: env.viewerCookie },

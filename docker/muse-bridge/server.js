@@ -503,11 +503,42 @@ async function handleSend(body) {
       await waitForMuseChatHydration(page, 18000);
       await page.waitForTimeout(1000);
       if (wantsNewThread) {
-        const newChatBtn = page.locator(
-          'button[aria-label="New chat"], button[aria-label="Nowy czat"], button[aria-label*="New chat"], button[aria-label*="Nowy czat"]',
-        ).first();
-        if (await newChatBtn.isVisible({ timeout: 2500 }).catch(() => false)) {
-          await newChatBtn.click().catch(() => {});
+        const sideChatSelectors = [
+          'button:has-text("Nowy czat poboczny")',
+          'button:has-text("New side chat")',
+          'button[aria-label*="New side chat" i]',
+          'button[aria-label*="Nowy czat poboczny" i]',
+          'button[aria-label="New chat"]',
+          'button[aria-label="Nowy czat"]',
+          'button[aria-label*="New chat" i]',
+          'button[aria-label*="Nowy czat" i]',
+        ];
+        let newChatBtn = await findFirstVisible(page, sideChatSelectors, 2500);
+        if (!newChatBtn) {
+          // If the Chats / Czaty drawer is collapsed, open it first so "Nowy czat poboczny" becomes visible
+          const chatsToggle = await findFirstVisible(
+            page,
+            [
+              'button[aria-label="Chats"][aria-expanded="false"]',
+              'button[aria-label="Czaty"][aria-expanded="false"]',
+              'button[aria-label="Chats"]',
+              'button[aria-label="Czaty"]',
+              'button:has-text("Czaty")',
+              'button:has-text("Chats")',
+            ],
+            2000,
+          );
+          if (chatsToggle) {
+            const expanded = await chatsToggle.getAttribute('aria-expanded').catch(() => null);
+            if (expanded !== 'true') {
+              await chatsToggle.click({ timeout: 3000 }).catch(() => {});
+              await page.waitForTimeout(700);
+              newChatBtn = await findFirstVisible(page, sideChatSelectors, 2500);
+            }
+          }
+        }
+        if (newChatBtn) {
+          await newChatBtn.click({ timeout: 3000 }).catch(() => {});
           await page.waitForTimeout(1200);
         }
       }
@@ -664,7 +695,12 @@ async function handleSend(body) {
           await composer.evaluate((el) => (el.value ?? el.textContent ?? '')).catch(() => '')
         ));
         const curLog = await getChatLogText(page, 48000);
-        if (!String(remainingVal || '').trim() || curLog.length > beforeLogText.length + 10) {
+        const logDelta = extractAppendedDelta(beforeLogText, curLog);
+        const promptProbe = sanitizeUiText(promptStr, 120).slice(0, 32).trim();
+        const promptAppearedInDelta = promptProbe.length >= 4
+          ? logDelta.includes(promptProbe)
+          : logDelta.length > 10;
+        if (!String(remainingVal || '').trim() || promptAppearedInDelta) {
           submitted = true;
           break;
         }

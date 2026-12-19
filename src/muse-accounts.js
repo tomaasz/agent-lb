@@ -31,6 +31,8 @@ const REPLY_DRIVE_AUTH_ERR_RE = new RegExp(
     'disconnected',
     'nie\\s*po[lł][aą]czon\\w*',
     'od[lł][aą]czon\\w*',
+    'roz[lł][aą]czon\\w*',
+    'b[lł][aą]d\\s+uwierzytelni[ae]nia',
     'brak\\s+po[lł][aą]czenia',
   ].join('|'),
   'i',
