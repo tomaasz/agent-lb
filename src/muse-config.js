@@ -212,6 +212,46 @@ export function validateLoopbackHttpUrl(raw, path) {
 }
 
 /**
+ * Validate muse.bridgeUrl: loopback (127.0.0.1, ::1, localhost) OR Tailscale CGNAT (100.64.0.0/10).
+ * Rejects public IPs, LAN IPs, 0.0.0.0, metadata 100.100.100.200, non-http schemes, and embedded creds.
+ *
+ * @param {any} raw
+ * @param {string} path
+ * @returns {string}
+ */
+export function validateBridgeHttpUrl(raw, path) {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error(`${path} must be a non-empty loopback or Tailscale http:// URL`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > 256 || CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error(`${path} contains invalid characters`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`${path} must be a valid URL`);
+  }
+  if (parsed.protocol !== 'http:') {
+    throw new Error(`${path} must use http:// on loopback or Tailscale`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`${path} must not embed credentials`);
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const isAllowedTailscale = net.isIPv4(host) && isTailnetAddr(host) && host !== '100.100.100.200';
+  if (host !== 'localhost' && !isLoopbackAddr(host) && !isAllowedTailscale) {
+    throw new Error(`${path} must target loopback or Tailscale (127.0.0.1, ::1, localhost, or 100.64.0.0/10)`);
+  }
+  const port = parsed.port ? Number(parsed.port) : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${path} has an invalid port`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+/**
  * Validate an internal Docker/loopback HTTP proxy URL used inside `muse-browser-bridge`.
  *
  * @param {any} raw
@@ -449,7 +489,7 @@ export function validateMuseConfig(raw) {
 
   const bridgeUrl = raw.bridgeUrl === undefined || raw.bridgeUrl === null || String(raw.bridgeUrl).trim() === ''
     ? DEFAULT_MUSE_CONFIG.bridgeUrl
-    : validateLoopbackHttpUrl(raw.bridgeUrl, 'muse.bridgeUrl');
+    : validateBridgeHttpUrl(raw.bridgeUrl, 'muse.bridgeUrl');
 
   let bridgeSecret = null;
   if (raw.bridgeSecret !== undefined && raw.bridgeSecret !== null && String(raw.bridgeSecret).trim() !== '') {

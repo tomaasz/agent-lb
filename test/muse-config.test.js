@@ -35,6 +35,8 @@ describe('muse-config fail-closed validation', () => {
   it('enforces loopback-only bridgeUrl and region control/proxy URLs', () => {
     assert.equal(validateLoopbackHttpUrl('http://127.0.0.1:3461/', 'bridgeUrl'), 'http://127.0.0.1:3461');
     assert.equal(validateLoopbackHttpUrl('http://localhost:3461', 'bridgeUrl'), 'http://localhost:3461');
+    assert.equal(validateMuseConfig({ bridgeUrl: 'http://100.96.24.39:3461/' }).bridgeUrl, 'http://100.96.24.39:3461');
+    assert.throws(() => validateMuseConfig({ bridgeUrl: 'http://100.100.100.200:3461' }), /loopback or Tailscale/i);
     assert.throws(() => validateMuseConfig({ bridgeUrl: 'http://192.168.1.144:3461' }), /loopback/i);
     assert.throws(() => validateMuseConfig({ bridgeUrl: 'https://127.0.0.1:3461' }), /http:\/\//i);
     assert.throws(() => validateMuseConfig({ bridgeUrl: 'http://user:pass@127.0.0.1:3461' }), /credentials/i);
