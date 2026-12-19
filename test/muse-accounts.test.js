@@ -460,4 +460,42 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(revoked.googleDriveConnected, false);
     assert.equal(revoked.googleDriveEmail, null);
   });
+
+  it('recordProbeResult & _loadSync heal Google Drive relogin entries ("Needs you to log in" / "Wymagane zalogowanie") even from older bridge output', async () => {
+    const { store, storagePath, encryptionKeyPath } = makeStore({ regions: ['direct'], defaultRegion: 'direct' });
+    await store.addAccount({ name: 'muse-5', vpnRegion: 'direct' });
+    await store.recordDriveAccountCheck('muse-5', { connected: true, email: 'gotovalues@gmail.com' });
+
+    const probedEn = await store.recordProbeResult('muse-5', {
+      state: 'healthy',
+      connectors: {
+        googleDriveConnected: true,
+        connectedApps: ['Google Drive Needs you to log in', 'OpenTable'],
+      },
+    });
+    assert.equal(probedEn.googleDriveConnected, false);
+    assert.equal(probedEn.googleDriveEmail, null);
+    assert.deepEqual(probedEn.connectedApps, ['OpenTable']);
+
+    const probedPl = await store.recordProbeResult('muse-5', {
+      state: 'healthy',
+      connectors: {
+        googleDriveConnected: true,
+        connectedApps: ['Dysk Google Wymagane zalogowanie', 'OpenTable'],
+      },
+    });
+    assert.equal(probedPl.googleDriveConnected, false);
+    assert.deepEqual(probedPl.connectedApps, ['OpenTable']);
+
+    // Simulate legacy on-disk state where googleDriveConnected was saved as true alongside relogin string
+    const accInternal = store.getInternalAccount('muse-5');
+    accInternal.googleDriveConnected = true;
+    accInternal.connectedApps = ['Google Drive Needs you to log in', 'OpenTable'];
+    await store._persist();
+    const reloaded = new MuseAccountStore({ storagePath, encryptionKeyPath, regions: ['direct'], defaultRegion: 'direct' });
+    const healed = reloaded.getPublic('muse-5');
+    assert.equal(healed.googleDriveConnected, false);
+    assert.equal(healed.googleDriveEmail, null);
+    assert.deepEqual(healed.connectedApps, ['OpenTable']);
+  });
 });

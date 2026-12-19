@@ -274,12 +274,21 @@ function looksLikeLoginRequired(url, bodyText) {
   return false;
 }
 
-async function findFirstVisible(page, selectors, timeoutMs = 8000) {
+async function findFirstVisible(page, selectors, timeoutMs = 8000, preferLast = false) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     for (const sel of selectors) {
-      const loc = page.locator(sel).first();
-      if (await loc.isVisible().catch(() => false)) return loc;
+      const all = page.locator(sel);
+      if (preferLast) {
+        const count = await all.count().catch(() => 0);
+        for (let i = count - 1; i >= 0; i -= 1) {
+          const loc = all.nth(i);
+          if (await loc.isVisible().catch(() => false)) return loc;
+        }
+      } else {
+        const loc = all.first();
+        if (await loc.isVisible().catch(() => false)) return loc;
+      }
     }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -314,15 +323,55 @@ async function hydrateSessionIntoContext(ctx, sessionBlob) {
   }
 }
 
-async function getChatLogText(page, maxLen = 48000) {
+async function getChatLogSnapshot(page, maxLen = 48000) {
   return page.evaluate((limit) => {
-    const log = document.querySelector('[role="log"][aria-label="Chat messages"]') || document.querySelector('[role="log"]');
-    if (!log) return '';
-    const clone = log.cloneNode(true);
-    clone.querySelectorAll('script, style, noscript, svg, textarea, input, [contenteditable="true"]').forEach((n) => n.remove());
-    const text = (clone.textContent || '').replace(/\s+/g, ' ').trim();
-    return text.length > limit ? text.slice(-limit) : text;
-  }, maxLen).catch(() => '');
+    const candidates = Array.from(document.querySelectorAll('[role="log"]'));
+    if (candidates.length === 0) return { text: '', logIndex: -1, logCount: 0 };
+    const vw = window.innerWidth || 1440;
+    const vh = window.innerHeight || 960;
+    const isVis = (el) => {
+      if (el.closest('[aria-hidden="true"]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 50 || r.height < 50) return false;
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return false;
+      for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+        const st = window.getComputedStyle(cur);
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      }
+      return true;
+    };
+    const indexed = candidates.map((el, idx) => ({ el, idx }));
+    const visible = indexed.filter((item) => isVis(item.el));
+    const pool = visible.length > 0 ? visible : indexed;
+    const labeled = pool.filter((item) => {
+      const lbl = (item.el.getAttribute('aria-label') || '').toLowerCase();
+      return lbl.includes('chat messages') || lbl.includes('wiadomości czatu');
+    });
+    // Prefer the last visible labeled chat log (when a side chat opens alongside a hidden/background main log)
+    const chosen = (labeled.length > 0 ? labeled[labeled.length - 1] : pool[pool.length - 1]) || null;
+    if (!chosen) return { text: '', logIndex: -1, logCount: candidates.length };
+    const parts = [];
+    const walker = document.createTreeWalker(chosen.el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest('script, style, noscript, svg, textarea, input, [contenteditable="true"]')) continue;
+      const t = (node.nodeValue || '').trim();
+      if (t) parts.push(t);
+    }
+    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    return {
+      text: text.length > limit ? text.slice(-limit) : text,
+      logIndex: chosen.idx,
+      logCount: candidates.length,
+    };
+  }, maxLen).catch(() => ({ text: '', logIndex: -1, logCount: 0 }));
+}
+
+async function getChatLogText(page, maxLen = 48000) {
+  const snap = await getChatLogSnapshot(page, maxLen);
+  return snap.text;
 }
 
 async function getLiveBannersText(page, maxLen = 4000) {
@@ -506,6 +555,8 @@ async function handleSend(body) {
         const sideChatSelectors = [
           'button:has-text("Nowy czat poboczny")',
           'button:has-text("New side chat")',
+          '[role="button"]:has-text("Nowy czat poboczny")',
+          '[role="button"]:has-text("New side chat")',
           'button[aria-label*="New side chat" i]',
           'button[aria-label*="Nowy czat poboczny" i]',
           'button[aria-label="New chat"]',
@@ -515,31 +566,34 @@ async function handleSend(body) {
         ];
         let newChatBtn = await findFirstVisible(page, sideChatSelectors, 2500);
         if (!newChatBtn) {
-          // If the Chats / Czaty drawer is collapsed, open it first so "Nowy czat poboczny" becomes visible
+          // If the Chats / Czaty drawer is collapsed, open it first so "New side chat" / "Nowy czat poboczny" becomes visible
           const chatsToggle = await findFirstVisible(
             page,
             [
+              'button[aria-label*="side chat" i][aria-expanded="false"]',
               'button[aria-label="Chats"][aria-expanded="false"]',
               'button[aria-label="Czaty"][aria-expanded="false"]',
+              'button[aria-label*="Open chat and side chats" i]',
+              'button[aria-label*="side chat" i]',
               'button[aria-label="Chats"]',
               'button[aria-label="Czaty"]',
               'button:has-text("Czaty")',
               'button:has-text("Chats")',
             ],
-            2000,
+            2500,
           );
           if (chatsToggle) {
             const expanded = await chatsToggle.getAttribute('aria-expanded').catch(() => null);
             if (expanded !== 'true') {
               await chatsToggle.click({ timeout: 3000 }).catch(() => {});
-              await page.waitForTimeout(700);
+              await page.waitForTimeout(800);
               newChatBtn = await findFirstVisible(page, sideChatSelectors, 2500);
             }
           }
         }
         if (newChatBtn) {
           await newChatBtn.click({ timeout: 3000 }).catch(() => {});
-          await page.waitForTimeout(1200);
+          await page.waitForTimeout(1500);
         }
       }
 
@@ -633,7 +687,12 @@ async function handleSend(body) {
         };
       }
 
-      const composer = await findFirstVisible(page, SELECTORS.chatInputSelectors || ["textarea[aria-label='Message']", 'textarea'], 12000);
+      const composer = await findFirstVisible(
+        page,
+        SELECTORS.chatInputSelectors || ["textarea[aria-label='Message']", 'textarea'],
+        12000,
+        wantsNewThread,
+      );
       if (!composer) {
         const textAgain = await getCleanVisibleText(page, 6000);
         if (looksLikeLoginRequired(page.url(), textAgain)) {
@@ -670,7 +729,13 @@ async function handleSend(body) {
       }
 
       // Snapshot ONLY the chat message log BEFORE sending so old Dec 14 history is strictly excluded from reply/limit parsing
-      const beforeLogText = await getChatLogText(page, 48000);
+      const beforeSnap = await getChatLogSnapshot(page, 48000);
+      const beforeLogText = beforeSnap.text;
+      const effectiveBeforeFor = (snap) => (
+        snap && (snap.logIndex !== beforeSnap.logIndex || snap.logCount !== beforeSnap.logCount)
+          ? ''
+          : beforeLogText
+      );
       const promptStr = String(body.prompt || '');
       await composer.click();
       await composer.fill(promptStr);
@@ -683,6 +748,7 @@ async function handleSend(body) {
           page,
           SELECTORS.sendButtonSelectors || ["button[aria-label='Send']", "button[aria-label*='Send']", "button[type='submit']"],
           3000,
+          wantsNewThread,
         );
         if (sendBtn && (await sendBtn.isEnabled().catch(() => false))) {
           await sendBtn.click();
@@ -694,8 +760,8 @@ async function handleSend(body) {
         const remainingVal = await composer.inputValue().catch(async () => (
           await composer.evaluate((el) => (el.value ?? el.textContent ?? '')).catch(() => '')
         ));
-        const curLog = await getChatLogText(page, 48000);
-        const logDelta = extractAppendedDelta(beforeLogText, curLog);
+        const curSnap = await getChatLogSnapshot(page, 48000);
+        const logDelta = extractAppendedDelta(effectiveBeforeFor(curSnap), curSnap.text);
         const promptProbe = sanitizeUiText(promptStr, 120).slice(0, 32).trim();
         const promptAppearedInDelta = promptProbe.length >= 4
           ? logDelta.includes(promptProbe)
@@ -737,10 +803,12 @@ async function handleSend(body) {
 
       while (Date.now() < pollDeadline) {
         await page.waitForTimeout(1500);
-        const postLogText = await getChatLogText(page, 48000);
+        const postSnap = await getChatLogSnapshot(page, 48000);
+        const postLogText = postSnap.text;
+        const effBefore = effectiveBeforeFor(postSnap);
         const liveBanners = await getLiveBannersText(page, 4000);
-        const deltaLog = extractAppendedDelta(beforeLogText, postLogText);
-        const extracted = extractLatestReply(beforeLogText, postLogText, promptStr);
+        const deltaLog = extractAppendedDelta(effBefore, postLogText);
+        const extracted = extractLatestReply(effBefore, postLogText, promptStr);
         if (extracted) latestReply = extracted;
 
         if (looksLikeLoginRequired(page.url(), liveBanners)) {
@@ -878,7 +946,8 @@ async function handleSend(body) {
       // If no assistant reply, no approval prompt, and Muse never even entered "Muse is working",
       // return an explicit diagnostic error instead of a misleading 200 OK.
       if (!latestReply && !awaiting && !sawMuseWorking && autoApprovedActions.length === 0) {
-        const finalDelta = extractAppendedDelta(beforeLogText, await getChatLogText(page, 48000));
+        const finalSnap = await getChatLogSnapshot(page, 48000);
+        const finalDelta = extractAppendedDelta(effectiveBeforeFor(finalSnap), finalSnap.text);
         return {
           status: 502,
           data: {
@@ -1032,7 +1101,7 @@ async function clickPopoverSettingsItem(page, dlg) {
     .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
     .last();
   let clicked = false;
-  if (await waitForVisibleLocator(popoverMenuItem, 2000)) {
+  if (await waitForVisibleLocator(popoverMenuItem, 1500)) {
     await popoverMenuItem.click({ timeout: 3000 }).catch(() => {});
     clicked = true;
   } else {
@@ -1040,6 +1109,55 @@ async function clickPopoverSettingsItem(page, dlg) {
     if (await waitForVisibleLocator(roleItem, 1000)) {
       await roleItem.click({ timeout: 3000 }).catch(() => {});
       clicked = true;
+    } else {
+      // Meta Muse renders custom StyleX popup menus (not ARIA role="menu" / Radix),
+      // so fall back to a visible clickable "Settings" / "Ustawienia" item strictly outside [role="log"].
+      const coords = await page.evaluate(() => {
+        const re = /^(?:Settings|Ustawienia)$/i;
+        const vw = window.innerWidth || 1440;
+        const vh = window.innerHeight || 960;
+        const candidates = [];
+        const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], a, div, span'));
+        for (let domIdx = 0; domIdx < nodes.length; domIdx += 1) {
+          const el = nodes[domIdx];
+          if (el.closest('[role="log"], [aria-hidden="true"]')) continue;
+          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!re.test(txt)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 20 || r.height < 14 || r.width > 360 || r.height > 72) continue;
+          if (r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh) continue;
+          const st = window.getComputedStyle(el);
+          if (st.pointerEvents === 'none') continue;
+          let hidden = false;
+          for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+            const cst = window.getComputedStyle(cur);
+            if (cst.display === 'none' || cst.visibility === 'hidden' || Number(cst.opacity) === 0) {
+              hidden = true;
+              break;
+            }
+          }
+          if (hidden) continue;
+          const interactive = Boolean(
+            el.matches('button, [role="button"], [role="menuitem"], a')
+            || el.closest('button, [role="button"], [role="menuitem"], a')
+            || st.cursor === 'pointer',
+          );
+          candidates.push({
+            x: Math.round(r.left + r.width / 2),
+            y: Math.round(r.top + r.height / 2),
+            area: r.width * r.height,
+            domIdx,
+            interactive: interactive ? 1 : 0,
+          });
+        }
+        // Prefer interactive elements rendered latest in DOM (popover portals append at end of body), then tightest box
+        candidates.sort((a, b) => (b.interactive - a.interactive) || (b.domIdx - a.domIdx) || (a.area - b.area));
+        return candidates[0] || null;
+      }).catch(() => null);
+      if (coords) {
+        await page.mouse.click(coords.x, coords.y).catch(() => {});
+        clicked = true;
+      }
     }
   }
   if (!clicked) return false;
@@ -1152,7 +1270,7 @@ async function scrapeUsageAndConnectors(page) {
         connectors.googleDriveConnected = false;
         connectors.googleDriveNeedsRelogin = true;
         connectors.connectedApps = (connectors.connectedApps || []).filter(
-          (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
+          (a) => !/^(?:Google\s*Drive|Dysk\s*Google)\b/i.test(String(a)),
         );
       }
     }

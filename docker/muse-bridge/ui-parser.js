@@ -453,6 +453,9 @@ export function extractAppendedDelta(beforeText, afterText) {
  * @param {string} prompt
  * @returns {string | null}
  */
+const USER_TURN_RE = /(?:[Uu][Ss][Ee][Rr]\s+[Mm][Ee][Ss][Ss][Aa][Gg][Ee]:|(?:(?:\b|(?<=\d|[AP]M))You:))\s*/;
+const USER_TURN_GLOBAL_RE = /(?:[Uu][Ss][Ee][Rr]\s+[Mm][Ee][Ss][Ss][Aa][Gg][Ee]:|(?:(?:\b|(?<=\d|[AP]M))You:))\s*/g;
+
 export function extractLatestReply(beforeText, afterText, prompt) {
   const delta = extractAppendedDelta(beforeText, afterText);
   if (!delta) return null;
@@ -463,17 +466,20 @@ export function extractLatestReply(beforeText, afterText, prompt) {
   let anchoredOnPrompt = false;
 
   // 1. Anchor strictly AFTER our sent prompt first so old history (e.g. initial greeting when
-  // `beforeText` was captured before WebSocket hydration) can NEVER be returned as the new reply.
+  // `beforeText` was captured before WebSocket hydration, or stale 4:13 AM turns) can NEVER be
+  // returned as the new reply.
   if (cleanPrompt) {
     const endProbe = cleanPrompt.slice(-Math.min(cleanPrompt.length, 90)).trim();
     const startProbe = cleanPrompt.slice(0, Math.min(cleanPrompt.length, 90)).trim();
     const minProbe = cleanPrompt.length >= 12 ? 12 : Math.max(2, cleanPrompt.length);
+    const hasAssistantLabels = /Assistant\s+message:\s*/i.test(tail);
+    const hasUserLabels = USER_TURN_RE.test(tail);
 
     // If Muse explicitly labels turns (`User message:` ... `Assistant message:`), anchor on the last
     // User block before its Assistant reply so an assistant quoting our prompt never truncates itself.
     let labelAnchored = false;
-    if (/Assistant\s+message:\s*/i.test(tail) && /\b(?:User\s+message:|You:)\s*/i.test(tail)) {
-      const userMatches = [...tail.matchAll(/\b(?:User\s+message:|You:)\s*/gi)];
+    if (hasAssistantLabels && hasUserLabels) {
+      const userMatches = [...tail.matchAll(USER_TURN_GLOBAL_RE)];
       for (let i = userMatches.length - 1; i >= 0; i -= 1) {
         const uStart = userMatches[i].index;
         const uSlice = tail.slice(uStart);
@@ -506,9 +512,9 @@ export function extractLatestReply(beforeText, afterText, prompt) {
           }
           tail = afterStart.slice(cleanPrompt.length).trim();
           anchoredOnPrompt = true;
-        } else if (!cleanBefore) {
-          // Chat log was empty before send and our prompt is not in the log yet:
-          // everything visible so far is pre-existing history loading asynchronously.
+        } else if (!cleanBefore || hasUserLabels) {
+          // Either chat log was empty before send OR delta contains historical User turns
+          // without our newly sent prompt -> this is old history loading asynchronously, not our reply.
           return null;
         }
       }
@@ -521,18 +527,19 @@ export function extractLatestReply(beforeText, afterText, prompt) {
     if (firstAsst >= 0) {
       const segments = tail
         .slice(firstAsst)
-        .split(/\b(?:User\s+message:|You:)\s*/i)[0]
+        .split(USER_TURN_RE)[0]
         .replace(/Assistant\s+message:\s*/gi, ' ')
         .trim();
       if (segments) tail = segments;
     }
-  } else if (anchoredOnPrompt && /^(?:User\s+message:|You:)\s*$/i.test(tail)) {
+  } else if (anchoredOnPrompt && new RegExp(`^${USER_TURN_RE.source}$`).test(tail)) {
     return null;
   }
 
   // Strip trailing composer / UI chrome noise
   tail = tail
-    .replace(/^(?:User\s+message:|You:|Assistant\s+message:)\s*/i, '')
+    .replace(new RegExp(`^${USER_TURN_RE.source}`), '')
+    .replace(/^Assistant\s+message:\s*/i, '')
     .replace(/\b(?:Muse\s+is\s+working|Show\s+in\s+library|Open\s+chat\s+and\s+side\s+chats|Dictate\s+a\s+message|Attach\s+file|Send\s+message)\b\.*/gi, ' ')
     .replace(/\s+Message\s*$/, '')
     .replace(/\s+/g, ' ')
@@ -561,6 +568,7 @@ const DRIVE_AUTH_ERROR_PHRASE_RE = new RegExp(
     'sign\\s*in\\s+required',
     'log\\s*in\\s+required',
     'login\\s+required',
+    'needs\\s+(?:(?:you\\s+)?to\\s+)?(?:log\\s*in|sign\\s*in|re-?connect\\w*|re-?auth\\w*)',
     'reconnect\\s+required',
     're-?auth(?:orize|enticate)?\\s+required',
     '(?:authorization|session|token|connection|access)\\s+expired',
@@ -683,7 +691,7 @@ export function parseConnectedApps(
         || cleaned.length > 48
         || /^(?:Available|Featured|Productivity|Social|Dostępne|Wyróżnione|Produktywność|Społeczności|Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje|Settings|Ustawienia)$/i.test(cleaned)
       ) continue;
-      if (googleDriveNeedsRelogin && /^(?:Google\s*Drive|Dysk\s*Google)$/i.test(cleaned)) {
+      if (googleDriveNeedsRelogin && /^(?:Google\s*Drive|Dysk\s*Google)\b/i.test(cleaned)) {
         continue;
       }
       const key = cleaned.toLowerCase();

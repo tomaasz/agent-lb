@@ -297,7 +297,7 @@ describe('Muse UI parser & approval safety evaluator', () => {
     const inlineDisconnected = parseConnectedApps('Integrations Google Drive Connect Notion Disconnect', { allowInlineStatus: true });
     assert.equal(inlineDisconnected.googleDriveConnected, false);
 
-    // Real Muse Polish & English revoked Google Drive state ("Wymagane zalogowanie" / "Sign in required")
+    // Real Muse Polish & English revoked Google Drive state ("Wymagane zalogowanie" / "Sign in required" / "Needs you to log in")
     const plRelogin = parseConnectedApps('Łączniki Połączone Dysk Google Wymagane zalogowanie Wyświetl', { inConnectedTab: true });
     assert.equal(plRelogin.googleDriveConnected, false);
     assert.equal(plRelogin.googleDriveNeedsRelogin, true);
@@ -306,6 +306,13 @@ describe('Muse UI parser & approval safety evaluator', () => {
     const enRelogin = parseConnectedApps('Connectors Connected Google Drive Sign in required View', { inConnectedTab: true });
     assert.equal(enRelogin.googleDriveConnected, false);
     assert.equal(enRelogin.googleDriveNeedsRelogin, true);
+
+    const enNeedsLogin = parseConnectedApps('Connectors Connected Google Drive Needs you to log in View OpenTable View', { inConnectedTab: true });
+    assert.equal(enNeedsLogin.googleDriveConnected, false);
+    assert.equal(enNeedsLogin.googleDriveNeedsRelogin, true);
+    assert.deepEqual(enNeedsLogin.connectedApps, ['OpenTable']);
+    assert.equal(detectDriveAuthErrorText('Google Drive Needs you to log in'), true);
+    assert.equal(detectDriveAuthErrorText('Google Drive needs to sign in'), true);
 
     assert.equal(
       detectDriveAuthErrorText('Produktywność Dysk Google Wymagane zalogowanie Wyświetl Dane finansowe (Plaid) Połącz'),
@@ -359,6 +366,17 @@ describe('Muse UI parser & approval safety evaluator', () => {
     assert.equal(
       extractLatestReply('', quotedReply, 'Sprawdź Google Drive'),
       'Wykonałem „Sprawdź Google Drive”: połączony z gotovalues@gmail.com.',
+    );
+
+    // Squashed timestamps (`4:13 AMUser message:`) in old history without our prompt must NEVER leak
+    const squashedOldHistory = 'Earlier summary.4:13 AMUser message: Stare zadanie z inbox/ Assistant message: Bez zmian.4:46 AMUser message: Kolejne stare zadanie Assistant message: Nadal bez zmian.';
+    assert.equal(extractLatestReply('Earlier summary.', squashedOldHistory, prompt), null);
+
+    // Squashed timestamps WITH our prompt extract ONLY the new assistant reply and don't split on lowercase "you:"
+    const squashedWithNew = `${squashedOldHistory}5:40 PMUser message: ${prompt} Assistant message: Here is the Drive account for you: gotovalues@gmail.com.5:41 PMUser message: Something later`;
+    assert.equal(
+      extractLatestReply('Earlier summary.', squashedWithNew, prompt),
+      'Here is the Drive account for you: gotovalues@gmail.com.5:41 PM',
     );
   });
 });

@@ -21,6 +21,7 @@ const REPLY_DRIVE_AUTH_ERR_RE = new RegExp(
     'sign\\s*in\\s+required',
     'log\\s*in\\s+required',
     'login\\s+required',
+    'needs\\s+(?:(?:you\\s+)?to\\s+)?(?:log\\s*in|sign\\s*in|re-?connect\\w*|re-?auth\\w*)',
     'reconnect\\s+required',
     're-?auth(?:orize|enticate)?\\s+required',
     '(?:authorization|session|token|connection|access)\\s+expired',
@@ -67,6 +68,23 @@ function replyIndicatesDriveDisconnected(replyText) {
     }
   }
   return false;
+}
+
+/**
+ * Defensive check on `connectedApps` entries (handles both fresh and older bridge versions
+ * that may emit `"Google Drive Needs you to log in"` or `"Dysk Google Wymagane zalogowanie"`).
+ *
+ * @param {string[]} apps
+ * @returns {boolean}
+ */
+function connectedAppsIndicateDriveRelogin(apps) {
+  if (!Array.isArray(apps) || apps.length === 0) return false;
+  return apps.some((a) => replyIndicatesDriveDisconnected(String(a || '')));
+}
+
+function stripDriveApps(apps) {
+  if (!Array.isArray(apps)) return [];
+  return apps.filter((a) => !/^(?:Google\s*Drive|Dysk\s*Google)\b/i.test(String(a || '').trim()));
 }
 
 export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
@@ -349,6 +367,11 @@ export class MuseAccountStore {
       if (!acc || typeof acc.name !== 'string') continue;
       try {
         const name = normalizeMuseAccountName(acc.name);
+        const rawApps = normalizeConnectedApps(acc.connectedApps);
+        const reloginFromApps = connectedAppsIndicateDriveRelogin(rawApps);
+        const loadedGdConnected = reloginFromApps
+          ? false
+          : (typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null);
         this._accounts.set(name, {
           name,
           label: typeof acc.label === 'string' && acc.label.trim() ? acc.label.trim() : name,
@@ -379,9 +402,9 @@ export class MuseAccountStore {
           sendCount: Number(acc.sendCount) || 0,
           sessionUpdatedAt: acc.sessionUpdatedAt || null,
           usage: normalizeUsageSnapshot(acc.usage),
-          googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
-          googleDriveEmail: normalizeDriveEmail(acc.googleDriveEmail),
-          connectedApps: normalizeConnectedApps(acc.connectedApps),
+          googleDriveConnected: loadedGdConnected,
+          googleDriveEmail: loadedGdConnected === false ? null : normalizeDriveEmail(acc.googleDriveEmail),
+          connectedApps: reloginFromApps ? stripDriveApps(rawApps) : rawApps,
           connectorsCheckedAt: typeof acc.connectorsCheckedAt === 'string' ? acc.connectorsCheckedAt : null,
           createdAt: acc.createdAt || new Date(this._now()).toISOString(),
           password: typeof acc.password === 'string' && acc.password.length > 0 ? acc.password : null,
@@ -951,9 +974,7 @@ export class MuseAccountStore {
         acc.googleDriveEmail = null;
         acc.connectorsCheckedAt = iso;
         if (Array.isArray(acc.connectedApps)) {
-          acc.connectedApps = acc.connectedApps.filter(
-            (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
-          );
+          acc.connectedApps = stripDriveApps(acc.connectedApps);
         }
       }
     }
@@ -1068,14 +1089,22 @@ export class MuseAccountStore {
     }
 
     if (probe?.connectors && typeof probe.connectors === 'object') {
-      if (typeof probe.connectors.googleDriveConnected === 'boolean') {
+      const normApps = Array.isArray(probe.connectors.connectedApps)
+        ? normalizeConnectedApps(probe.connectors.connectedApps)
+        : null;
+      const driveNeedsRelogin = Boolean(probe.connectors.googleDriveNeedsRelogin)
+        || (normApps ? connectedAppsIndicateDriveRelogin(normApps) : false);
+      if (driveNeedsRelogin) {
+        acc.googleDriveConnected = false;
+        acc.googleDriveEmail = null;
+      } else if (typeof probe.connectors.googleDriveConnected === 'boolean') {
         acc.googleDriveConnected = probe.connectors.googleDriveConnected;
         if (probe.connectors.googleDriveConnected === false) {
           acc.googleDriveEmail = null;
         }
       }
-      if (Array.isArray(probe.connectors.connectedApps)) {
-        acc.connectedApps = normalizeConnectedApps(probe.connectors.connectedApps);
+      if (normApps) {
+        acc.connectedApps = driveNeedsRelogin ? stripDriveApps(normApps) : normApps;
       }
       acc.connectorsCheckedAt = typeof probe.connectors.checkedAt === 'string' && probe.connectors.checkedAt
         ? probe.connectors.checkedAt.slice(0, 40)
@@ -1158,9 +1187,7 @@ export class MuseAccountStore {
     acc.googleDriveEmail = acc.googleDriveConnected ? normalizeDriveEmail(result?.email) : null;
     acc.connectorsCheckedAt = iso;
     if (!acc.googleDriveConnected && Array.isArray(acc.connectedApps)) {
-      acc.connectedApps = acc.connectedApps.filter(
-        (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
-      );
+      acc.connectedApps = stripDriveApps(acc.connectedApps);
     }
     try {
       await this._persist();
