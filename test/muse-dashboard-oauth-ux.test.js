@@ -598,3 +598,59 @@ test("Dashboard extension bridge renders Open in tab & Save from browser buttons
   assert.ok(reRenderedDrawer);
   assert.equal(reRenderedDrawer.open, true, "More drawer open state should survive fleet refresh");
 });
+
+test("Muse card displays connected Google Drive email and supports Check GD account action inside More drawer", async () => {
+  const apiCalls = [];
+  const { sandbox, nodesById, notes } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url, method) => {
+      apiCalls.push({ url, method });
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            {
+              name: "muse-10",
+              email: "hemant.dubey@wapium.com",
+              state: "healthy",
+              enabled: true,
+              vpnRegion: "direct",
+              hasSession: true,
+              googleDriveConnected: true,
+              googleDriveEmail: "gotovalues@gmail.com",
+            },
+          ],
+        };
+      }
+      if (url === "/agent-lb/api/muse/accounts/muse-10/check-drive") {
+        return {
+          ok: true,
+          driveCheck: { connected: true, email: "gotovalues@gmail.com" },
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const gdBadge = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "SPAN" && n.textContent === "✓ GD: gotovalues@gmail.com",
+  )[0];
+  assert.ok(gdBadge, "expected GD badge with connected Google account email");
+
+  const checkDriveBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Sprawdź konto GD",
+  )[0];
+  assert.ok(checkDriveBtn, "expected Check GD account button inside More drawer");
+  checkDriveBtn.click();
+  await flushMicrotasks();
+
+  assert.equal(apiCalls.some((c) => c.url === "/agent-lb/api/muse/accounts/muse-10/check-drive" && c.method === "POST"), true);
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("gotovalues@gmail.com")), true);
+});

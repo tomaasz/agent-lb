@@ -337,6 +337,7 @@ export function sanitizeMuseForViewer(payload) {
         }
       : null,
     googleDriveConnected: typeof a.googleDriveConnected === 'boolean' ? a.googleDriveConnected : null,
+    googleDriveEmail: null,
     egress: a.egress
       ? { ok: Boolean(a.egress.ok), mode: a.egress.mode || null, country: a.egress.country || null, stale: Boolean(a.egress.stale) }
       : null,

@@ -63,7 +63,7 @@ const OPERATOR_ALLOWED_POST = new Set([
   '/api/muse/check-all',
 ]);
 
-const OPERATOR_ALLOWED_MUSE_POST_SEGMENT_RE = /^\/api\/muse\/accounts\/([^/]+)\/(?:send|check|token-limit|import-session|login-session(?:\/(?:complete|cancel))?|oauth\/(?:start|poll|cancel|refresh|import))$/;
+const OPERATOR_ALLOWED_MUSE_POST_SEGMENT_RE = /^\/api\/muse\/accounts\/([^/]+)\/(?:send|check|check-drive|token-limit|import-session|login-session(?:\/(?:complete|cancel))?|oauth\/(?:start|poll|cancel|refresh|import))$/;
 
 /**
  * Determines whether a scoped `operator` role is permitted to invoke the

@@ -6,6 +6,7 @@ var museFleetModule = (function () {
   var oauthPollTimer = null;
   var startingAccount = null;
   var checkingAccounts = {};
+  var checkingDriveAccounts = Object.create(null);
   var checkingAll = false;
   var expandedMoreAccounts = Object.create(null);
   var loginRequestSeq = 0;
@@ -501,7 +502,14 @@ var museFleetModule = (function () {
       if (acc.exchangeDir || typeof acc.googleDriveConnected === 'boolean') {
         var gdRow = el('div', 'muse-gd-row');
         if (acc.googleDriveConnected === true) {
-          gdRow.appendChild(el('span', 'badge badge-ok', '✓ ' + t('museGdConnected')));
+          var gdLabel = acc.googleDriveEmail
+            ? ('✓ GD: ' + acc.googleDriveEmail)
+            : ('✓ ' + t('museGdConnected'));
+          var gdBadge = el('span', 'badge badge-ok', gdLabel);
+          if (acc.googleDriveEmail) {
+            gdBadge.title = t('museGdConnected') + ' (' + acc.googleDriveEmail + ')';
+          }
+          gdRow.appendChild(gdBadge);
         } else if (acc.googleDriveConnected === false) {
           gdRow.appendChild(el('span', 'badge badge-warn', '✗ ' + t('museGdDisconnected')));
         } else if (acc.hasSession) {
@@ -927,6 +935,38 @@ var museFleetModule = (function () {
           moreActions.appendChild(btnLogin);
         }
 
+        if (acc.hasSession) {
+          var isCheckingDriveThis = Boolean(checkingDriveAccounts[acc.name]);
+          var btnCheckDrive = el('button', 'btn btn-xs', isCheckingDriveThis ? t('museCheckingDriveBtn') : t('museCheckDriveBtn'));
+          btnCheckDrive.type = 'button';
+          btnCheckDrive.disabled = isCheckingDriveThis;
+          btnCheckDrive.addEventListener('click', function () {
+            if (checkingDriveAccounts[acc.name]) return;
+            checkingDriveAccounts[acc.name] = true;
+            if (lastMuseData) renderMusePayload(lastMuseData);
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check-drive', 'POST', {}).then(function (r) {
+              delete checkingDriveAccounts[acc.name];
+              if (r && r.ok && r.driveCheck) {
+                if (r.driveCheck.connected === true && r.driveCheck.email) {
+                  notifyMuse(t('museCheckDriveOk').replace('{name}', acc.name).replace('{email}', r.driveCheck.email));
+                } else if (r.driveCheck.connected === false) {
+                  notifyMuse(t('museCheckDriveDisconnected').replace('{name}', acc.name), true);
+                } else {
+                  notifyMuse(t('museCheckDriveInconclusive').replace('{name}', acc.name), true);
+                }
+                loadMuseFleet();
+              } else {
+                notifyMuse(acc.name + ': ' + ((r && r.error) || 'drive check failed'), true);
+                loadMuseFleet();
+              }
+            }).catch(function () {
+              delete checkingDriveAccounts[acc.name];
+              if (lastMuseData) renderMusePayload(lastMuseData);
+            });
+          });
+          moreActions.appendChild(btnCheckDrive);
+        }
+
         var btnWake = el('button', 'btn btn-xs', t('museWakeBtn'));
         btnWake.type = 'button';
         btnWake.addEventListener('click', function () {
@@ -1269,6 +1309,7 @@ var museFleetModule = (function () {
     registerDashboardHook('logout', function () {
       loginRequestSeq += 1;
       startingAccount = null;
+      checkingDriveAccounts = Object.create(null);
       expandedMoreAccounts = Object.create(null);
       stopOauthPolling();
       activeOauth = null;

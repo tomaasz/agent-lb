@@ -778,6 +778,33 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       assert.equal(expJson.cookies.length, 1);
       assert.equal(expJson.cookies[0].name, 'hatch_sess');
       assert.equal(expJson.cookies[0].value, 'muse-cookie-secret');
+
+      // POST /check-drive: 403 for viewer and station key; 200 for operator & admin; viewer GET strips googleDriveEmail
+      for (const headers of [
+        { cookie: env.viewerCookie, 'content-type': 'application/json' },
+        { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+      ]) {
+        const rDriveDeny = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/check-drive`, {
+          method: 'POST',
+          headers,
+          body: '{}',
+        });
+        assert.equal(rDriveDeny.status, 403);
+      }
+      const rDriveOp = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/check-drive`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rDriveOp.status, 200);
+      await env.museStore.recordDriveAccountCheck('anna@example.com', { connected: true, email: 'drive-owner@gmail.com' });
+      const rViewerAfter = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { cookie: env.viewerCookie },
+      });
+      const viewerJson = await rViewerAfter.json();
+      assert.equal(viewerJson.accounts[0].googleDriveConnected, true);
+      assert.equal(viewerJson.accounts[0].googleDriveEmail, null);
+      assert.ok(!JSON.stringify(viewerJson).includes('drive-owner@gmail.com'));
     } finally {
       await env.close();
     }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MuseAccountStore } from '../src/muse-accounts.js';
+import { MuseAccountStore, parseDriveAccountReply } from '../src/muse-accounts.js';
 import { classifyVaultItem } from '../src/vault-provider.js';
 import { matchCandidateInPool, evaluateVaultRecommendation, buildImportedAccountFromVaultItem } from '../src/vault-discovery.js';
 
@@ -424,5 +424,36 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     });
     assert.equal(updated.googleDriveConnected, false);
     assert.deepEqual(updated.connectedApps, ['Notion']);
+  });
+
+  it('parseDriveAccountReply & recordDriveAccountCheck persist googleDriveEmail and strip it on disconnect', async () => {
+    // Picks personal Google email over Muse mailbox and service account
+    const parsed = parseDriveAccountReply(
+      'Konto Muse hemant.dubey@wapium.com jest połączone z Google Drive: gotovalues@gmail.com (udostępnione dla akta-exchange@morphe-updater.iam.gserviceaccount.com).',
+      { museEmail: 'hemant.dubey@wapium.com' },
+    );
+    assert.deepEqual(parsed, { connected: true, email: 'gotovalues@gmail.com' });
+
+    assert.deepEqual(parseDriveAccountReply('BRAK_DOSTEPU'), { connected: false, email: null });
+    assert.deepEqual(
+      parseDriveAccountReply('Widzę tylko konto serwisowe akta-exchange@morphe-updater.iam.gserviceaccount.com.'),
+      { connected: null, email: null },
+    );
+    assert.deepEqual(parseDriveAccountReply('Sprawdziłem dysk, jest ok.'), { connected: null, email: null });
+
+    const { store, storagePath, encryptionKeyPath } = makeStore({ regions: ['direct'], defaultRegion: 'direct' });
+    await store.addAccount({ name: 'muse-10', email: 'hemant.dubey@wapium.com', vpnRegion: 'direct' });
+    const saved = await store.recordDriveAccountCheck('muse-10', { connected: true, email: 'Gotovalues@Gmail.com' });
+    assert.equal(saved.googleDriveConnected, true);
+    assert.equal(saved.googleDriveEmail, 'gotovalues@gmail.com');
+
+    // Reload verifies encrypted persistence
+    const reloaded = new MuseAccountStore({ storagePath, encryptionKeyPath, regions: ['direct'], defaultRegion: 'direct' });
+    assert.equal(reloaded.getPublic('muse-10').googleDriveEmail, 'gotovalues@gmail.com');
+
+    // Revoked Drive clears googleDriveEmail
+    const revoked = await reloaded.recordDriveAccountCheck('muse-10', { connected: false, email: null });
+    assert.equal(revoked.googleDriveConnected, false);
+    assert.equal(revoked.googleDriveEmail, null);
   });
 });

@@ -69,6 +69,63 @@ function replyIndicatesDriveDisconnected(replyText) {
 
 export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
+const DRIVE_EMAIL_STRICT_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DRIVE_EMAIL_EXTRACT_RE = /\b([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})\b/g;
+
+function normalizeDriveEmail(raw) {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 160 || CONTROL_CHAR_RE.test(cleaned) || !DRIVE_EMAIL_STRICT_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+/**
+ * Parse a live Muse reply to a read-only Google Drive account probe.
+ * Returns `{ connected: true, email }` when a Drive owner email is identified,
+ * `{ connected: false, email: null }` when Drive access is revoked/disconnected,
+ * or `{ connected: null, email: null }` when the reply is inconclusive.
+ *
+ * @param {string | null | undefined} replyText
+ * @param {{ museEmail?: string | null }} [opts]
+ * @returns {{ connected: boolean | null, email: string | null }}
+ */
+export function parseDriveAccountReply(replyText, { museEmail = null } = {}) {
+  const safe = String(replyText || '').replace(/\s+/g, ' ').trim();
+  if (!safe) return { connected: null, email: null };
+  if (
+    replyIndicatesDriveDisconnected(safe)
+    || /\b(?:brak_dostepu|brak\s+dost[eę]pu|nie\s+mam\s+(?:teraz\s+)?dost[eę]pu|no\s+access\s+to\s+google\s+drive|cannot\s+access\s+google\s+drive)\b/i.test(safe)
+  ) {
+    return { connected: false, email: null };
+  }
+
+  const museNorm = typeof museEmail === 'string' ? museEmail.trim().toLowerCase() : '';
+  const found = [];
+  const seen = new Set();
+  for (const m of safe.matchAll(DRIVE_EMAIL_EXTRACT_RE)) {
+    const candidate = normalizeDriveEmail(m[1]);
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    found.push(candidate);
+  }
+  if (found.length === 0) {
+    return { connected: null, email: null };
+  }
+
+  const nonService = found.filter((e) => !e.endsWith('.gserviceaccount.com'));
+  if (nonService.length === 0) {
+    return { connected: null, email: null };
+  }
+  const nonMuse = museNorm ? nonService.filter((e) => e !== museNorm) : nonService;
+  const pool = nonMuse.length > 0 ? nonMuse : nonService;
+  const gmailFirst = pool.find((e) => e.endsWith('@gmail.com') || e.endsWith('@googlemail.com'));
+  return {
+    connected: true,
+    email: gmailFirst || pool[0],
+  };
+}
 
 /**
  * Validate a Muse account name (`muse-1`, `jan.kowalski`, `jan@example.com`, ...).
@@ -321,6 +378,7 @@ export class MuseAccountStore {
           sessionUpdatedAt: acc.sessionUpdatedAt || null,
           usage: normalizeUsageSnapshot(acc.usage),
           googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
+          googleDriveEmail: normalizeDriveEmail(acc.googleDriveEmail),
           connectedApps: normalizeConnectedApps(acc.connectedApps),
           connectorsCheckedAt: typeof acc.connectorsCheckedAt === 'string' ? acc.connectorsCheckedAt : null,
           createdAt: acc.createdAt || new Date(this._now()).toISOString(),
@@ -501,6 +559,7 @@ export class MuseAccountStore {
       sessionUpdatedAt: null,
       usage: null,
       googleDriveConnected: null,
+      googleDriveEmail: null,
       connectedApps: [],
       connectorsCheckedAt: null,
       createdAt: new Date(this._now()).toISOString(),
@@ -887,6 +946,7 @@ export class MuseAccountStore {
       acc.lastReplyAt = iso;
       if (replyIndicatesDriveDisconnected(outcome.reply)) {
         acc.googleDriveConnected = false;
+        acc.googleDriveEmail = null;
         acc.connectorsCheckedAt = iso;
         if (Array.isArray(acc.connectedApps)) {
           acc.connectedApps = acc.connectedApps.filter(
@@ -1008,6 +1068,9 @@ export class MuseAccountStore {
     if (probe?.connectors && typeof probe.connectors === 'object') {
       if (typeof probe.connectors.googleDriveConnected === 'boolean') {
         acc.googleDriveConnected = probe.connectors.googleDriveConnected;
+        if (probe.connectors.googleDriveConnected === false) {
+          acc.googleDriveEmail = null;
+        }
       }
       if (Array.isArray(probe.connectors.connectedApps)) {
         acc.connectedApps = normalizeConnectedApps(probe.connectors.connectedApps);
@@ -1065,6 +1128,38 @@ export class MuseAccountStore {
       acc.lastError = probe.detail ? String(probe.detail).slice(0, 160) : 'probe_failed';
     }
 
+    try {
+      await this._persist();
+    } catch (err) {
+      this._accounts.set(name, backup);
+      throw err;
+    }
+    return this.toPublicView(acc);
+  }
+
+  /**
+   * Persist the result of an active Google Drive account-owner check.
+   *
+   * @param {string} rawName
+   * @param {{ connected: boolean, email?: string | null, checkedAt?: string | null }} result
+   */
+  async recordDriveAccountCheck(rawName, result) {
+    const name = normalizeMuseAccountName(rawName);
+    const acc = this._accounts.get(name);
+    if (!acc) return null;
+    const backup = structuredClone(acc);
+    const iso = typeof result?.checkedAt === 'string' && result.checkedAt
+      ? result.checkedAt.slice(0, 40)
+      : new Date(this._now()).toISOString();
+
+    acc.googleDriveConnected = Boolean(result?.connected);
+    acc.googleDriveEmail = acc.googleDriveConnected ? normalizeDriveEmail(result?.email) : null;
+    acc.connectorsCheckedAt = iso;
+    if (!acc.googleDriveConnected && Array.isArray(acc.connectedApps)) {
+      acc.connectedApps = acc.connectedApps.filter(
+        (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
+      );
+    }
     try {
       await this._persist();
     } catch (err) {
@@ -1250,6 +1345,7 @@ export class MuseAccountStore {
       sessionUpdatedAt: acc.sessionUpdatedAt,
       usage: acc.usage ? { ...acc.usage } : null,
       googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
+      googleDriveEmail: acc.googleDriveEmail || null,
       connectedApps: Array.isArray(acc.connectedApps) ? [...acc.connectedApps] : [],
       connectorsCheckedAt: acc.connectorsCheckedAt || null,
       createdAt: acc.createdAt,

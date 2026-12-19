@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { readControlBody } from './control-body.js';
 import { SlidingWindowRpmLimiter } from './routing-policy.js';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
-import { normalizeMuseAccountName, isValidMuseAccountNameSegment } from './muse-accounts.js';
+import { normalizeMuseAccountName, isValidMuseAccountNameSegment, parseDriveAccountReply } from './muse-accounts.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
 import { normalizeImportedMuseSession } from './muse-session-import.js';
@@ -1265,6 +1265,55 @@ export function createMuseControlHandler({
       }
       const out = await executeProbe(name, { includeUsage, autoApprove });
       sendJson(res, out.status, out.body);
+      return true;
+    }
+
+    // 4b-2. POST /api/muse/accounts/:name/check-drive (Admin or Operator: live read-only Google Drive owner email check)
+    const checkDriveMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/check-drive$/);
+    if (req.method === 'POST' && checkDriveMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for Drive account check' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(checkDriveMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const internal = store.getInternalAccount(name);
+      if (!internal) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+      const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i podaj wyłącznie adres e-mail konta Google, z którym jesteś połączony. Jeśli nie masz dostępu do Dysku Google, napisz dokładnie: BRAK_DOSTEPU.';
+      const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 25_000);
+      const out = await executeSend(name, { prompt: probePrompt, replyWaitMs });
+      if (!out.body?.ok) {
+        sendJson(res, out.status, out.body);
+        return true;
+      }
+      const parsed = out.body.awaitingApproval
+        ? { connected: null, email: null }
+        : parseDriveAccountReply(out.body.reply, { museEmail: internal.email });
+      let updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
+      if (typeof parsed.connected === 'boolean') {
+        await store.recordDriveAccountCheck(name, {
+          connected: parsed.connected,
+          email: parsed.email,
+        });
+        updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
+      }
+      sendJson(res, 200, {
+        ok: true,
+        account: updatedAccount,
+        driveCheck: {
+          connected: parsed.connected,
+          email: parsed.email,
+          reply: out.body.reply || null,
+        },
+      });
       return true;
     }
 
