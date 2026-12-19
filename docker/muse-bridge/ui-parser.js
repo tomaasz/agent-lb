@@ -91,9 +91,9 @@ const DANGEROUS_APPROVAL_RE = new RegExp(
 
 const ALLOWED_UI_BUTTON_RE = /^(?:allow|approve|allow\s+once|allow\s+always|continue|confirm|zezwól|zatwierdź|zezwól\s+raz|zezwól\s+zawsze|kontynuuj|potwierdź)$/i;
 
-const DRIVE_CONTEXT_RE = /\b(?:google\s+drive|dysk\s+google|gdrive|drive\s+connector|drive\s+files?|drive\s+folder)\b/i;
+const DRIVE_CONTEXT_RE = /\b(?:google\s+drive|dysk[a-z\u00C0-\u024F]*\s+google|gdrive|drive\s+connector|drive\s+files?|drive\s+folder)\b/i;
 
-const SAFE_DRIVE_OPERATION_RE = /\b(?:read|list|search|find|get|fetch|open|view|inspect|download|create|write|save|upload|update|move|copy|rename|organize|folder|file|files|subfolder|document|odczyt\w*|zapis\w*|aktualiz\w*|przenie\w*|utwórz|plik\w*|folder\w*)\b/i;
+const SAFE_DRIVE_OPERATION_RE = /\b(?:read|list|search|find|get|fetch|open|view|inspect|download|create|write|save|upload|update|move|copy|rename|organize|folder|file|files|subfolder|document|odczyt[a-z\u00C0-\u024F]*|zapis[a-z\u00C0-\u024F]*|aktualiz[a-z\u00C0-\u024F]*|przenie[a-z\u00C0-\u024F]*|przeno[a-z\u00C0-\u024F]*|utw[oó]rz[a-z\u00C0-\u024F]*|manifest[a-z\u00C0-\u024F]*|plik[a-z\u00C0-\u024F]*|folder[a-z\u00C0-\u024F]*)\b/i;
 
 const EXCHANGE_SUBPATH_RE = /\b(?:inbox|outbox|in_progress|done|failed|imported|reference|instructions\.md|batch[_a-z0-9-]*)\b/i;
 
@@ -319,9 +319,9 @@ export function detectApprovalPrompt({
     const btnText = sanitizeUiText(btn?.text, 48);
     if (!btnText || !ALLOWED_UI_BUTTON_RE.test(btnText)) continue;
 
-    const ctxText = sanitizeUiText(btn?.contextText || '', 600);
+    const ctxText = sanitizeUiText(btn?.contextText || '', 1200);
     // Must be inside a real approval/permission/verification context (not a generic navigation button)
-    const looksLikeApprovalCard = /\b(?:allow|approve|permission|confirm|tool|connector|google\s+drive|dysk\s+google|access|action|wants?\s+to|would\s+like\s+to|run|read|write|create|upload|update|move|list|search|zezwól|zatwierdź|zatwierdzenia|uprawnien\w*|łącznik\w*|akcj\w*|zaktualiz\w*|przenie\w*|zapis\w*|utwórz|plik\w*|folder\w*)\b/i.test(ctxText)
+    const looksLikeApprovalCard = /\b(?:allow|approve|permission|confirm|tool|connector|google\s+drive|dysk[a-z\u00C0-\u024F]*\s+google|access|action|wants?\s+to|would\s+like\s+to|run|read|write|create|upload|update|move|list|search|zezw[oó]l[a-z\u00C0-\u024F]*|zatwierd[zź][a-z\u00C0-\u024F]*|weryfikacj[a-z\u00C0-\u024F]*|uprawnien[a-z\u00C0-\u024F]*|łącznik[a-z\u00C0-\u024F]*|akcj[a-z\u00C0-\u024F]*|zaktualiz[a-z\u00C0-\u024F]*|przenie[a-z\u00C0-\u024F]*|przeno[a-z\u00C0-\u024F]*|zapis[a-z\u00C0-\u024F]*|utw[oó]rz[a-z\u00C0-\u024F]*|plik[a-z\u00C0-\u024F]*|folder[a-z\u00C0-\u024F]*)\b/i.test(ctxText)
       || DANGEROUS_APPROVAL_RE.test(ctxText);
     if (!looksLikeApprovalCard) continue;
 

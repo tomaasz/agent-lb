@@ -374,12 +374,13 @@ async function waitForMuseChatHydration(page, timeoutMs = 15000) {
 
 async function inspectStatusPanelApprovals(page) {
   try {
-    const tab = page.locator('button[aria-label="Approvals"], button[aria-label="Zatwierdzenia"]').first();
-    if (!(await tab.isVisible().catch(() => false))) {
-      return { text: '', buttons: [] };
+    const tab = page.locator(
+      'button[aria-label="Approvals"], button[aria-label="Zatwierdzenia"], button[aria-label*="approval" i], button[aria-label*="zatwierdz" i], button[aria-label*="weryfikacj" i]',
+    ).first();
+    if (await tab.isVisible().catch(() => false)) {
+      await tab.click().catch(() => {});
+      await page.waitForTimeout(800);
     }
-    await tab.click().catch(() => {});
-    await page.waitForTimeout(800);
     return await page.evaluate(() => {
       const panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
       if (!panel) return { text: '', buttons: [] };
@@ -404,7 +405,7 @@ async function inspectStatusPanelApprovals(page) {
         buttons.push({
           index: idx++,
           text: t,
-          contextText: panelText.slice(0, 800),
+          contextText: panelText.slice(0, 1200),
           x: Math.round(r.x + r.width / 2),
           y: Math.round(r.y + r.height / 2),
         });
@@ -545,18 +546,22 @@ async function handleSend(body) {
       // or surface `awaiting_approval` immediately for unsafe/manual prompts.
       const autoApprovedActions = [];
       let sawMuseWorking = false;
-      for (let pre = 0; pre < 2; pre++) {
+      for (let pre = 0; pre < 5; pre++) {
         const preApprovalPanel = await inspectStatusPanelApprovals(page);
-        if (!preApprovalPanel.buttons.length) break;
+        const preVisibleButtons = [
+          ...preApprovalPanel.buttons,
+          ...(await collectApprovalButtons(page)),
+        ];
+        if (!preVisibleButtons.length) break;
         const preCheck = detectApprovalPrompt({
           bodyText: preApprovalPanel.text,
-          visibleButtons: preApprovalPanel.buttons,
+          visibleButtons: preVisibleButtons,
           exchangeDir,
           autoApproveDriveTools,
         });
         if (!preCheck.awaitingApproval) break;
         if (preCheck.approvalType === 'ui' && preCheck.safeToAutoApprove && autoApproveDriveTools) {
-          const btn = preApprovalPanel.buttons.find((b) => b.index === preCheck.buttonIndex) || preApprovalPanel.buttons[0];
+          const btn = preVisibleButtons.find((b) => b.index === preCheck.buttonIndex) || preVisibleButtons[0];
           if (btn) {
             await page.mouse.click(btn.x, btn.y);
             autoApprovedActions.push({
@@ -1087,23 +1092,62 @@ async function handleCheckSession(body) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
 
-      // Passive check of ONLY live banners, Approvals tab, & the latest chat message (never old Dec 14 messages!)
-      const liveBanners = await getLiveBannersText(page, 4000);
-      const chatLog = await getChatLogText(page, 48000);
-      const latestChatTail = chatLog.slice(-600);
+      // Check ONLY live banners, Approvals tab, & the latest chat message (never old Dec 14 messages!).
+      // Passive by default; when explicitly invoked with `autoApprove: true` + `autoApproveDriveTools: true`,
+      // auto-clicks strictly safe Drive move/update cards (up to 5 per sweep) without sending any chat message.
+      const exchangeDir = typeof body.exchangeDir === 'string' ? body.exchangeDir : null;
+      const allowAutoApprove = Boolean(body.autoApprove === true && body.autoApproveDriveTools === true);
+      const autoApprovedActions = [];
+      let liveBanners = await getLiveBannersText(page, 4000);
+      let chatLog = await getChatLogText(page, 48000);
+      let latestChatTail = chatLog.slice(-600);
       const bannerLimit = parseTokenLimitFromText(liveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
-      const panelApproval = await inspectStatusPanelApprovals(page);
-      const visibleButtons = [
+      let panelApproval = await inspectStatusPanelApprovals(page);
+      let visibleButtons = [
         ...panelApproval.buttons,
         ...(await collectApprovalButtons(page)),
       ];
-      const pendingApproval = detectApprovalPrompt({
+      let pendingApproval = detectApprovalPrompt({
         bodyText: [panelApproval.text, liveBanners, latestChatTail].filter(Boolean).join(' '),
         latestReply: latestChatTail,
         visibleButtons,
-        exchangeDir: typeof body.exchangeDir === 'string' ? body.exchangeDir : null,
-        autoApproveDriveTools: false, // passive check NEVER clicks approval buttons
+        exchangeDir,
+        autoApproveDriveTools: allowAutoApprove,
       });
+
+      if (allowAutoApprove) {
+        for (let step = 0; step < 5; step++) {
+          if (!(pendingApproval.awaitingApproval && pendingApproval.approvalType === 'ui' && pendingApproval.safeToAutoApprove)) {
+            break;
+          }
+          const btn = visibleButtons.find((b) => b.index === pendingApproval.buttonIndex) || visibleButtons[0];
+          if (!btn) break;
+          await page.mouse.click(btn.x, btn.y);
+          autoApprovedActions.push({
+            at: new Date().toISOString(),
+            button: pendingApproval.buttonText,
+            prompt: sanitizeUiText(pendingApproval.approvalPrompt, 300),
+            exchangeDir,
+            outcome: 'approved_on_check',
+          });
+          await page.waitForTimeout(2500);
+          liveBanners = await getLiveBannersText(page, 4000);
+          chatLog = await getChatLogText(page, 48000);
+          latestChatTail = chatLog.slice(-600);
+          panelApproval = await inspectStatusPanelApprovals(page);
+          visibleButtons = [
+            ...panelApproval.buttons,
+            ...(await collectApprovalButtons(page)),
+          ];
+          pendingApproval = detectApprovalPrompt({
+            bodyText: [panelApproval.text, liveBanners, latestChatTail].filter(Boolean).join(' '),
+            latestReply: latestChatTail,
+            visibleButtons,
+            exchangeDir,
+            autoApproveDriveTools: allowAutoApprove,
+          });
+        }
+      }
 
       const includeUsage = body.includeUsage !== false;
       const { usage, connectors } = includeUsage
@@ -1155,6 +1199,7 @@ async function handleCheckSession(body) {
             awaitingApproval: true,
             approvalType: pendingApproval.approvalType,
             approvalPrompt: pendingApproval.approvalPrompt,
+            autoApprovedActions,
             usage,
             connectors,
             refreshedSessionBlob,
@@ -1172,6 +1217,7 @@ async function handleCheckSession(body) {
           awaitingApproval: false,
           approvalType: null,
           approvalPrompt: null,
+          autoApprovedActions,
           usage,
           connectors,
           refreshedSessionBlob,

@@ -398,7 +398,7 @@ export function createMuseControlHandler({
    * @param {string} accountName
    * @param {{ includeUsage?: boolean }} [opts]
    */
-  async function executeProbe(accountName, { includeUsage = true } = {}) {
+  async function executeProbe(accountName, { includeUsage = true, autoApprove = false } = {}) {
     const cfg = getMuseConfig();
     const store = getMuseStore();
     const vpnGuard = getMuseVpnGuard();
@@ -434,8 +434,24 @@ export function createMuseControlHandler({
         account: internal,
         sessionBlob: internal.sessionBlob,
         includeUsage,
+        autoApprove: Boolean(autoApprove && internal.autoApproveDriveTools),
       });
       const updated = await store.recordProbeResult(accountName, probe);
+      if (Array.isArray(probe.autoApprovedActions)) {
+        for (const act of probe.autoApprovedActions) {
+          const entry = {
+            account: accountName,
+            action: 'muse.auto_approve_drive_tool',
+            button: act?.button || null,
+            prompt: act?.prompt || null,
+            exchangeDir: internal.exchangeDir || null,
+            outcome: act?.outcome || 'approved_on_check',
+            at: act?.at || new Date(now()).toISOString(),
+          };
+          console.info('[AgentLB Muse Audit]', JSON.stringify(entry));
+          try { onAudit?.(entry); } catch { /* non-fatal */ }
+        }
+      }
       const vpnSnapshot = vpnGuard.statusSnapshot();
       const publicWithEgress = store.getPublic(accountName, { vpnStatusByRegion: vpnSnapshot }) || updated;
 
@@ -469,6 +485,7 @@ export function createMuseControlHandler({
             awaitingApproval: Boolean(probe.awaitingApproval || probe.state === 'awaiting_approval'),
             approvalType: publicWithEgress?.approvalType || probe.approvalType || null,
             approvalPrompt: publicWithEgress?.approvalPrompt || probe.approvalPrompt || null,
+            autoApprovedActions: Array.isArray(probe.autoApprovedActions) ? probe.autoApprovedActions : [],
             usage: probe.usage || null,
             googleDriveConnected: typeof probe.connectors?.googleDriveConnected === 'boolean'
               ? probe.connectors.googleDriveConnected
@@ -1180,14 +1197,16 @@ export function createMuseControlHandler({
         return true;
       }
       let includeUsage = true;
+      let autoApprove = false;
       try {
         const body = await parseJsonObject(req, 4 * 1024);
         if (body.includeUsage === false) includeUsage = false;
+        if (body.autoApprove === true) autoApprove = true;
       } catch (err) {
         sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
         return true;
       }
-      const out = await executeProbe(name, { includeUsage });
+      const out = await executeProbe(name, { includeUsage, autoApprove });
       sendJson(res, out.status, out.body);
       return true;
     }

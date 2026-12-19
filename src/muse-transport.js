@@ -260,7 +260,7 @@ export class BrowserBridgeTransport {
    *
    * @param {{ account: any, sessionBlob: any, includeUsage?: boolean }} params
    */
-  async checkSession({ account, sessionBlob, includeUsage = true }) {
+  async checkSession({ account, sessionBlob, includeUsage = true, autoApprove = false }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
     const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
@@ -277,6 +277,8 @@ export class BrowserBridgeTransport {
         timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         exchangeDir: account.exchangeDir || null,
+        autoApproveDriveTools: Boolean(account.autoApproveDriveTools),
+        autoApprove: Boolean(autoApprove && account.autoApproveDriveTools),
         sessionBlob,
         includeUsage: includeUsage !== false,
       },
@@ -305,6 +307,7 @@ export class BrowserBridgeTransport {
       awaitingApproval: Boolean(res.json.awaitingApproval || res.json.state === 'awaiting_approval'),
       approvalType: typeof res.json.approvalType === 'string' ? res.json.approvalType : null,
       approvalPrompt: typeof res.json.approvalPrompt === 'string' ? res.json.approvalPrompt : null,
+      autoApprovedActions: Array.isArray(res.json.autoApprovedActions) ? res.json.autoApprovedActions : [],
       usage: res.json.usage && typeof res.json.usage === 'object' ? res.json.usage : null,
       connectors: res.json.connectors && typeof res.json.connectors === 'object' ? res.json.connectors : null,
       refreshedSessionBlob: res.json.refreshedSessionBlob || null,

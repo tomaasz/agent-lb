@@ -226,4 +226,30 @@ describe('Muse UI parser & approval safety evaluator', () => {
     assert.equal(dangerPl.awaitingApproval, true);
     assert.equal(dangerPl.safeToAutoApprove, false);
   });
+
+  it('auto-approves real Polish Muse Drive verification card ("na Dysku Google" + "Zezwól")', () => {
+    const plCard = [
+      'Muse Wymagane zatwierdzenie Wymagana weryfikacja',
+      'Zezwolić Muse na zarządzaj uprawnieniami do udostępniania, przenoś pliki lub zarządzaj prośbami o dostęp i zatwierdzeniami plików na Dysku Google?',
+      'Muse chce ponowić przeniesienie manifestów i plików w folderach Dysku Google, ponieważ poprzednia zgoda dotarła za późno i operacja się nie wykonała.',
+      'Action Update file File batch_muse-7_extract_entries_20261217_211503_79_419_1829_1860_Kancela.json',
+      'Path Mój dysk / Genealogy / _akta_trans_exchange_muse-7 / inbox',
+    ].join(' ');
+    const res = detectApprovalPrompt({
+      visibleButtons: [{ index: 100, text: 'Zezwól', contextText: plCard }],
+      exchangeDir: '_akta_trans_exchange_muse-7',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(res.awaitingApproval, true);
+    assert.equal(res.approvalType, 'ui');
+    assert.equal(res.safeToAutoApprove, true);
+
+    const cross = detectApprovalPrompt({
+      visibleButtons: [{ index: 100, text: 'Zezwól', contextText: plCard }],
+      exchangeDir: '_akta_trans_exchange_muse-4',
+      autoApproveDriveTools: true,
+    });
+    assert.equal(cross.awaitingApproval, true);
+    assert.equal(cross.safeToAutoApprove, false);
+  });
 });
