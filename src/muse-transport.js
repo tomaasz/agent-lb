@@ -10,7 +10,7 @@
 // - Never includes `bridgeSecret` or `sessionBlob` in error messages.
 
 import http from 'node:http';
-import { validateBridgeHttpUrl, validateLoopbackHttpUrl } from './muse-config.js';
+import { validateBridgeHttpUrl } from './muse-config.js';
 import { MuseUsVpnUnavailableError } from './muse-vpn-guard.js';
 import { HttpApiMuseTransport } from './muse-transport-http.js';
 

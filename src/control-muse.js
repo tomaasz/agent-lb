@@ -23,6 +23,7 @@ import { normalizeMuseAccountName, isValidMuseAccountNameSegment } from './muse-
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
 import { normalizeImportedMuseSession } from './muse-session-import.js';
+import { loadMuseExtensionBundle, buildMuseExtensionZip } from './muse-extension-bundle.js';
 import {
   startMuseCodeDeviceFlow,
   pollMuseCodeDeviceToken,
@@ -574,6 +575,62 @@ export function createMuseControlHandler({
         return true;
       }
       sendJson(res, 200, payload);
+      return true;
+    }
+
+    // 1b. Extension metadata & bundle download (GET /api/muse/extension/version|bundle.json|bundle.zip)
+    if (req.method === 'GET' && normApiPath === '/api/muse/extension/version') {
+      if (isViewer || isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required' });
+        return true;
+      }
+      try {
+        const bundle = loadMuseExtensionBundle();
+        sendJson(res, 200, {
+          ok: true,
+          version: bundle.version,
+          sha256: bundle.sha256,
+          fileCount: bundle.fileCount,
+          totalBytes: bundle.totalBytes,
+          files: bundle.files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })),
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'extension_metadata_unavailable' });
+      }
+      return true;
+    }
+
+    if (req.method === 'GET' && (normApiPath === '/api/muse/extension/bundle.json' || normApiPath === '/api/muse/extension/bundle.zip')) {
+      if (isViewer || isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required' });
+        return true;
+      }
+      try {
+        if (normApiPath.endsWith('.zip')) {
+          const zip = buildMuseExtensionZip();
+          res.writeHead(200, {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': `attachment; filename="${zip.filename}"`,
+            'Content-Length': String(zip.buffer.length),
+            'Cache-Control': 'no-store',
+            'X-Extension-Version': zip.version,
+            'X-Extension-Sha256': zip.sha256,
+          });
+          res.end(zip.buffer);
+          return true;
+        }
+        const bundle = loadMuseExtensionBundle();
+        sendJson(res, 200, {
+          ok: true,
+          version: bundle.version,
+          sha256: bundle.sha256,
+          fileCount: bundle.fileCount,
+          totalBytes: bundle.totalBytes,
+          files: bundle.files,
+        });
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: err?.message || 'extension_bundle_unavailable' });
+      }
       return true;
     }
 

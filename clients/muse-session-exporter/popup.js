@@ -16,6 +16,17 @@
   const btnCopy = document.getElementById('btnCopy');
   const btnRefresh = document.getElementById('btnRefresh');
 
+  // Self-updater controls
+  const elUpdateBanner = document.getElementById('updateBanner');
+  const elUpdateBannerText = document.getElementById('updateBannerText');
+  const btnUpdateNow = document.getElementById('btnUpdateNow');
+  const btnCopyInstallerBanner = document.getElementById('btnCopyInstallerBanner');
+  const elUpdaterStatus = document.getElementById('updaterStatus');
+  const btnCheckUpdate = document.getElementById('btnCheckUpdate');
+  const btnCopyInstaller = document.getElementById('btnCopyInstaller');
+  const btnDownloadZip = document.getElementById('btnDownloadZip');
+  const btnReloadExt = document.getElementById('btnReloadExt');
+
   // Tabs
   const tabBtnSessions = document.getElementById('tabBtnSessions');
   const tabBtnOnboard = document.getElementById('tabBtnOnboard');
@@ -50,6 +61,8 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.2.0' };
+  let latestServerExt = null;
 
   function setStatus(text, kind) {
     elStatus.textContent = text || '';
@@ -374,6 +387,115 @@
     }, 1200);
   }
 
+  function buildInstallerCommand() {
+    const extId = nativeUpdaterState.extensionId || chrome.runtime.id || '';
+    const idArg = extId ? ` -ExtensionId ${extId}` : '';
+    return `& "$env:USERPROFILE\\muse-session-exporter\\native-updater\\install-windows.ps1"${idArg}`;
+  }
+
+  async function copyInstallerCommand() {
+    const cmd = buildInstallerCommand();
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setStatus('Skopiowano 1-razową komendę instalacji auto-aktualizacji. Wklej ją raz w PowerShell.', 'ok');
+    } catch (err) {
+      setStatus(`Nie udało się skopiować: ${err.message}`, 'err');
+    }
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || '').split('-')[0].split('.').map((n) => Number(n) || 0);
+    const pb = String(b || '').split('-')[0].split('.').map((n) => Number(n) || 0);
+    for (let i = 0; i < 3; i += 1) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  }
+
+  async function checkExtensionUpdate({ notifyIfCurrent = false } = {}) {
+    const updater = await sendBg({ type: 'AGENTLB_MUSE_CHECK_NATIVE_UPDATER' });
+    if (updater && updater.ok) {
+      nativeUpdaterState = updater;
+      if (updater.installed) {
+        elUpdaterStatus.textContent = `✓ Native Updater gotowy (v${updater.hostVersion || '1.0'}) → ${updater.targetDir || 'muse-session-exporter'}`;
+        elUpdaterStatus.style.color = '#3fb950';
+      } else {
+        elUpdaterStatus.textContent = `Nie zainstalowano hosta 1-klik (ID: ${updater.extensionId || chrome.runtime.id}). Kliknij „Kopiuj 1x instalator” i uruchom raz w PowerShell.`;
+        elUpdaterStatus.style.color = '#d29922';
+      }
+    }
+
+    const verRes = await agentLbApi('/extension/version', 'GET');
+    if (!verRes || !verRes.ok || !verRes.data?.version) {
+      if (notifyIfCurrent) setStatus('Nie udało się sprawdzić wersji wtyczki na serwerze AgentLB.', 'err');
+      return null;
+    }
+    latestServerExt = verRes.data;
+    const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
+    const localVersion = nativeUpdaterState.version || '2.2.0';
+    const verCmp = compareSemver(latestServerExt.version, localVersion);
+    const shaChanged = Boolean(
+      verCmp === 0
+      && saved.installedBundleVersion === localVersion
+      && saved.installedBundleSha256
+      && latestServerExt.sha256
+      && saved.installedBundleSha256 !== latestServerExt.sha256,
+    );
+
+    if (verCmp > 0 || shaChanged) {
+      elUpdateBanner.style.display = 'block';
+      elUpdateBannerText.textContent = verCmp > 0
+        ? `Dostępna aktualizacja wtyczki: v${localVersion} → v${latestServerExt.version}`
+        : `Dostępna nowa kompilacja wtyczki (v${latestServerExt.version}, nowy hash)`;
+      btnUpdateNow.textContent = nativeUpdaterState.installed
+        ? `Aktualizuj 1-klik (v${latestServerExt.version})`
+        : 'Pobierz .zip';
+      btnCopyInstallerBanner.style.display = nativeUpdaterState.installed ? 'none' : 'block';
+    } else {
+      elUpdateBanner.style.display = 'none';
+      if (notifyIfCurrent) {
+        setStatus(`Wtyczka jest aktualna (v${localVersion}).`, 'ok');
+      }
+    }
+    return latestServerExt;
+  }
+
+  function openZipDownload() {
+    const base = activeAgentLbTab
+      ? `${activeAgentLbTab.origin}/agent-lb/api/muse/extension/bundle.zip`
+      : `${(elServer.value.trim() || 'https://agentlb.gotova.pl').replace(/\/+$/, '')}/agent-lb/api/muse/extension/bundle.zip`;
+    chrome.tabs.create({ url: base, active: true });
+  }
+
+  async function runOneClickSelfUpdate() {
+    if (!nativeUpdaterState.installed) {
+      openZipDownload();
+      setStatus('Pobrano .zip. Aby włączyć automatyczną aktualizację 1-klik, uruchom raz instalator z sekcji „Auto-aktualizacja 1-klik”.', 'ok');
+      return;
+    }
+    btnUpdateNow.disabled = true;
+    btnCheckUpdate.disabled = true;
+    setStatus('Pobieranie i weryfikacja paczki (SHA-256) z AgentLB…', '');
+    try {
+      const upd = await sendBg({
+        type: 'AGENTLB_MUSE_SELF_UPDATE',
+        agentLbTabId: activeAgentLbTab ? activeAgentLbTab.id : null,
+        serverUrl: elServer.value.trim().replace(/\/+$/, ''),
+        apiKey: elKey.value.trim(),
+      });
+      if (!upd || !upd.ok) {
+        setStatus(`Błąd aktualizacji: ${(upd && upd.error) || 'native_update_failed'}`, 'err');
+        return;
+      }
+      setStatus(`Zaktualizowano ${upd.updatedCount} plików do v${upd.version} — przeładowuję wtyczkę…`, 'ok');
+    } catch (err) {
+      setStatus(`Błąd aktualizacji: ${err.message}`, 'err');
+    } finally {
+      btnUpdateNow.disabled = false;
+      btnCheckUpdate.disabled = false;
+    }
+  }
+
   async function init() {
     const saved = await chrome.storage.local.get(['serverUrl', 'apiKey', 'accountName']);
     if (saved.serverUrl) elServer.value = saved.serverUrl;
@@ -402,6 +524,8 @@
         await refreshAccounts(saved.accountName);
       }
     }
+
+    await checkExtensionUpdate({ notifyIfCurrent: false });
 
     const st = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_STATUS' });
     if (st && st.ok && st.job && (st.job.active || st.job.finishedAt)) {
@@ -619,6 +743,22 @@
   btnJobCancel.addEventListener('click', async () => {
     const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL', action: 'cancel' });
     if (res?.job) renderJobSnapshot(res.job);
+  });
+
+  btnUpdateNow.addEventListener('click', runOneClickSelfUpdate);
+  btnCopyInstallerBanner.addEventListener('click', copyInstallerCommand);
+  btnCopyInstaller.addEventListener('click', copyInstallerCommand);
+  btnDownloadZip.addEventListener('click', openZipDownload);
+  btnReloadExt.addEventListener('click', async () => {
+    setStatus('Przeładowywanie wtyczki…', '');
+    await sendBg({ type: 'AGENTLB_MUSE_RELOAD' });
+  });
+  btnCheckUpdate.addEventListener('click', async () => {
+    setStatus('Sprawdzanie aktualizacji na serwerze AgentLB…', '');
+    const latest = await checkExtensionUpdate({ notifyIfCurrent: true });
+    if (latest && nativeUpdaterState.installed && elUpdateBanner.style.display === 'block') {
+      await runOneClickSelfUpdate();
+    }
   });
 
   init();

@@ -2,13 +2,16 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.1.0';
+  const EXT_VERSION = '2.2.0';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
     ping: 'AGENTLB_MUSE_PING',
     get_cookies: 'AGENTLB_MUSE_GET_COOKIES',
     open_session: 'AGENTLB_MUSE_OPEN_SESSION',
+    check_updater: 'AGENTLB_MUSE_CHECK_NATIVE_UPDATER',
+    self_update: 'AGENTLB_MUSE_SELF_UPDATE',
+    reload_extension: 'AGENTLB_MUSE_RELOAD',
   });
   const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
   const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
@@ -29,7 +32,9 @@
       return false;
     }
     if (method === 'GET') {
-      return apiPath === '/agent-lb/api/muse/accounts';
+      return apiPath === '/agent-lb/api/muse/accounts'
+        || apiPath === '/agent-lb/api/muse/extension/version'
+        || apiPath === '/agent-lb/api/muse/extension/bundle.json';
     }
     if (method === 'POST' && apiPath === '/agent-lb/api/muse/accounts') {
       return true;
@@ -67,6 +72,8 @@
       payload.cookies = Array.isArray(data.cookies) ? data.cookies : [];
       payload.baseUrl = typeof data.baseUrl === 'string' ? data.baseUrl : 'https://muse.ai/';
     }
+    // Note: `self_update` intentionally forwards NO untrusted file/hash payload from window.postMessage;
+    // background.js fetches `/agent-lb/api/muse/extension/bundle.json` directly from the authenticated AgentLB origin.
 
     chrome.runtime.sendMessage(payload, (response) => {
       const runtimeErr = chrome.runtime.lastError ? chrome.runtime.lastError.message : null;

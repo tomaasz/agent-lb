@@ -1,4 +1,4 @@
-# AgentLB Muse Session Bridge (Chrome / Edge / Vivaldi MV3 v2.1)
+# AgentLB Muse Session Bridge (Chrome / Edge / Vivaldi MV3 v2.2)
 
 Lekki mostek przeglądarkowy do bezproblemowej pracy z kontami **Meta Muse** z poziomu dashboardu `AgentLB` (`https://agentlb.gotova.pl` lub LAN/Tailscale):
 - **Zero wpisywania adresu ani klucza admina**, gdy masz otwarty zalogowany panel AgentLB w przeglądarce.
@@ -27,3 +27,9 @@ Lekki mostek przeglądarkowy do bezproblemowej pracy z kontami **Meta Muse** z p
 2. Otwórz `chrome://extensions` (lub `edge://extensions` / `vivaldi://extensions`) i włącz **Tryb programisty** (*Developer mode*).
 3. Przy pierwszej instalacji kliknij **Załaduj rozpakowane** (*Load unpacked*) i wskaż folder `muse-session-exporter`; przy aktualizacji kliknij ikonę odświeżenia (`↻`) przy wtyczce.
 4. Odśwież kartę `https://agentlb.gotova.pl` — otwórz popup wtyczki i przejdź do zakładki **Auto-dodaj (Tmail)**.
+
+## 1-klik auto-aktualizacja na Windows (v2.2, jednorazowa konfiguracja)
+Aby aktualizować wtyczkę jednym kliknięciem prosto z popupu lub dashboardu `https://agentlb.gotova.pl` (bez `scp` i bez ręcznego odświeżania):
+1. W popupie wtyczki rozwiń **Auto-aktualizacja 1-klik (Native Updater)** i kliknij **Kopiuj 1x instalator**.
+2. Wklej skopiowaną komendę w PowerShell (nie wymaga praw administratora — rejestruje Native Messaging Host tylko w `HKCU` dla Chrome/Edge/Brave/Vivaldi i przypina go wyłącznie do ID tej wtyczki).
+3. Od tego momentu przycisk **Aktualizuj teraz** sam pobiera zweryfikowaną (SHA-256) paczkę z `https://agentlb.gotova.pl`, podmienia pliki w `%USERPROFILE%\muse-session-exporter` i automatycznie przeładowuje wtyczkę.

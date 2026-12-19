@@ -200,8 +200,15 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Bridge <span class="ver">v2.1</span></h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.2</span></h1>
   <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
+  <div id="updateBanner" class="pill warn" style="display:none;">
+    <div id="updateBannerText" style="margin-bottom:6px;"></div>
+    <div class="row" style="margin-top:0;">
+      <button id="btnUpdateNow" type="button" class="primary">Aktualizuj teraz</button>
+      <button id="btnCopyInstallerBanner" type="button" style="display:none;">Kopiuj 1x instalator</button>
+    </div>
+  </div>
 
   <div class="tabs">
     <button id="tabBtnSessions" type="button" class="tab-btn active">Sesje</button>
@@ -275,6 +282,19 @@
       <div id="jobLog" class="job-log"></div>
     </div>
   </div>
+
+  <details id="updaterCfg">
+    <summary>Auto-aktualizacja 1-klik (Native Updater)</summary>
+    <div id="updaterStatus" style="font-size:11px;color:#8b949e;margin:6px 0;">Sprawdzanie statusu hosta…</div>
+    <div class="row" style="margin-top:4px;">
+      <button id="btnCheckUpdate" type="button" class="accent">Sprawdź / Aktualizuj</button>
+      <button id="btnCopyInstaller" type="button">Kopiuj 1x instalator</button>
+    </div>
+    <div class="row" style="margin-top:6px;">
+      <button id="btnDownloadZip" type="button">Pobierz .zip</button>
+      <button id="btnReloadExt" type="button">Przeładuj wtyczkę</button>
+    </div>
+  </details>
 
   <details id="manualCfg">
     <summary>Połączenie ręczne (gdy brak otwartej karty AgentLB)</summary>

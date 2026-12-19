@@ -12,8 +12,52 @@ var museFleetModule = (function () {
   var guidedStatusIsError = false;
   var lastMuseData = null;
   var extBridgeVersion = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.agentlbMuseExt) || null;
+  var serverExtMeta = null;
+  var serverExtChecked = false;
   var extReqSeq = 0;
   var extPending = Object.create(null);
+
+  function compareSemver(a, b) {
+    var pa = String(a || '').split('-')[0].split('.').map(function (n) { return Number(n) || 0; });
+    var pb = String(b || '').split('-')[0].split('.').map(function (n) { return Number(n) || 0; });
+    for (var i = 0; i < 3; i += 1) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  }
+
+  function refreshExtUpdateButton() {
+    var btn = byId('btnMuseExtUpdate');
+    if (!btn) return;
+    var hasUpdate = Boolean(
+      extBridgeVersion
+      && serverExtMeta
+      && serverExtMeta.version
+      && compareSemver(serverExtMeta.version, extBridgeVersion) > 0
+      && !(lastMuseData && lastMuseData.viewerMode),
+    );
+    if (!hasUpdate) {
+      btn.classList.add('is-hidden');
+      return;
+    }
+    btn.classList.remove('is-hidden');
+    var lbl = btn.querySelector('.btn-label');
+    if (lbl) lbl.textContent = t('museExtUpdateBtn') + ' (v' + serverExtMeta.version + ')';
+  }
+
+  function checkServerExtVersion() {
+    if (serverExtChecked) {
+      refreshExtUpdateButton();
+      return;
+    }
+    apiCall('/agent-lb/api/muse/extension/version', 'GET').then(function (r) {
+      if (r && r.ok && r.version) {
+        serverExtChecked = true;
+        serverExtMeta = r;
+        refreshExtUpdateButton();
+      }
+    }).catch(function () {});
+  }
 
   function callMuseExtension(action, extra) {
     return new Promise(function (resolve) {
@@ -55,6 +99,7 @@ var museFleetModule = (function () {
         || '2.0.0';
       if (ver !== extBridgeVersion) {
         extBridgeVersion = ver;
+        refreshExtUpdateButton();
         if (lastMuseData) renderMusePayload(lastMuseData);
       }
     });
@@ -1072,11 +1117,55 @@ var museFleetModule = (function () {
   function loadMuseFleet() {
     if (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed) return;
     apiCall('/agent-lb/api/muse/accounts', 'GET').then(function (data) {
-      if (data && data.ok) renderMusePayload(data);
+      if (data && data.ok) {
+        renderMusePayload(data);
+        if (!data.viewerMode) checkServerExtVersion();
+      }
     }).catch(function () {});
   }
 
   function bindEvents() {
+    var btnExtUpd = byId('btnMuseExtUpdate');
+    if (btnExtUpd) {
+      btnExtUpd.addEventListener('click', function () {
+        if (!serverExtMeta || !serverExtMeta.version) return;
+        btnExtUpd.disabled = true;
+        var lbl = btnExtUpd.querySelector('.btn-label');
+        if (lbl) lbl.textContent = t('museExtUpdatingBtn');
+        callMuseExtension('check_updater')
+          .then(function (chk) {
+            if (!chk || !chk.ok || !chk.installed) {
+              if (typeof window.open === 'function') {
+                window.open('/agent-lb/api/muse/extension/bundle.zip', '_blank', 'noopener');
+              }
+              notifyMuse(t('museExtZipFallbackMsg').replace('{ver}', serverExtMeta.version));
+              return null;
+            }
+            return callMuseExtension('self_update');
+          })
+          .then(function (res) {
+            btnExtUpd.disabled = false;
+            if (!res) {
+              refreshExtUpdateButton();
+              return;
+            }
+            if (res.ok) {
+              extBridgeVersion = res.version || serverExtMeta.version;
+              refreshExtUpdateButton();
+              notifyMuse(t('museExtUpdatedMsg').replace('{ver}', String(res.version || serverExtMeta.version)).replace('{count}', String(res.updatedCount || 0)));
+            } else {
+              refreshExtUpdateButton();
+              notifyMuse((res && res.error) || 'Extension self-update failed', true);
+            }
+          })
+          .catch(function (err) {
+            btnExtUpd.disabled = false;
+            refreshExtUpdateButton();
+            notifyMuse((err && err.message) || 'Extension self-update failed', true);
+          });
+      });
+    }
+
     var btnCheckAll = byId('btnMuseCheckAll');
     if (btnCheckAll) {
       btnCheckAll.addEventListener('click', function () {

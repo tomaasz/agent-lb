@@ -154,11 +154,12 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.1 includes valid match patterns, scripting permission, and tmailgo host permissions', () => {
+test('MV3 manifest v2.2 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.1.0');
+  assert.equal(manifest.version, '2.2.0');
   assert.equal(manifest.permissions.includes('scripting'), true);
+  assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
   assert.equal(manifest.host_permissions.includes('https://tmail.pk/*'), true);
   assert.equal(manifest.host_permissions.includes('https://agentlb.gotova.pl/*'), true);

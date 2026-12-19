@@ -41,6 +41,7 @@
     "src/muse-openai-adapter.js",
     "src/muse-code-oauth.js",
     "src/muse-session-import.js",
+    "src/muse-extension-bundle.js",
     "src/control-muse.js"
   ]
 }

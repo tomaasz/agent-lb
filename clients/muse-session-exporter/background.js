@@ -3,7 +3,8 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.1.0';
+const EXT_VERSION = '2.2.0';
+const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
   'muse.ai',
@@ -1186,6 +1187,26 @@ async function runOnboardJob(job, conn, options) {
   }
 }
 
+function sendNativeUpdater(payload) {
+  return new Promise((resolve) => {
+    if (!chrome.runtime || typeof chrome.runtime.sendNativeMessage !== 'function') {
+      resolve({ ok: false, error: 'native_messaging_unavailable' });
+      return;
+    }
+    try {
+      chrome.runtime.sendNativeMessage(NATIVE_UPDATER_HOST, payload, (res) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message || 'native_host_unavailable' });
+          return;
+        }
+        resolve(res && typeof res === 'object' ? res : { ok: false, error: 'empty_native_response' });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err?.message || 'native_message_failed' });
+    }
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Message router
 // ---------------------------------------------------------------------------
@@ -1350,6 +1371,81 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     runOnboardJob(job, conn, options);
 
     sendResponse({ ok: true, job: publicJobSnapshot(job) });
+    return false;
+  }
+
+  if (type === 'AGENTLB_MUSE_CHECK_NATIVE_UPDATER') {
+    sendNativeUpdater({ action: 'ping' })
+      .then((res) => {
+        sendResponse({
+          ok: true,
+          installed: Boolean(res && res.ok),
+          hostVersion: res?.hostVersion || null,
+          targetDir: res?.targetDir || null,
+          error: res && res.ok ? null : (res?.error || null),
+          extensionId: chrome.runtime.id,
+          version: EXT_VERSION,
+        });
+      });
+    return true;
+  }
+
+  if (type === 'AGENTLB_MUSE_SELF_UPDATE') {
+    // Never trust caller-supplied files/hashes from page postMessage; always fetch the bundle
+    // directly from the authenticated AgentLB server (tab same-origin session or saved admin key).
+    (async () => {
+      const conn = {
+        agentLbTabId: sender.tab ? sender.tab.id : (message.agentLbTabId || null),
+        serverUrl: sender.tab ? '' : (message.serverUrl || ''),
+        apiKey: sender.tab ? '' : (message.apiKey || ''),
+      };
+      const bundleRes = await agentLbApiBg('/extension/bundle.json', 'GET', null, conn);
+      if (!bundleRes || !bundleRes.ok || !bundleRes.data || !Array.isArray(bundleRes.data.files)) {
+        sendResponse({
+          ok: false,
+          error: bundleRes?.data?.error || bundleRes?.error || `bundle_fetch_failed_${bundleRes?.status || 0}`,
+        });
+        return;
+      }
+      const version = typeof bundleRes.data.version === 'string' ? bundleRes.data.version.trim() : '';
+      const sha256 = typeof bundleRes.data.sha256 === 'string' ? bundleRes.data.sha256.trim().toLowerCase() : '';
+      const files = bundleRes.data.files;
+      if (!version || !sha256 || files.length === 0) {
+        sendResponse({ ok: false, error: 'invalid_server_update_bundle' });
+        return;
+      }
+      const res = await sendNativeUpdater({ action: 'update', version, sha256, files });
+      if (!res || !res.ok) {
+        sendResponse({ ok: false, error: res?.error || 'native_update_failed' });
+        return;
+      }
+      try {
+        await chrome.storage.local.set({
+          installedBundleSha256: res.sha256 || sha256,
+          installedBundleVersion: res.version || version,
+        });
+      } catch { /* ignore */ }
+      sendResponse({
+        ok: true,
+        version: res.version || version,
+        sha256: res.sha256 || sha256,
+        updatedCount: res.updatedCount || files.length,
+        reloading: true,
+      });
+      setTimeout(() => {
+        try { chrome.runtime.reload(); } catch { /* ignore */ }
+      }, 450);
+    })().catch((err) => {
+      sendResponse({ ok: false, error: err?.message || 'self_update_failed' });
+    });
+    return true;
+  }
+
+  if (type === 'AGENTLB_MUSE_RELOAD') {
+    sendResponse({ ok: true, reloading: true });
+    setTimeout(() => {
+      try { chrome.runtime.reload(); } catch { /* ignore */ }
+    }, 200);
     return false;
   }
 
