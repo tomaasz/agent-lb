@@ -1143,6 +1143,8 @@ async function findOpenSettingsDialog(page, timeoutMs = 0) {
   }
 }
 
+const SETTINGS_MENU_ITEM_RE = /^(?:Settings|Ustawienia)(?:\s*(?:Ctrl|⌘|Cmd)\s*\+?\s*,)?$/i;
+
 async function clickPopoverSettingsItem(page, diag = []) {
   const alreadyOpen = await findOpenSettingsDialog(page, 0);
   if (alreadyOpen) {
@@ -1151,10 +1153,10 @@ async function clickPopoverSettingsItem(page, diag = []) {
   }
 
   let clicked = false;
-  // 1. Standard ARIA / portal menuitem or button inside popover (Meta Comet may render [role="menuitem"] outside [role="menu"])
+  // 1. Standard ARIA / portal menuitem or button inside popover (menu item includes shortcut "Settings Ctrl+," / "Ustawienia Ctrl+,")
   const popoverMenuItem = page
-    .locator('[role="menuitem"], [role="menu"] button, [role="dialog"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-floating-ui-portal] button')
-    .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
+    .locator('[role="menuitem"], [role="menu"] button, [role="dialog"] button, [role="dialog"] [role="button"], [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-floating-ui-portal] button')
+    .filter({ hasText: SETTINGS_MENU_ITEM_RE })
     .last();
   if (await waitForVisibleLocator(popoverMenuItem, 1200)) {
     await popoverMenuItem.click({ timeout: 3000 }).catch(() => {});
@@ -1163,10 +1165,9 @@ async function clickPopoverSettingsItem(page, diag = []) {
   }
 
   // 2. Proven Meta Muse StyleX popover item: native Playwright getByText outside [role="log"].
-  // Note: do NOT filter out `[aria-hidden="true"]` because Meta Comet places `aria-hidden="true"`
-  // on visible inner label spans inside interactive menu items.
+  // Matches both leaf "Settings"/"Ustawienia" and full item "Settings Ctrl+," / "Ustawienia Ctrl+,".
   if (!clicked) {
-    const exactMatches = page.getByText(/^(?:Settings|Ustawienia)$/i);
+    const exactMatches = page.getByText(SETTINGS_MENU_ITEM_RE);
     const count = await exactMatches.count().catch(() => 0);
     for (let i = count - 1; i >= 0; i -= 1) {
       const cand = exactMatches.nth(i);
@@ -1180,10 +1181,10 @@ async function clickPopoverSettingsItem(page, diag = []) {
     }
   }
 
-  // 3. Fallback coordinate click on last visible interactive Settings leaf outside [role="log"]
+  // 3. Fallback coordinate click on last visible interactive Settings leaf/item outside [role="log"]
   if (!clicked) {
-    const coords = await page.evaluate(() => {
-      const re = /^(?:Settings|Ustawienia)$/i;
+    const coords = await page.evaluate((menuReSource) => {
+      const re = new RegExp(menuReSource, 'i');
       const vw = window.innerWidth || 1440;
       const vh = window.innerHeight || 960;
       const candidates = [];
@@ -1222,7 +1223,7 @@ async function clickPopoverSettingsItem(page, diag = []) {
       }
       candidates.sort((a, b) => (b.interactive - a.interactive) || (b.domIdx - a.domIdx) || (a.area - b.area));
       return candidates[0] || null;
-    }).catch(() => null);
+    }, SETTINGS_MENU_ITEM_RE.source).catch(() => null);
     if (coords) {
       await page.mouse.click(coords.x, coords.y).catch(() => {});
       diag.push('pop_xy');
