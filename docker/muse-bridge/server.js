@@ -25,6 +25,7 @@ import {
   extractAppendedDelta,
   extractLatestReply,
   sanitizeUiText,
+  parseConnectedApps,
 } from './ui-parser.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -352,7 +353,9 @@ async function waitForMuseChatHydration(page, timeoutMs = 15000) {
       const logLen = log ? (log.textContent || '').trim().length : 0;
       const panel = document.querySelector('[data-testid="hatch-status-panel-sliding-surface"]');
       const connected = panel ? /\b(?:Connected|Połączono)\b/i.test(panel.textContent || '') : false;
-      const gear = Boolean(document.querySelector('button[aria-label="Settings"], button[aria-label="Ustawienia"]'));
+      const gear = Boolean(document.querySelector(
+        'button[aria-label="Settings"], button[aria-label="Ustawienia"], button[aria-label="Menu"], button[aria-label="More"], button[aria-label="Więcej"]',
+      ));
       const bodySample = (document.body?.innerText || '').slice(0, 600);
       return { url, logLen, connected, gear, bodySample };
     }).catch(() => null);
@@ -947,38 +950,13 @@ function parseUsageSection(usageText, bars) {
   };
 }
 
-function parseConnectedApps(connectedText) {
-  const safe = String(connectedText || '');
-  const markerMatch = [...safe.matchAll(/\b(?:Connected|Połączone)\b/g)].pop();
-  const tail = markerMatch ? safe.slice(markerMatch.index + markerMatch[0].length) : safe;
-  const apps = [];
-  const seen = new Set();
-  for (const part of tail.split(/\b(?:View|Manage|Disconnect|Connect|Wyświetl|Zarządzaj|Odłącz|Połącz)\b/g)) {
-    const cleaned = part.replace(/^[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+|[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+$/g, '').trim();
-    if (
-      !cleaned
-      || cleaned.length > 48
-      || /^(?:Available|Featured|Productivity|Social|Dostępne|Wyróżnione|Produktywność|Społeczności)$/i.test(cleaned)
-    ) continue;
-    const key = cleaned.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    apps.push(cleaned);
-    if (apps.length >= 20) break;
-  }
-  return {
-    googleDriveConnected: /(?:Google\s*Drive|Dysk\s*Google)/i.test(tail),
-    connectedApps: apps,
-    checkedAt: new Date().toISOString(),
-  };
-}
-
-async function readDialogSpacedText(page, maxLen = 2000) {
-  return page.evaluate((limit) => {
+async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false) {
+  return page.evaluate(({ limit, useTabPanel }) => {
     const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
     if (!d) return '';
+    const root = (useTabPanel && d.querySelector('[role="tabpanel"]')) || d;
     const parts = [];
-    const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
@@ -987,36 +965,118 @@ async function readDialogSpacedText(page, maxLen = 2000) {
       if (t) parts.push(t);
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, limit);
-  }, maxLen).catch(() => '');
+  }, { limit: maxLen, useTabPanel: preferTabPanel }).catch(() => '');
+}
+
+const EXACT_SETTINGS_TRIGGER_SELECTORS = [
+  'button[aria-label="Settings"]',
+  'button[aria-label="Ustawienia"]',
+  'button[aria-label*="Settings" i]',
+  'button[aria-label*="Ustawienia" i]',
+];
+
+async function waitForVisibleLocator(loc, timeoutMs) {
+  return loc.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true).catch(() => false);
+}
+
+async function isMuseSettingsDialogOpen(page, dlg) {
+  if (!(await dlg.isVisible().catch(() => false))) return false;
+  const txt = await readDialogSpacedText(page, 600);
+  return /\b(?:Settings|Ustawienia|Usage|Użycie|Wykorzystanie|Zużycie|Connectors|Łączniki|Integrations|Integracje|General|Ogólne|Account|Konto)\b/i.test(txt);
+}
+
+async function clickPopoverSettingsItem(page, dlg) {
+  if (await isMuseSettingsDialogOpen(page, dlg)) return true;
+  const popoverMenuItem = page
+    .locator('[role="menu"] [role="menuitem"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"]')
+    .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
+    .last();
+  let clicked = false;
+  if (await waitForVisibleLocator(popoverMenuItem, 2000)) {
+    await popoverMenuItem.click({ timeout: 3000 }).catch(() => {});
+    clicked = true;
+  } else {
+    const roleItem = page.getByRole('menuitem', { name: /^(?:Settings|Ustawienia)$/i }).last();
+    if (await waitForVisibleLocator(roleItem, 1000)) {
+      await roleItem.click({ timeout: 3000 }).catch(() => {});
+      clicked = true;
+    }
+  }
+  if (!clicked) return false;
+  if (!(await waitForVisibleLocator(dlg, 4000))) return false;
+  return isMuseSettingsDialogOpen(page, dlg);
+}
+
+async function openMuseSettingsDialog(page) {
+  const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
+  if (await isMuseSettingsDialogOpen(page, dlg)) return dlg;
+
+  // Strategy 1: Exact Settings / Ustawienia trigger button (no broad Menu/More collisions)
+  const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 3000);
+  if (trigger) {
+    await trigger.click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(700);
+    if (await clickPopoverSettingsItem(page, dlg)) return dlg;
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(300);
+  }
+
+  // Strategy 2: Keyboard shortcut Control+, (zero risk of clicking unrelated UI buttons)
+  await page.keyboard.press('Control+,').catch(() => {});
+  if (await waitForVisibleLocator(dlg, 2500)) {
+    if (await isMuseSettingsDialogOpen(page, dlg)) return dlg;
+    await page.keyboard.press('Escape').catch(() => {});
+    await page.waitForTimeout(300);
+  }
+
+  // Strategy 3: Positional bottom-left nav rail `=` menu icon (Muse's updated sidebar UI)
+  const bottomLeftBtn = await page.evaluate(() => {
+    const vh = window.innerHeight || 960;
+    const candidates = [];
+    for (const el of document.querySelectorAll('button, [role="button"]')) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 18 || r.height < 18 || r.width > 84 || r.height > 84) continue;
+      if (r.left < 0 || r.right > 110) continue;
+      if (r.bottom < vh - 160 || r.top > vh) continue;
+      const style = window.getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+      candidates.push({
+        x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2),
+        bottom: r.bottom,
+      });
+    }
+    candidates.sort((a, b) => b.bottom - a.bottom);
+    return candidates[0] || null;
+  }).catch(() => null);
+
+  if (bottomLeftBtn) {
+    await page.mouse.click(bottomLeftBtn.x, bottomLeftBtn.y).catch(() => {});
+    await page.waitForTimeout(800);
+    if (await clickPopoverSettingsItem(page, dlg)) return dlg;
+    await page.keyboard.press('Escape').catch(() => {});
+  }
+
+  return null;
 }
 
 async function scrapeUsageAndConnectors(page) {
   let usage = null;
   let connectors = null;
   try {
-    const gear = page.locator('button[aria-label="Settings"], button[aria-label="Ustawienia"]').first();
-    if (!(await gear.isVisible({ timeout: 15000 }).catch(() => false))) {
+    const dlg = await openMuseSettingsDialog(page);
+    if (!dlg) {
       return { usage, connectors };
     }
-    await gear.click();
-    await page.waitForTimeout(1000);
-    const settingsItem = page.getByText(/^(?:Settings|Ustawienia)$/).last();
-    if (await settingsItem.isVisible({ timeout: 4000 }).catch(() => false)) {
-      await settingsItem.click();
-    } else {
-      await page.keyboard.press('Control+,');
-    }
-    const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
-    await dlg.waitFor({ state: 'visible', timeout: 10000 });
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(900);
 
     // Usage / Użycie is already visible on the default General / Ogólne tab, or clickable if split into a sub-tab.
-    const usageBtn = dlg.getByText(/^(?:Usage|Użycie|Wykorzystanie|Zużycie)$/).first();
-    if (await usageBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
-      await usageBtn.click().catch(() => {});
-      await page.waitForTimeout(1200);
+    const usageBtn = dlg.getByText(/^(?:Usage|Użycie|Wykorzystanie|Zużycie)$/i).first();
+    if (await waitForVisibleLocator(usageBtn, 2000)) {
+      await usageBtn.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(900);
     }
-    const rawText = await readDialogSpacedText(page, 2000);
+    const rawText = await readDialogSpacedText(page, 2500);
     const bars = await page.evaluate(() => {
       const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
       if (!d) return [];
@@ -1026,20 +1086,25 @@ async function scrapeUsageAndConnectors(page) {
         max: el.getAttribute('aria-valuemax') || '100',
       }));
     }).catch(() => []);
-    const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/);
+    const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/i);
     const uIdx = uMatch ? uMatch.index : -1;
     usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 800) : rawText.slice(0, 800), bars);
 
-    const connTab = dlg.getByText(/^(?:Connectors|Łączniki)$/).first();
-    if (await connTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-      await connTab.click();
-      await page.waitForTimeout(1200);
-      const connectedTab = dlg.getByText(/^(?:Connected|Połączone)$/).first();
-      if (await connectedTab.isVisible({ timeout: 5000 }).catch(() => false)) {
-        await connectedTab.click();
-        await page.waitForTimeout(2000);
-        const connText = await readDialogSpacedText(page, 2000);
-        connectors = parseConnectedApps(connText);
+    const connTab = dlg.getByText(/^(?:Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje)$/i).first();
+    if (await waitForVisibleLocator(connTab, 3500)) {
+      await connTab.click({ timeout: 3000 });
+      await page.waitForTimeout(1000);
+      const connectedTab = dlg.getByText(/^(?:Connected|Połączone)$/i).first();
+      if (await waitForVisibleLocator(connectedTab, 3000)) {
+        await connectedTab.click({ timeout: 3000 });
+        await page.waitForTimeout(1600);
+        const connText = await readDialogSpacedText(page, 2500, true);
+        connectors = parseConnectedApps(connText, { inConnectedTab: true });
+      } else {
+        const connText = await readDialogSpacedText(page, 2500, true);
+        if (/(?:Connected|Połączone|Google\s*Drive|Dysk\s*Google|Connectors|Łączniki)/i.test(connText)) {
+          connectors = parseConnectedApps(connText, { inConnectedTab: false, allowInlineStatus: true });
+        }
       }
     }
 

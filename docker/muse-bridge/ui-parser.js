@@ -516,3 +516,112 @@ export function extractLatestReply(beforeText, afterText, prompt) {
 
   return tail.slice(0, 2000);
 }
+
+/**
+ * Parse connected apps (especially Google Drive) from Muse's Settings -> Connectors view.
+ * Guards against false positives from "Available / Dostępne" sections, negated statuses
+ * ("not connected"), and false negatives from tab bars ("Connected Available ...") or
+ * per-row "Connected" badges.
+ *
+ * @param {string} connectedText
+ * @param {{ inConnectedTab?: boolean, allowInlineStatus?: boolean, nowIso?: string }} [opts]
+ * @returns {{ googleDriveConnected: boolean, connectedApps: string[], checkedAt: string }}
+ */
+export function parseConnectedApps(
+  connectedText,
+  { inConnectedTab = false, allowInlineStatus = false, nowIso = null } = {},
+) {
+  const safe = String(connectedText || '').replace(/\s+/g, ' ').trim();
+  const checkedAt = nowIso || new Date().toISOString();
+
+  const AVAILABLE_BOUNDARY_RE = /\b(?:Available|Dostępne|Discover|Odkryj|All\s+connectors|Wszystkie\s+łączniki|Featured|Wyróżnione)\b/i;
+  const TAB_PAIR_RE = /\b(?:Connected|Połączone)\s+(?:Available|Dostępne|Discover|Odkryj|All(?:\s+connectors)?|Wszystkie(?:\s+łączniki)?)\b/i;
+  const TAB_PAIR_REVERSE_RE = /\b(?:Available|Dostępne|Discover|Odkryj|All(?:\s+connectors)?|Wszystkie(?:\s+łączniki)?)\s+(?:Connected|Połączone)\b/i;
+
+  let section = '';
+  let inlineScope = safe;
+
+  if (inConnectedTab) {
+    // Caller explicitly activated the Connected / Połączone tab.
+    // Strip combined tab-bar headers like "Connected Available" so "Available" never truncates the body.
+    const pairMatch = TAB_PAIR_RE.exec(safe) || TAB_PAIR_REVERSE_RE.exec(safe);
+    if (pairMatch) {
+      section = safe.slice(pairMatch.index + pairMatch[0].length).trim();
+    } else {
+      const firstConn = /\b(?:Connected|Połączone)\b/i.exec(safe);
+      section = firstConn ? safe.slice(firstConn.index + firstConn[0].length).trim() : safe;
+    }
+    inlineScope = section;
+  } else {
+    // Not guaranteed to be inside a dedicated Connected tab:
+    // Any Available/Discover header immediately terminates the Connected section so
+    // empty "Połączone Dostępne Dysk Google Połącz" never yields a false positive.
+    const firstConn = /\b(?:Connected|Połączone)\b/i.exec(safe);
+    if (firstConn) {
+      let tail = safe.slice(firstConn.index + firstConn[0].length).trim();
+      const availIdx = tail.search(AVAILABLE_BOUNDARY_RE);
+      if (availIdx >= 0) {
+        tail = tail.slice(0, availIdx).trim();
+      }
+      section = tail;
+      inlineScope = tail;
+    } else {
+      const availIdx = safe.search(AVAILABLE_BOUNDARY_RE);
+      inlineScope = availIdx >= 0 ? safe.slice(0, availIdx).trim() : safe;
+      section = allowInlineStatus ? '' : inlineScope;
+    }
+  }
+
+  const apps = [];
+  const seen = new Set();
+  if (section) {
+    for (const part of section.split(/\b(?:View|Manage|Disconnect|Connect|Connected|Połączono|Wyświetl|Zarządzaj|Odłącz|Połącz)\b/gi)) {
+      const cleaned = part.replace(/^[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+|[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+$/g, '').trim();
+      if (
+        !cleaned
+        || cleaned.length > 48
+        || /^(?:Available|Featured|Productivity|Social|Dostępne|Wyróżnione|Produktywność|Społeczności|Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje|Settings|Ustawienia)$/i.test(cleaned)
+      ) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      apps.push(cleaned);
+      if (apps.length >= 20) break;
+    }
+  }
+
+  const NEGATED_DRIVE_RE = /(?:Google\s*Drive|Dysk\s*Google)[^.]{0,40}\b(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*|brak\s+połączenia)\b/i;
+  let googleDriveConnected = Boolean(section)
+    && /(?:Google\s*Drive|Dysk\s*Google)/i.test(section)
+    && !NEGATED_DRIVE_RE.test(section);
+
+  // Fallback for single-page Connectors UI without a Connected heading:
+  // requires Google Drive followed tightly (without crossing Connect/View/Add/another app) by Disconnect/Manage/Connected.
+  if (!googleDriveConnected && allowInlineStatus && inlineScope) {
+    const driveRe = /(?:Google\s*Drive|Dysk\s*Google)/gi;
+    let m;
+    while ((m = driveRe.exec(inlineScope)) !== null) {
+      const after = inlineScope.slice(m.index + m[0].length, m.index + m[0].length + 64);
+      if (/^\s*(?:is\s+)?(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*|brak\s+połączenia)\b/i.test(after)) {
+        continue;
+      }
+      // Stop window at any negative/unconnected action or another connector name
+      const stopIdx = after.search(/\b(?:Connect|Połącz|View|Wyświetl|Add|Dodaj|Set\s+up|Skonfiguruj|Gmail|Notion|Slack|Calendar|GitHub|Dropbox|OneDrive|Linear|Jira)\b/i);
+      const bounded = stopIdx >= 0 ? after.slice(0, stopIdx) : after;
+      if (
+        !/\b(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*)\b/i.test(bounded)
+        && /\b(?:Disconnect|Manage|Connected|Odłącz|Zarządzaj|Połączono)\b/i.test(bounded)
+      ) {
+        googleDriveConnected = true;
+        if (!seen.has('google drive')) apps.push('Google Drive');
+        break;
+      }
+    }
+  }
+
+  return {
+    googleDriveConnected,
+    connectedApps: apps,
+    checkedAt,
+  };
+}

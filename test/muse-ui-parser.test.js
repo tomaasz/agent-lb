@@ -5,6 +5,7 @@ import {
   parseTokenLimitFromText,
   detectApprovalPrompt,
   extractLatestReply,
+  parseConnectedApps,
 } from '../docker/muse-bridge/ui-parser.js';
 
 describe('Muse UI parser & approval safety evaluator', () => {
@@ -251,5 +252,48 @@ describe('Muse UI parser & approval safety evaluator', () => {
     });
     assert.equal(cross.awaitingApproval, true);
     assert.equal(cross.safeToAutoApprove, false);
+  });
+
+  it('parseConnectedApps detects Google Drive in Connected/Połączone and avoids false positives from Available/Dostępne and negations', () => {
+    const enConnected = parseConnectedApps('Connectors Connected Google Drive Manage Notion Disconnect');
+    assert.equal(enConnected.googleDriveConnected, true);
+    assert.equal(enConnected.connectedApps.includes('Google Drive'), true);
+
+    const plConnected = parseConnectedApps('Łączniki Połączone Dysk Google Zarządzaj Dostępne Gmail Połącz');
+    assert.equal(plConnected.googleDriveConnected, true);
+
+    // Tab bar "Connected Available" before panel body + per-row "Connected" badge must still detect connected Google Drive
+    const tabBarHeader = parseConnectedApps('Settings Connectors Connected Available Google Drive Manage', { inConnectedTab: true });
+    assert.equal(tabBarHeader.googleDriveConnected, true);
+    assert.equal(tabBarHeader.connectedApps.includes('Google Drive'), true);
+
+    const rowBadge = parseConnectedApps('Connectors Connected Google Drive Connected Manage', { inConnectedTab: true });
+    assert.equal(rowBadge.googleDriveConnected, true);
+
+    // Unconnected Google Drive listed under Available MUST NOT report connected!
+    const availableOnly = parseConnectedApps('Connectors Connected Notion Manage Available Google Drive Connect');
+    assert.equal(availableOnly.googleDriveConnected, false);
+
+    const availableNoConnectedHeader = parseConnectedApps('Connectors Available Google Drive Connect');
+    assert.equal(availableNoConnectedHeader.googleDriveConnected, false);
+
+    const availableCrossRowInline = parseConnectedApps(
+      'Connectors Connected Notion Manage Available Google Drive View Gmail Manage',
+      { allowInlineStatus: true },
+    );
+    assert.equal(availableCrossRowInline.googleDriveConnected, false);
+
+    const negatedInline = parseConnectedApps('Integrations Google Drive is not connected', { allowInlineStatus: true });
+    assert.equal(negatedInline.googleDriveConnected, false);
+
+    const plAvailableOnly = parseConnectedApps('Łączniki Połączone Dostępne Dysk Google Połącz');
+    assert.equal(plAvailableOnly.googleDriveConnected, false);
+
+    // Inline status mode (no separate Connected sub-tab)
+    const inlineConnected = parseConnectedApps('Integrations Google Drive Manage / Disconnect Gmail Connect', { allowInlineStatus: true });
+    assert.equal(inlineConnected.googleDriveConnected, true);
+
+    const inlineDisconnected = parseConnectedApps('Integrations Google Drive Connect Notion Disconnect', { allowInlineStatus: true });
+    assert.equal(inlineDisconnected.googleDriveConnected, false);
   });
 });
