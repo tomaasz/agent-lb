@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.2 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.2.1 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.2.0');
+  assert.equal(manifest.version, '2.2.1');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -321,16 +321,25 @@ test('inspectAndActOnLoginPage clicks "Użyj innego konta" on remembered wrong a
 
 test('tmailCreateSession tries /api/auth/login first and falls back to /api/mailbox/session', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
-  const fnStart = bgSrc.indexOf('async function tmailCreateSession(');
-  const fnEnd = bgSrc.indexOf('async function tmailListEmails(');
+  const fnStart = bgSrc.indexOf('function isAllowedTmailTabUrl(');
+  const fnEnd = bgSrc.indexOf('// ---------------------------------------------------------------------------\n// AgentLB API helper callable directly from background.js');
   assert.ok(fnStart > 0 && fnEnd > fnStart);
   const fnSrc = bgSrc.slice(fnStart, fnEnd);
 
   const calls = [];
   const sandbox = {
     AgentLbOnboardUtils: onboardUtils,
+    URL,
+    URLSearchParams,
+    Set,
     JSON,
     Error,
+    Object,
+    String,
+    Array,
+    Boolean,
+    sleep: async () => {},
+    waitForTabReady: async () => null,
     fetch: async (url, opts) => {
       calls.push({ url, method: opts.method, credentials: opts.credentials });
       if (url.endsWith('/api/auth/login')) {
@@ -360,4 +369,137 @@ test('tmailCreateSession tries /api/auth/login first and falls back to /api/mail
   assert.equal(out2.authEndpoint, '/api/mailbox/session');
   assert.equal(calls.length, 2);
   assert.equal(calls[1].url, 'https://tmailgo.com/api/mailbox/session');
+});
+
+test('tmail tab-scoped client runs same-origin fetch in background https://tmailgo.com/login tab, reuses tabContext, and enforces origin/path/CAPTCHA guards', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const fnStart = bgSrc.indexOf('function isAllowedTmailTabUrl(');
+  const fnEnd = bgSrc.indexOf('// ---------------------------------------------------------------------------\n// AgentLB API helper callable directly from background.js');
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnSrc = bgSrc.slice(fnStart, fnEnd);
+
+  const tabs = new Map();
+  let nextTabId = 100;
+  const createdUrls = [];
+  const removedIds = [];
+  const inPageFetches = [];
+
+  let pageOrigin = 'https://tmailgo.com';
+  let pageHost = 'tmailgo.com';
+  let pageHasCaptcha = false;
+
+  const sandbox = {
+    AgentLbOnboardUtils: onboardUtils,
+    URL,
+    URLSearchParams,
+    Set,
+    JSON,
+    Error,
+    Object,
+    String,
+    Array,
+    Boolean,
+    sleep: async () => {},
+    waitForTabReady: async (tabId) => tabs.get(tabId) || null,
+    window: {
+      get location() {
+        return { origin: pageOrigin, hostname: pageHost };
+      },
+    },
+    document: {
+      title: 'Tmail Login',
+      body: { innerText: 'Sign in to your mailbox' },
+      querySelector: () => (pageHasCaptcha ? {} : null),
+    },
+    fetch: async (reqPath, opts) => {
+      inPageFetches.push({ reqPath, method: opts.method, headers: opts.headers, credentials: opts.credentials });
+      if (reqPath === '/api/auth/login') {
+        return { ok: true, status: 200, json: async () => ({ token: 'tok-same-origin', email: 'u@wapium.com' }) };
+      }
+      if (reqPath.startsWith('/api/emails/list?')) {
+        return { ok: true, status: 200, json: async () => ({ emails: [{ id: 'm1', subject: 'Use code 654321 to log in', from_address: 'security@mail.meta.com' }] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: 'not_found' }) };
+    },
+    chrome: {
+      tabs: {
+        create: async ({ url, active }) => {
+          createdUrls.push({ url, active });
+          const id = nextTabId++;
+          const tab = { id, url, status: 'complete' };
+          tabs.set(id, tab);
+          return tab;
+        },
+        get: async (id) => {
+          const tab = tabs.get(id);
+          if (!tab) throw new Error('No tab');
+          return tab;
+        },
+        remove: async (id) => {
+          removedIds.push(id);
+          tabs.delete(id);
+        },
+      },
+      scripting: {
+        executeScript: async ({ target, func, args }) => {
+          assert.ok(tabs.has(target.tabId));
+          const result = await func(...args);
+          return [{ result }];
+        },
+      },
+    },
+  };
+
+  vm.runInNewContext(
+    `${fnSrc}\nthis.__api = { tmailCreateSession, tmailListEmails, tmailFetchInPage, closeTabSafe };`,
+    sandbox,
+  );
+
+  // 1. Reusable tabContext opens 1 background tab and reuses it for login + list
+  const ctx = { tabId: null };
+  const sess = await sandbox.__api.tmailCreateSession('u@wapium.com', 'secret', 'https://tmail.pk/login', ctx);
+  assert.equal(sess.token, 'tok-same-origin');
+  assert.equal(createdUrls.length, 1);
+  assert.deepEqual(createdUrls[0], { url: 'https://tmailgo.com/login', active: false });
+  assert.equal(ctx.tabId, 100);
+
+  const emails = await sandbox.__api.tmailListEmails('u@wapium.com', sess.token, sess.apiBase, ctx);
+  assert.equal(emails.length, 1);
+  assert.equal(createdUrls.length, 1, 'should reuse open tmailgo.com tab');
+  assert.equal(inPageFetches[0].reqPath, '/api/auth/login');
+  assert.equal(inPageFetches[0].credentials, 'include');
+  assert.equal(inPageFetches[1].reqPath, '/api/emails/list?recipient=u%40wapium.com');
+
+  await sandbox.__api.closeTabSafe(ctx.tabId);
+  assert.deepEqual(removedIds, [100]);
+
+  // 2. Omitting tabContext closes temporary tab automatically
+  const sessTemp = await sandbox.__api.tmailCreateSession('u@wapium.com', 'secret', 'https://tmail.pk/login');
+  assert.equal(sessTemp.token, 'tok-same-origin');
+  assert.equal(removedIds.includes(101), true);
+
+  // 3. Disallowed path inside tmailFetchInPage is rejected without calling fetch
+  const fetchCountBefore = inPageFetches.length;
+  const badPathRes = await sandbox.__api.tmailFetchInPage({ path: '/api/admin/delete', method: 'POST' });
+  assert.equal(badPathRes.ok, false);
+  assert.equal(badPathRes.error, 'disallowed_tmail_path');
+  assert.equal(inPageFetches.length, fetchCountBefore);
+
+  // 4. Non-tmailgo origin is rejected without calling fetch
+  pageOrigin = 'https://evil.example';
+  pageHost = 'evil.example';
+  const badOriginRes = await sandbox.__api.tmailFetchInPage({ path: '/api/auth/login', method: 'POST' });
+  assert.equal(badOriginRes.ok, false);
+  assert.equal(badOriginRes.error, 'unexpected_tmail_origin');
+  assert.equal(inPageFetches.length, fetchCountBefore);
+
+  // 5. CAPTCHA / human-gate pauses cleanly instead of bypassing
+  pageOrigin = 'https://tmailgo.com';
+  pageHost = 'tmailgo.com';
+  pageHasCaptcha = true;
+  await assert.rejects(
+    () => sandbox.__api.tmailCreateSession('u@wapium.com', 'secret', 'https://tmailgo.com/login'),
+    /CAPTCHA\/Cloudflare/i,
+  );
+  assert.equal(inPageFetches.length, fetchCountBefore);
 });

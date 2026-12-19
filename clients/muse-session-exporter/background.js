@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.2.0';
+const EXT_VERSION = '2.2.1';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -235,10 +235,205 @@ async function applyMuseCookiesAndOpen(rawCookies, rawTargetUrl) {
 }
 
 // ---------------------------------------------------------------------------
-// Tmailgo.com / Tmail.pk API client (zero-CAPTCHA JSON API)
+// Tmailgo.com / Tmail.pk API client (same-origin tab fetch, zero header spoofing)
 // ---------------------------------------------------------------------------
 
-async function tmailCreateSession(email, password, rawAccessUrl) {
+function isAllowedTmailTabUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' || u.username || u.password) return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'tmailgo.com' || host === 'www.tmailgo.com';
+  } catch {
+    return false;
+  }
+}
+
+async function closeTabSafe(tabId) {
+  if (!tabId || typeof chrome === 'undefined' || !chrome?.tabs?.remove) return;
+  try {
+    await chrome.tabs.remove(tabId);
+  } catch { /* tab may already be closed */ }
+}
+
+async function ensureTmailTab(apiBase, tabContext) {
+  const resolved = AgentLbOnboardUtils.resolveTmailApiBase(apiBase);
+  if (!resolved.ok || !resolved.apiBase) {
+    throw new Error(resolved.error || 'Nieobsługiwany adres poczty.');
+  }
+  const existingId = tabContext?.tabId || null;
+  if (existingId) {
+    let tabStillExists = false;
+    try {
+      const existing = await chrome.tabs.get(existingId);
+      if (existing && existing.id) {
+        tabStillExists = true;
+        if (isAllowedTmailTabUrl(existing.url)) {
+          if (existing.status !== 'complete') {
+            const ready = await waitForTabReady(existing.id, 10000);
+            if (ready && isAllowedTmailTabUrl(ready.url)) return existing.id;
+          } else {
+            return existing.id;
+          }
+        }
+      }
+    } catch { /* tab was closed; recreate below */ }
+    if (tabStillExists) {
+      await closeTabSafe(existingId);
+    }
+    if (tabContext) tabContext.tabId = null;
+  }
+
+  const created = await chrome.tabs.create({
+    url: `${resolved.apiBase}/login`,
+    active: false,
+  });
+  if (!created || !created.id) {
+    throw new Error('Nie udało się otworzyć karty pomocniczej tmailgo.com.');
+  }
+  if (tabContext) tabContext.tabId = created.id;
+  const readyTab = await waitForTabReady(created.id, 15000);
+  const finalUrl = readyTab?.url || created.url || '';
+  if (!isAllowedTmailTabUrl(finalUrl)) {
+    await closeTabSafe(created.id);
+    if (tabContext) tabContext.tabId = null;
+    throw new Error(`Karta tmailgo.com przekierowała na nieoczekiwany adres (${finalUrl || 'nieznany'}).`);
+  }
+  return created.id;
+}
+
+// Executed inside the genuine https://tmailgo.com tab (ISOLATED world) so Chrome sends
+// the natural same-origin Origin header without any header spoofing or DNR overrides.
+async function tmailFetchInPage(req) {
+  const origin = String(window.location.origin || '').toLowerCase();
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (!origin.startsWith('https://') || (host !== 'tmailgo.com' && host !== 'www.tmailgo.com')) {
+    return { ok: false, status: 0, error: 'unexpected_tmail_origin' };
+  }
+
+  const hasCaptcha = Boolean(document.querySelector(
+    'iframe[src*="captcha" i], iframe[src*="turnstile" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], [data-sitekey], #challenge-form, .cf-turnstile',
+  ));
+  const title = String(document.title || '');
+  const bodySample = String(document.body?.innerText || '').slice(0, 2000);
+  if (
+    hasCaptcha
+    || /just a moment|attention required|verify you are human/i.test(title)
+    || /verify you are human|potwierd[zź],? [zż]e jeste[sś] cz[lł]owiekiem|checking your browser/i.test(bodySample)
+  ) {
+    return { ok: false, status: 0, humanGate: true, error: 'human_gate' };
+  }
+
+  const reqPath = typeof req?.path === 'string' ? req.path : '';
+  const allowedPath = (
+    reqPath === '/api/auth/login'
+    || reqPath === '/api/mailbox/session'
+    || reqPath.startsWith('/api/emails/list?')
+    || reqPath.startsWith('/api/emails/detail?')
+  );
+  if (!allowedPath || reqPath.includes('..') || reqPath.includes('//') || /[\u0000-\u001F\u007F]/.test(reqPath)) {
+    return { ok: false, status: 0, error: 'disallowed_tmail_path' };
+  }
+
+  const method = req?.method === 'POST' ? 'POST' : 'GET';
+  const headers = { Accept: 'application/json' };
+  if (req?.headers && typeof req.headers === 'object') {
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (typeof v === 'string' && v) headers[k] = v;
+    }
+  }
+  const fetchOpts = {
+    method,
+    credentials: 'include',
+    cache: 'no-store',
+    headers,
+  };
+  if (method === 'POST' && typeof req?.body === 'string') {
+    fetchOpts.body = req.body;
+  }
+
+  try {
+    const res = await fetch(reqPath, fetchOpts);
+    const json = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, json };
+  } catch (err) {
+    return { ok: false, status: 0, error: err?.message || 'page_fetch_failed' };
+  }
+}
+
+async function tmailRequest({ apiBase, path, method, headers, body, tabContext }) {
+  const canUseTab = Boolean(
+    typeof chrome !== 'undefined'
+    && chrome?.tabs?.create
+    && chrome?.scripting?.executeScript,
+  );
+  if (!canUseTab) {
+    const fetchOpts = {
+      method: method || 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { Accept: 'application/json', ...(headers || {}) },
+    };
+    if (method === 'POST' && typeof body === 'string') {
+      fetchOpts.body = body;
+    }
+    const res = await fetch(`${apiBase}${path}`, fetchOpts);
+    const json = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, json };
+  }
+
+  const ownTempTab = !tabContext;
+  const ctx = tabContext || { tabId: null };
+  try {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const tabId = await ensureTmailTab(apiBase, ctx);
+      try {
+        const injected = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: tmailFetchInPage,
+          args: [{
+            path,
+            method: method || 'GET',
+            headers: headers || {},
+            body: typeof body === 'string' ? body : null,
+          }],
+        });
+        const out = injected?.[0]?.result;
+        if (out && typeof out === 'object') {
+          if (out.humanGate) {
+            const gateErr = new Error('tmailgo.com wymaga weryfikacji ręcznej (CAPTCHA/Cloudflare) — otwórz https://tmailgo.com/login ręcznie.');
+            gateErr.humanGate = true;
+            throw gateErr;
+          }
+          if (out.status > 0 || out.ok) {
+            return out;
+          }
+          lastErr = new Error(out.error || 'tmail_page_fetch_failed');
+        } else {
+          lastErr = new Error('Brak odpowiedzi z karty tmailgo.com.');
+        }
+      } catch (err) {
+        if (err?.humanGate) throw err;
+        lastErr = err;
+      }
+      if (attempt === 0) {
+        await closeTabSafe(ctx.tabId);
+        ctx.tabId = null;
+        await sleep(500);
+      }
+    }
+    throw lastErr || new Error('Nie udało się wykonać zapytania do tmailgo.com.');
+  } finally {
+    if (ownTempTab && ctx.tabId) {
+      await closeTabSafe(ctx.tabId);
+      ctx.tabId = null;
+    }
+  }
+}
+
+async function tmailCreateSession(email, password, rawAccessUrl, tabContext) {
   const resolved = AgentLbOnboardUtils.resolveTmailApiBase(rawAccessUrl);
   if (!resolved.ok || !resolved.apiBase) {
     throw new Error(resolved.error || 'Nieobsługiwany adres poczty.');
@@ -253,20 +448,22 @@ async function tmailCreateSession(email, password, rawAccessUrl) {
   let lastError = null;
 
   for (const ep of endpoints) {
-    const res = await fetch(`${resolved.apiBase}${ep}`, {
+    const res = await tmailRequest({
+      apiBase: resolved.apiBase,
+      path: ep,
       method: 'POST',
-      credentials: 'include',
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: payload,
+      tabContext,
     });
     lastStatus = res.status;
-    const json = await res.json().catch(() => null);
-    if (res.ok && json && typeof json.token === 'string' && json.token) {
-      return { token: json.token, apiBase: resolved.apiBase, authEndpoint: ep };
+    const json = res.json;
+    const token = (typeof json?.token === 'string' && json.token)
+      || (typeof json?.data?.token === 'string' && json.data.token)
+      || (typeof json?.session?.token === 'string' && json.session.token)
+      || '';
+    if (res.ok && (token || (json && (json.ok === true || json.success === true || json.email || json.user)))) {
+      return { token, cookieAuth: !token, apiBase: resolved.apiBase, authEndpoint: ep };
     }
     if (json && typeof json.error === 'string' && json.error) {
       lastError = json.error;
@@ -284,16 +481,14 @@ async function tmailCreateSession(email, password, rawAccessUrl) {
   throw new Error(`tmailgo.com nie zwrócił tokena sesji (HTTP ${lastStatus || 'net'}).`);
 }
 
-async function tmailListEmails(email, token, apiBase) {
-  const url = `${apiBase}/api/emails/list?recipient=${encodeURIComponent(email.trim().toLowerCase())}`;
-  const res = await fetch(url, {
+async function tmailListEmails(email, token, apiBase, tabContext) {
+  const path = `/api/emails/list?recipient=${encodeURIComponent(email.trim().toLowerCase())}`;
+  const res = await tmailRequest({
+    apiBase,
+    path,
     method: 'GET',
-    credentials: 'include',
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {}),
-    },
+    headers: token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {},
+    tabContext,
   });
   if (res.status === 401) {
     const err = new Error('Sesja tmailgo.com wygasła (401).');
@@ -303,31 +498,29 @@ async function tmailListEmails(email, token, apiBase) {
   if (!res.ok) {
     throw new Error(`Błąd pobierania skrzynki tmailgo.com (HTTP ${res.status}).`);
   }
-  const json = await res.json().catch(() => ({}));
+  const json = res.json || {};
   return Array.isArray(json?.emails) ? json.emails : [];
 }
 
-async function tmailFetchEmailDetail(email, id, token, apiBase) {
+async function tmailFetchEmailDetail(email, id, token, apiBase, tabContext) {
   const qs = new URLSearchParams({
     recipient: email.trim().toLowerCase(),
     id: String(id),
   });
-  const res = await fetch(`${apiBase}/api/emails/detail?${qs.toString()}`, {
+  const res = await tmailRequest({
+    apiBase,
+    path: `/api/emails/detail?${qs.toString()}`,
     method: 'GET',
-    credentials: 'include',
-    cache: 'no-store',
-    headers: {
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {}),
-    },
+    headers: token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {},
+    tabContext,
   });
   if (!res.ok) return null;
-  const json = await res.json().catch(() => null);
+  const json = res.json;
   return json?.email && typeof json.email === 'object' ? json.email : null;
 }
 
-async function tmailFindOtpOnce({ email, token, apiBase, seenIds, minTimestampMs }) {
-  const emails = await tmailListEmails(email, token, apiBase);
+async function tmailFindOtpOnce({ email, token, apiBase, seenIds, minTimestampMs, tabContext }) {
+  const emails = await tmailListEmails(email, token, apiBase, tabContext);
   const direct = AgentLbOnboardUtils.extractMetaOtpFromEmails(emails, { seenIds, minTimestampMs });
   if (direct) return { otp: direct, emails };
 
@@ -338,7 +531,7 @@ async function tmailFindOtpOnce({ email, token, apiBase, seenIds, minTimestampMs
     .slice(0, 2);
 
   for (const metaMail of unseenMeta) {
-    const detail = await tmailFetchEmailDetail(email, metaMail.id, token, apiBase).catch(() => null);
+    const detail = await tmailFetchEmailDetail(email, metaMail.id, token, apiBase, tabContext).catch(() => null);
     if (!detail) continue;
     const hit = AgentLbOnboardUtils.extractMetaOtpFromEmails([detail], { seenIds: seenSet, minTimestampMs });
     if (hit) return { otp: hit, emails };
@@ -854,24 +1047,28 @@ async function runSingleAccountOnboard(job, item, conn, options) {
   }
 
   // 2. Capture baseline of existing emails in tmailgo.com BEFORE triggering Meta login
-  let tmailToken = null;
+  let tmailToken = '';
   let tmailApiBase = null;
+  let tmailReady = false;
   const seenEmailIds = new Set();
   const loginStartedAtMs = Date.now();
+  if (!job.tmailTabContext) job.tmailTabContext = { tabId: null };
 
   if (item.tmailSupported && item.password) {
     job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: łączenie z tmailgo.com…`;
     persistJobSnapshot(job);
     try {
-      const sess = await tmailCreateSession(item.email, item.password, item.accessUrl);
-      tmailToken = sess.token;
+      const sess = await tmailCreateSession(item.email, item.password, item.accessUrl, job.tmailTabContext);
+      tmailToken = sess.token || '';
       tmailApiBase = sess.apiBase;
-      const existingMails = await tmailListEmails(item.email, tmailToken, tmailApiBase);
+      tmailReady = true;
+      const existingMails = await tmailListEmails(item.email, tmailToken, tmailApiBase, job.tmailTabContext);
       for (const m of existingMails) {
         if (m && m.id != null) seenEmailIds.add(String(m.id));
       }
       addJobLog(job, `✉ tmailgo.com gotowe dla ${item.email} (istniejących maili: ${seenEmailIds.size}).`);
     } catch (err) {
+      tmailReady = false;
       addJobLog(job, `⚠ tmailgo.com: ${err.message} (możesz dokończyć OTP ręcznie).`);
     }
   }
@@ -1025,7 +1222,7 @@ async function runSingleAccountOnboard(job, item, conn, options) {
     }
 
     if (stepRes.status === 'needs_otp') {
-      if (!tmailToken || !tmailApiBase) {
+      if (!tmailReady || !tmailApiBase) {
         job.state = 'paused';
         job.pauseReason = 'Ekran kodu OTP, ale brak połączenia z tmailgo.com — wpisz kod ręcznie w karcie.';
         setBadge('OTP', '#d29922');
@@ -1048,17 +1245,35 @@ async function runSingleAccountOnboard(job, item, conn, options) {
             apiBase: tmailApiBase,
             seenIds: seenEmailIds,
             minTimestampMs: loginStartedAtMs,
+            tabContext: job.tmailTabContext,
           });
           if (otp && otp.code && otp.code !== lastSubmittedOtp) {
             foundOtp = otp;
             break;
           }
         } catch (err) {
+          if (err?.humanGate) {
+            job.state = 'paused';
+            job.pauseReason = err.message || 'tmailgo.com wymaga ręcznej weryfikacji (CAPTCHA/Cloudflare) — wpisz kod OTP ręcznie.';
+            setBadge('WAIT', '#d29922');
+            addJobLog(job, `⏸ ${item.accountName}: ${job.pauseReason}`);
+            persistJobSnapshot(job);
+            break;
+          }
           if (err?.status === 401) {
             try {
-              const refreshed = await tmailCreateSession(item.email, item.password, item.accessUrl);
-              tmailToken = refreshed.token;
-            } catch { /* ignore */ }
+              const refreshed = await tmailCreateSession(item.email, item.password, item.accessUrl, job.tmailTabContext);
+              tmailToken = refreshed.token || '';
+            } catch (refreshErr) {
+              if (refreshErr?.humanGate) {
+                job.state = 'paused';
+                job.pauseReason = refreshErr.message || 'tmailgo.com wymaga ręcznej weryfikacji (CAPTCHA/Cloudflare) — wpisz kod OTP ręcznie.';
+                setBadge('WAIT', '#d29922');
+                addJobLog(job, `⏸ ${item.accountName}: ${job.pauseReason}`);
+                persistJobSnapshot(job);
+                break;
+              }
+            }
           }
         }
         await sleep(3000);
@@ -1066,6 +1281,7 @@ async function runSingleAccountOnboard(job, item, conn, options) {
 
       if (!foundOtp) {
         if (job.cancelRequested || job.skipRequested) break;
+        if (job.state === 'paused') continue;
         job.state = 'paused';
         job.pauseReason = 'Nie przyszedł nowy kod OTP z tmailgo.com w ciągu 90 s. Wpisz kod ręcznie lub kliknij Wznów, aby spróbować ponownie.';
         setBadge('WAIT', '#d29922');
@@ -1146,6 +1362,7 @@ async function runSingleAccountOnboard(job, item, conn, options) {
 }
 
 async function runOnboardJob(job, conn, options) {
+  job.tmailTabContext = { tabId: null };
   try {
     for (let i = 0; i < job.items.length; i += 1) {
       if (job.cancelRequested) break;
@@ -1172,10 +1389,6 @@ async function runOnboardJob(job, conn, options) {
       : `Zakończono: ${okCount}/${job.items.length} OK${errCount ? `, błędów: ${errCount}` : ''}`;
     setBadge(errCount > 0 ? 'ERR' : 'OK', errCount > 0 ? '#da3633' : '#238636');
     persistJobSnapshot(job);
-    // Wipe passwords from memory after job finishes
-    for (const it of job.items) {
-      it.password = '';
-    }
     setTimeout(() => {
       if (!activeJob || activeJob.id === job.id) setBadge('');
     }, 15000);
@@ -1184,6 +1397,15 @@ async function runOnboardJob(job, conn, options) {
     job.currentStep = `Błąd krytyczny: ${fatal?.message || 'unknown'}`;
     setBadge('ERR', '#da3633');
     persistJobSnapshot(job);
+  } finally {
+    // Wipe passwords from memory and close any temporary tmailgo.com background tab
+    for (const it of job.items) {
+      it.password = '';
+    }
+    if (job.tmailTabContext?.tabId) {
+      await closeTabSafe(job.tmailTabContext.tabId);
+      job.tmailTabContext.tabId = null;
+    }
   }
 }
 
@@ -1247,18 +1469,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (type === 'AGENTLB_MUSE_TMAIL_LATEST_OTP') {
     (async () => {
-      const { token, apiBase } = await tmailCreateSession(message.email, message.password, message.accessUrl);
-      const { otp, emails } = await tmailFindOtpOnce({
-        email: message.email,
-        token,
-        apiBase,
-        seenIds: new Set(),
-        minTimestampMs: 0,
-      });
-      if (!otp) {
-        return { ok: false, error: `Brak 6-cyfrowego kodu w skrzynce (${emails.length} wiadomości).` };
+      const tabContext = { tabId: null };
+      try {
+        const { token, apiBase } = await tmailCreateSession(message.email, message.password, message.accessUrl, tabContext);
+        const { otp, emails } = await tmailFindOtpOnce({
+          email: message.email,
+          token,
+          apiBase,
+          seenIds: new Set(),
+          minTimestampMs: 0,
+          tabContext,
+        });
+        if (!otp) {
+          return { ok: false, error: `Brak 6-cyfrowego kodu w skrzynce (${emails.length} wiadomości).` };
+        }
+        return { ok: true, otp, emailCount: emails.length };
+      } finally {
+        await closeTabSafe(tabContext.tabId);
       }
-      return { ok: true, otp, emailCount: emails.length };
     })()
       .then((out) => sendResponse(out))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'tmail_otp_failed' }));
