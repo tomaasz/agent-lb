@@ -1,7 +1,9 @@
-/* global chrome */
+/* global chrome, importScripts, AgentLbOnboardUtils, document, window, HTMLInputElement, Event, KeyboardEvent */
 'use strict';
 
-const EXT_VERSION = '2.0.0';
+importScripts('onboard-utils.js');
+
+const EXT_VERSION = '2.1.0';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
   'muse.ai',
@@ -15,6 +17,10 @@ const ALLOWED_AGENTLB_HTTPS_HOSTS = new Set(['agentlb.gotova.pl']);
 const STRICT_COOKIE_DOMAIN_RE = /^\.?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function isPrivateOrTailscaleIpv4(host) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (!m) return false;
@@ -23,10 +29,10 @@ function isPrivateOrTailscaleIpv4(host) {
   const c = Number(m[3]);
   const d = Number(m[4]);
   if (a > 255 || b > 255 || c > 255 || d > 255) return false;
-  if (a === 127 && b === 0 && c === 0 && d === 1) return true; // loopback
-  if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
-  if (a === 192 && b === 168) return true; // RFC1918
-  if (a === 10) return true; // RFC1918
+  if (a === 127 && b === 0 && c === 0 && d === 1) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 10) return true;
   return false;
 }
 
@@ -50,7 +56,7 @@ function isAllowedAgentLbUrl(rawUrl) {
 
 function isAllowedSender(sender) {
   if (!sender || sender.id !== chrome.runtime.id) return false;
-  if (!sender.tab) return true; // Extension popup / internal page
+  if (!sender.tab) return true;
   return isAllowedAgentLbUrl(sender.url);
 }
 
@@ -209,7 +215,7 @@ async function applyMuseCookiesAndOpen(rawCookies, rawTargetUrl) {
     try {
       const setRes = await chrome.cookies.set(details);
       if (setRes) appliedCount += 1;
-    } catch { /* skip incompatible cookie while keeping others */ }
+    } catch { /* skip incompatible cookie */ }
   }
 
   if (appliedCount === 0) {
@@ -227,12 +233,904 @@ async function applyMuseCookiesAndOpen(rawCookies, rawTargetUrl) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Tmailgo.com / Tmail.pk API client (zero-CAPTCHA JSON API)
+// ---------------------------------------------------------------------------
+
+async function tmailCreateSession(email, password, rawAccessUrl) {
+  const resolved = AgentLbOnboardUtils.resolveTmailApiBase(rawAccessUrl);
+  if (!resolved.ok || !resolved.apiBase) {
+    throw new Error(resolved.error || 'Nieobsługiwany adres poczty.');
+  }
+  if (!email || !password) {
+    throw new Error('Brak adresu email lub hasła do tmailgo.com.');
+  }
+  const res = await fetch(`${resolved.apiBase}/api/mailbox/session`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error('tmailgo.com odrzucił email/hasło (401/403).');
+  }
+  if (!res.ok) {
+    throw new Error(`tmailgo.com zwrócił HTTP ${res.status}.`);
+  }
+  const json = await res.json().catch(() => null);
+  if (!json || typeof json.token !== 'string' || !json.token) {
+    throw new Error('tmailgo.com nie zwrócił tokena sesji.');
+  }
+  return { token: json.token, apiBase: resolved.apiBase };
+}
+
+async function tmailListEmails(email, token, apiBase) {
+  const url = `${apiBase}/api/emails/list?recipient=${encodeURIComponent(email.trim().toLowerCase())}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (res.status === 401) {
+    const err = new Error('Sesja tmailgo.com wygasła (401).');
+    err.status = 401;
+    throw err;
+  }
+  if (!res.ok) {
+    throw new Error(`Błąd pobierania skrzynki tmailgo.com (HTTP ${res.status}).`);
+  }
+  const json = await res.json().catch(() => ({}));
+  return Array.isArray(json?.emails) ? json.emails : [];
+}
+
+async function tmailFetchEmailDetail(email, id, token, apiBase) {
+  const qs = new URLSearchParams({
+    recipient: email.trim().toLowerCase(),
+    id: String(id),
+  });
+  const res = await fetch(`${apiBase}/api/emails/detail?${qs.toString()}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!res.ok) return null;
+  const json = await res.json().catch(() => null);
+  return json?.email && typeof json.email === 'object' ? json.email : null;
+}
+
+async function tmailFindOtpOnce({ email, token, apiBase, seenIds, minTimestampMs }) {
+  const emails = await tmailListEmails(email, token, apiBase);
+  const direct = AgentLbOnboardUtils.extractMetaOtpFromEmails(emails, { seenIds, minTimestampMs });
+  if (direct) return { otp: direct, emails };
+
+  // Fallback: list endpoint sometimes omits full body — inspect up to 2 newest unseen Meta/Muse emails.
+  const seenSet = seenIds instanceof Set ? seenIds : new Set(seenIds || []);
+  const unseenMeta = emails
+    .filter((e) => e && e.id != null && !seenSet.has(String(e.id)) && AgentLbOnboardUtils.isLikelyMetaOrMuseEmail(e))
+    .slice(0, 2);
+
+  for (const metaMail of unseenMeta) {
+    const detail = await tmailFetchEmailDetail(email, metaMail.id, token, apiBase).catch(() => null);
+    if (!detail) continue;
+    const hit = AgentLbOnboardUtils.extractMetaOtpFromEmails([detail], { seenIds: seenSet, minTimestampMs });
+    if (hit) return { otp: hit, emails };
+  }
+  return { otp: null, emails };
+}
+
+// ---------------------------------------------------------------------------
+// AgentLB API helper callable directly from background.js (works with popup closed)
+// ---------------------------------------------------------------------------
+
+function sendToTabAsync(tabId, payload) {
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, payload, (res) => {
+      if (chrome.runtime.lastError) {
+        resolve({ ok: false, status: 0, error: chrome.runtime.lastError.message });
+        return;
+      }
+      resolve(res || { ok: false, status: 0, error: 'no_response' });
+    });
+  });
+}
+
+async function findOpenAgentLbTabBg(preferredTabId) {
+  if (preferredTabId) {
+    const pong = await sendToTabAsync(preferredTabId, { type: 'AGENTLB_TAB_PING' });
+    if (pong && pong.ok && pong.origin) {
+      return { id: preferredTabId, origin: pong.origin };
+    }
+  }
+  const tabs = await chrome.tabs.query({});
+  const candidates = tabs.filter((t) => Boolean(t && t.id && isAllowedAgentLbUrl(t.url)));
+  candidates.sort((a, b) => {
+    const aPref = a.url.startsWith('https://agentlb.gotova.pl') ? 0 : 1;
+    const bPref = b.url.startsWith('https://agentlb.gotova.pl') ? 0 : 1;
+    return aPref - bPref;
+  });
+  for (const tab of candidates) {
+    const pong = await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_PING' });
+    if (pong && pong.ok && pong.origin) {
+      return { id: tab.id, origin: pong.origin };
+    }
+  }
+  return null;
+}
+
+async function agentLbApiBg(pathSuffix, method, body, conn) {
+  const cleanSuffix = pathSuffix.startsWith('/') ? pathSuffix : `/${pathSuffix}`;
+  const tab = await findOpenAgentLbTabBg(conn?.agentLbTabId);
+  if (tab) {
+    if (conn) conn.agentLbTabId = tab.id;
+    const res = await sendToTabAsync(tab.id, {
+      type: 'AGENTLB_TAB_API',
+      path: `/agent-lb/api/muse${cleanSuffix}`,
+      method: method || 'GET',
+      body: body || {},
+    });
+    if (res && (res.status > 0 || res.ok)) return res;
+  }
+
+  const stored = await chrome.storage.local.get(['serverUrl', 'apiKey']);
+  const serverUrl = String(conn?.serverUrl || stored.serverUrl || '').trim().replace(/\/+$/, '');
+  const apiKey = String(conn?.apiKey || stored.apiKey || '').trim();
+  if (!serverUrl || !apiKey) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'Brak otwartej karty https://agentlb.gotova.pl oraz brak ręcznego klucza API.',
+    };
+  }
+  const fetchOpts = {
+    method: method || 'GET',
+    headers: {
+      'x-api-key': apiKey,
+      Accept: 'application/json',
+    },
+  };
+  if (method === 'POST' || method === 'PATCH') {
+    fetchOpts.headers['Content-Type'] = 'application/json';
+    fetchOpts.body = JSON.stringify(body || {});
+  }
+  const res = await fetch(`${serverUrl}/api/muse${cleanSuffix}`, fetchOpts);
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok && data?.ok !== false, status: res.status, data };
+}
+
+// ---------------------------------------------------------------------------
+// In-page login helper injected strictly into the active onboarding tab
+// ---------------------------------------------------------------------------
+
+function inspectAndActOnLoginPage(stepInput) {
+  const url = String(window.location.href || '');
+  const host = String(window.location.hostname || '').toLowerCase();
+  const pathname = String(window.location.pathname || '').toLowerCase();
+  const title = String(document.title || '');
+  const bodyText = String(document.body?.innerText || '').slice(0, 6000);
+
+  function isVisible(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+    const style = window.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false;
+    }
+    const r = el.getBoundingClientRect();
+    return r.width > 4 && r.height > 4;
+  }
+
+  function setNativeInputValue(input, val) {
+    try {
+      input.focus();
+      const proto = Object.getPrototypeOf(input);
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value')
+        || Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      if (desc && typeof desc.set === 'function') {
+        desc.set.call(input, val);
+      } else {
+        input.value = val;
+      }
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch { /* ignore */ }
+  }
+
+  function getLabelText(el) {
+    const parts = [
+      el.innerText,
+      el.textContent,
+      el.getAttribute && el.getAttribute('aria-label'),
+      el.getAttribute && el.getAttribute('title'),
+      el.value,
+    ];
+    return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function findVisibleClickables() {
+    const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], input[type="submit"]'));
+    return nodes.filter((el) => isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+  }
+
+  function clickPrimarySubmit(preferRe) {
+    const clickables = findVisibleClickables();
+    const excludeRe = /privacy|terms|cookie|facebook|instagram|google|apple|create account|sign up|forgot|nie pami[eę]tam|resend|wy[sś]lij ponownie|back|wstecz|cancel|anuluj/i;
+    if (preferRe) {
+      for (const el of clickables) {
+        const lbl = getLabelText(el);
+        if (!lbl || lbl.length > 80 || excludeRe.test(lbl)) continue;
+        if (preferRe.test(lbl)) {
+          el.click();
+          return lbl;
+        }
+      }
+    }
+    const submitBtn = clickables.find((el) => el.type === 'submit' && !excludeRe.test(getLabelText(el)));
+    if (submitBtn) {
+      submitBtn.click();
+      return getLabelText(submitBtn) || 'submit';
+    }
+    return null;
+  }
+
+  // 1. STRICT HUMAN-GATE / CAPTCHA DETECTOR (never touch or bypass!)
+  const hasCaptchaFrame = Boolean(document.querySelector(
+    'iframe[src*="captcha" i], iframe[src*="turnstile" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="arkoselabs" i], [data-sitekey]',
+  ));
+  const humanGateRe = /verify you are human|confirm you'?re human|are you a robot|i'?m not a robot|complete the security check|security check|enter the characters|solve this puzzle|captcha|cloudflare turnstile|potwierd[zź],? [zż]e jeste[sś] cz[lł]owiekiem|nie jestem robotem|kontrola bezpiecze[nń]stwa|wpisz znaki z obrazka|wybierz wszystkie obrazy|suspicious login|account has been suspended|account disabled/i;
+  if (hasCaptchaFrame || humanGateRe.test(bodyText)) {
+    return { status: 'human_gate', reason: hasCaptchaFrame ? 'captcha_widget' : 'security_check_text', url, title };
+  }
+
+  // 2. Check if already logged into muse.ai
+  const isMuseHost = host === 'muse.ai' || host.endsWith('.muse.ai');
+  const isLoggedOutPath = pathname.includes('/oidc/') || pathname.includes('/login') || pathname.includes('/auth');
+  const hasComposer = Boolean(
+    Array.from(document.querySelectorAll('textarea, [contenteditable="true"]')).find((el) => isVisible(el)),
+  );
+  const hasLoggedInNav = /\b(New chat|Chats|Settings|Nowy czat|Czaty|Ustawienia|Wiadomo[sś][cć]|Message Muse)\b/i.test(bodyText);
+  const hasLandingLoginBtn = findVisibleClickables().some((el) => /^(log in|sign in|zaloguj si[eę])$/i.test(getLabelText(el)));
+
+  if (isMuseHost && !isLoggedOutPath && (hasComposer || (hasLoggedInNav && !hasLandingLoginBtn))) {
+    return { status: 'logged_in', url, title };
+  }
+
+  // 3. Collect visible text-like inputs
+  const visibleInputs = Array.from(document.querySelectorAll('input')).filter((el) => {
+    const t = (el.type || 'text').toLowerCase();
+    return isVisible(el) && !el.disabled && !el.readOnly && !['hidden', 'checkbox', 'radio', 'submit', 'button', 'file'].includes(t);
+  });
+
+  // 3a. OTP / 6-digit verification code detection
+  const singleCharInputs = visibleInputs.filter((el) => {
+    const maxLen = Number(el.getAttribute('maxlength'));
+    const r = el.getBoundingClientRect();
+    return maxLen === 1 || (r.width > 18 && r.width < 85 && visibleInputs.length === 6);
+  });
+  const otpContextRe = /enter(?:\s+the)?\s+(?:6-digit\s+)?code|verification\s+code|login\s+code|one-time\s+code|check\s+your\s+email|sent\s+(?:a|you\s+a)\s+code|wpisz\s+kod|kod\s+logowania|kod\s+weryfikacyjny|wysłaliśmy\s+kod|sprawdź\s+pocztę/i;
+  const singleOtpInput = visibleInputs.find((el) => {
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const nm = (el.name || '').toLowerCase();
+    const ph = (el.placeholder || '').toLowerCase();
+    const al = (el.getAttribute('aria-label') || '').toLowerCase();
+    const im = (el.getAttribute('inputmode') || '').toLowerCase();
+    if (ac === 'one-time-code' || /code|otp|pin|token/.test(nm) || /code|kod|otp/.test(ph) || /code|kod|otp/.test(al)) {
+      return true;
+    }
+    return (im === 'numeric' || el.type === 'tel' || el.type === 'number') && otpContextRe.test(bodyText);
+  });
+
+  const isOtpScreen = singleCharInputs.length === 6 || Boolean(singleOtpInput);
+  if (isOtpScreen) {
+    const otpCode = String(stepInput.otpCode || '').trim();
+    if (!/^\d{6}$/.test(otpCode)) {
+      return { status: 'needs_otp', url, title };
+    }
+    if (stepInput.lastSubmittedOtp === otpCode) {
+      return { status: 'waiting', detail: 'otp_already_submitted', url, title };
+    }
+    if (singleCharInputs.length === 6) {
+      for (let i = 0; i < 6; i += 1) {
+        setNativeInputValue(singleCharInputs[i], otpCode[i]);
+        singleCharInputs[i].dispatchEvent(new KeyboardEvent('keyup', { key: otpCode[i], bubbles: true }));
+      }
+    } else if (singleOtpInput) {
+      setNativeInputValue(singleOtpInput, otpCode);
+      singleOtpInput.dispatchEvent(new KeyboardEvent('keyup', { key: otpCode[5], bubbles: true }));
+    }
+    const clicked = clickPrimarySubmit(/^(continue|next|verify|log in|sign in|confirm|submit|dalej|kontynuuj|potwierd[zź]|zweryfikuj|zaloguj)/i);
+    return { status: 'submitted_otp', code: otpCode, clicked, url, title };
+  }
+
+  // 3b. Email input detection
+  const emailInput = visibleInputs.find((el) => {
+    const t = (el.type || '').toLowerCase();
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+    const nm = (el.name || '').toLowerCase();
+    const ph = (el.placeholder || '').toLowerCase();
+    const al = (el.getAttribute('aria-label') || '').toLowerCase();
+    return t === 'email'
+      || ac.includes('email')
+      || ac === 'username'
+      || /email|e-mail|username|login/.test(nm)
+      || /email|e-mail|adres e-mail/.test(ph)
+      || /email|e-mail|adres e-mail/.test(al);
+  });
+
+  if (emailInput && !stepInput.emailSubmitted && stepInput.email) {
+    setNativeInputValue(emailInput, stepInput.email);
+    const clicked = clickPrimarySubmit(/^(continue|next|log in|sign in|send code|send login code|dalej|kontynuuj|zaloguj|wy[sś]lij kod)/i);
+    return { status: 'submitted_email', clicked, url, title };
+  }
+
+  // 3c. Password input detection
+  const passwordInput = visibleInputs.find((el) => (el.type || '').toLowerCase() === 'password');
+  if (passwordInput) {
+    if (stepInput.passwordSubmitted) {
+      // If password was already tried, look for an email-code alternative button
+      const codeAlt = clickPrimarySubmit(/(log in with code|email.*code|one-time code|send.*code|zaloguj si[eę] kodem|wy[sś]lij kod)/i);
+      if (codeAlt) {
+        return { status: 'clicked_email_code', clicked: codeAlt, url, title };
+      }
+      return { status: 'human_gate', reason: 'password_step_needs_attention', url, title };
+    }
+    if (stepInput.password) {
+      setNativeInputValue(passwordInput, stepInput.password);
+      const clicked = clickPrimarySubmit(/^(log in|sign in|continue|next|dalej|kontynuuj|zaloguj)/i);
+      return { status: 'submitted_password', clicked, url, title };
+    }
+    const codeAlt = clickPrimarySubmit(/(log in with code|email.*code|one-time code|send.*code|zaloguj si[eę] kodem|wy[sś]lij kod)/i);
+    if (codeAlt) {
+      return { status: 'clicked_email_code', clicked: codeAlt, url, title };
+    }
+    return { status: 'human_gate', reason: 'password_required_no_password', url, title };
+  }
+
+  // 4. Landing / method picker / consent buttons (if allowed by cooldown)
+  if (stepInput.canClickButton) {
+    const clicked = clickPrimarySubmit(
+      /^(log in|sign in|zaloguj si[eę]|continue with email|log in with email|email|send login code|send code|continue with meta|continue as\b|kontynuuj jako\b|kontynuuj za pomoc[aą] adresu e-mail|kontynuuj|continue|next|dalej|allow|zezw[oó]l)$/i,
+    );
+    if (clicked) {
+      return { status: isMuseHost ? 'clicked_login' : 'clicked_continue', clicked, url, title };
+    }
+  }
+
+  return { status: 'waiting', url, title, snippet: bodyText.slice(0, 160) };
+}
+
+// ---------------------------------------------------------------------------
+// Background Auto-Onboard Queue & State Machine
+// ---------------------------------------------------------------------------
+
+let activeJob = null;
+
+function setBadge(text, color) {
+  try {
+    chrome.action.setBadgeText({ text: text || '' });
+    if (color) chrome.action.setBadgeBackgroundColor({ color });
+  } catch { /* ignore */ }
+}
+
+function addJobLog(job, msg) {
+  const ts = new Date().toLocaleTimeString('pl-PL', { hour12: false });
+  job.logs.push(`[${ts}] ${msg}`);
+  if (job.logs.length > 60) job.logs.splice(0, job.logs.length - 60);
+}
+
+function publicJobSnapshot(job) {
+  if (!job) return { active: false };
+  return {
+    active: job.state === 'running' || job.state === 'paused',
+    id: job.id,
+    state: job.state,
+    currentIndex: job.currentIndex,
+    total: job.items.length,
+    currentStep: job.currentStep,
+    pauseReason: job.pauseReason,
+    lastOtp: job.lastOtp,
+    tabId: job.tabId,
+    results: job.items.map((it) => ({
+      accountName: it.accountName,
+      email: it.email,
+      status: it.status,
+      detail: it.detail,
+    })),
+    logs: job.logs.slice(-25),
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+  };
+}
+
+function persistJobSnapshot(job) {
+  try {
+    if (chrome.storage?.session) {
+      chrome.storage.session.set({ lastOnboardSnapshot: publicJobSnapshot(job) }).catch(() => {});
+    }
+  } catch { /* ignore */ }
+}
+
+async function waitForTabReady(tabId, maxWaitMs) {
+  const deadline = Date.now() + (maxWaitMs || 15000);
+  while (Date.now() < deadline) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab && tab.status === 'complete' && tab.url && !tab.url.startsWith('about:')) {
+        return tab;
+      }
+    } catch {
+      return null;
+    }
+    await sleep(400);
+  }
+  try {
+    return await chrome.tabs.get(tabId);
+  } catch {
+    return null;
+  }
+}
+
+async function waitWhilePaused(job) {
+  while (job.state === 'paused' && !job.cancelRequested && !job.skipRequested && !job.forceImportRequested) {
+    // Passively check if user finished logging in manually on the tab!
+    if (job.tabId) {
+      try {
+        const tab = await chrome.tabs.get(job.tabId);
+        if (tab?.url && /^https:\/\/([^/]*\.)?muse\.ai\//i.test(tab.url) && !/\/(oidc|login|auth)/i.test(tab.url)) {
+          const cookies = await collectMuseCookies();
+          const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
+          if (museCount > 0) {
+            const [{ result } = {}] = await chrome.scripting.executeScript({
+              target: { tabId: job.tabId },
+              func: inspectAndActOnLoginPage,
+              args: [{ canClickButton: false, emailSubmitted: true, passwordSubmitted: true }],
+            });
+            if (result?.status === 'logged_in') {
+              addJobLog(job, 'Wykryto ręczne dokończenie logowania na muse.ai — wznawiam zapis sesji.');
+              job.state = 'running';
+              job.pauseReason = null;
+              return 'logged_in';
+            }
+          }
+        }
+      } catch { /* ignore */ }
+    }
+    await sleep(2000);
+  }
+  return 'resumed';
+}
+
+async function importCurrentSessionForItem(job, item, conn, verifyOnImport) {
+  job.currentStep = `Zapisywanie sesji ${item.accountName} w AgentLB…`;
+  persistJobSnapshot(job);
+  const cookies = await collectMuseCookies();
+  const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
+  if (museCount === 0) {
+    throw new Error('Brak cookies muse.ai w przeglądarce.');
+  }
+  const imp = await agentLbApiBg(
+    `/accounts/${encodeURIComponent(item.accountName)}/import-session`,
+    'POST',
+    { cookies, verify: Boolean(verifyOnImport) },
+    conn,
+  );
+  if (!imp.ok) {
+    throw new Error(`import-session HTTP ${imp.status || 'net'}: ${imp.data?.error || imp.error || 'failed'}`);
+  }
+  const gd = imp.data?.probe?.googleDriveConnected === true
+    ? 'GD OK'
+    : (imp.data?.probe?.googleDriveConnected === false ? 'brak GD' : '');
+  const pct = typeof imp.data?.probe?.usage?.weeklyUsedPct === 'number'
+    ? `${imp.data.probe.usage.weeklyUsedPct}%`
+    : '';
+  const extra = [imp.data?.probe?.state, pct, gd].filter(Boolean).join(' · ');
+  const count = imp.data?.imported?.cookieCount || cookies.length;
+  item.status = 'done';
+  item.detail = `Zapisano ${count} cookies${extra ? ` (${extra})` : ''}`;
+  addJobLog(job, `✓ ${item.accountName}: ${item.detail}`);
+}
+
+async function runSingleAccountOnboard(job, item, conn, options) {
+  item.status = 'running';
+  item.detail = 'Tworzenie konta w AgentLB…';
+  job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: rejestracja w AgentLB`;
+  setBadge(`${job.currentIndex + 1}/${job.items.length}`, '#1f6feb');
+  persistJobSnapshot(job);
+
+  if (options.skipExistingWithSession && item.existsInAgentLb && item.existingHasSession) {
+    item.status = 'skipped';
+    item.detail = 'Już istnieje i ma aktywną sesję';
+    addJobLog(job, `↷ ${item.accountName} (${item.email}): pominięto (ma już sesję).`);
+    return;
+  }
+
+  // 1. Create or update account record in AgentLB
+  if (!item.existsInAgentLb) {
+    const createBody = {
+      name: item.accountName,
+      email: item.email,
+      exchangeDir: item.exchangeDir,
+      batchPrefix: item.batchPrefix,
+      autoApproveDriveTools: options.autoApproveDriveTools !== false,
+      enabled: true,
+    };
+    if (item.password) createBody.password = item.password;
+    const created = await agentLbApiBg('/accounts', 'POST', createBody, conn);
+    if (!created.ok) {
+      throw new Error(`POST /accounts HTTP ${created.status || 'net'}: ${created.data?.error || created.error || 'create_failed'}`);
+    }
+    addJobLog(job, `+ Utworzono konto ${item.accountName} (${item.email}, folder ${item.exchangeDir}).`);
+  } else {
+    const patchBody = {
+      email: item.email,
+      autoApproveDriveTools: options.autoApproveDriveTools !== false,
+    };
+    if (item.password) patchBody.password = item.password;
+    const updated = await agentLbApiBg(`/accounts/${encodeURIComponent(item.accountName)}`, 'PATCH', patchBody, conn);
+    if (!updated.ok) {
+      addJobLog(job, `⚠ ${item.accountName}: ostrzeżenie przy aktualizacji rekordu (${updated.data?.error || updated.error || updated.status}).`);
+    } else {
+      addJobLog(job, `↻ Zaktualizowano istniejące konto ${item.accountName} (${item.email}).`);
+    }
+  }
+
+  if (!options.autoLogin) {
+    item.status = 'done';
+    item.detail = 'Rekord zapisany w AgentLB (bez logowania)';
+    return;
+  }
+
+  // 2. Capture baseline of existing emails in tmailgo.com BEFORE triggering Meta login
+  let tmailToken = null;
+  let tmailApiBase = null;
+  const seenEmailIds = new Set();
+  const loginStartedAtMs = Date.now();
+
+  if (item.tmailSupported && item.password) {
+    job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: łączenie z tmailgo.com…`;
+    persistJobSnapshot(job);
+    try {
+      const sess = await tmailCreateSession(item.email, item.password, item.accessUrl);
+      tmailToken = sess.token;
+      tmailApiBase = sess.apiBase;
+      const existingMails = await tmailListEmails(item.email, tmailToken, tmailApiBase);
+      for (const m of existingMails) {
+        if (m && m.id != null) seenEmailIds.add(String(m.id));
+      }
+      addJobLog(job, `✉ tmailgo.com gotowe dla ${item.email} (istniejących maili: ${seenEmailIds.size}).`);
+    } catch (err) {
+      addJobLog(job, `⚠ tmailgo.com: ${err.message} (możesz dokończyć OTP ręcznie).`);
+    }
+  }
+
+  // 3. Clear muse/meta cookies & open https://muse.ai/
+  job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: czyszczenie cookies i otwieranie muse.ai…`;
+  persistJobSnapshot(job);
+  await clearExistingMuseCookies();
+
+  if (job.tabId) {
+    try {
+      await chrome.tabs.update(job.tabId, { url: 'https://muse.ai/', active: true });
+    } catch {
+      const tab = await chrome.tabs.create({ url: 'https://muse.ai/', active: true });
+      job.tabId = tab?.id ?? null;
+    }
+  } else {
+    const tab = await chrome.tabs.create({ url: 'https://muse.ai/', active: true });
+    job.tabId = tab?.id ?? null;
+  }
+  if (!job.tabId) throw new Error('Nie udało się otworzyć karty muse.ai.');
+  await waitForTabReady(job.tabId, 15000);
+
+  // 4. Interactive login state machine
+  let emailSubmitted = false;
+  let passwordSubmitted = false;
+  let lastSubmittedOtp = null;
+  let lastButtonClickAt = 0;
+  let lastProgressAt = Date.now();
+  let loggedIn = false;
+  const maxDeadline = Date.now() + 240_000;
+
+  while (Date.now() < maxDeadline && !job.cancelRequested && !job.skipRequested) {
+    if (job.forceImportRequested) {
+      job.forceImportRequested = false;
+      loggedIn = true;
+      break;
+    }
+
+    if (job.state === 'paused') {
+      const pauseOutcome = await waitWhilePaused(job);
+      if (pauseOutcome === 'logged_in') {
+        loggedIn = true;
+        break;
+      }
+      lastProgressAt = Date.now();
+      continue;
+    }
+
+    let tab;
+    try {
+      tab = await chrome.tabs.get(job.tabId);
+    } catch {
+      throw new Error('Karta logowania została zamknięta.');
+    }
+
+    const tabUrl = String(tab.url || '');
+    const canInject = /^https:\/\/([^/]*\.)?(muse\.ai|auth\.meta\.com|meta\.ai|accountscenter\.meta\.com)\//i.test(tabUrl);
+    if (!canInject) {
+      await sleep(1500);
+      continue;
+    }
+
+    let stepRes = null;
+    try {
+      const injected = await chrome.scripting.executeScript({
+        target: { tabId: job.tabId },
+        func: inspectAndActOnLoginPage,
+        args: [{
+          email: item.email,
+          password: item.password || '',
+          emailSubmitted,
+          passwordSubmitted,
+          otpCode: '',
+          lastSubmittedOtp,
+          canClickButton: Date.now() - lastButtonClickAt > 3500,
+        }],
+      });
+      stepRes = injected?.[0]?.result || null;
+    } catch {
+      // Tab may be mid-navigation; retry shortly
+      await sleep(1200);
+      continue;
+    }
+
+    if (!stepRes) {
+      await sleep(1200);
+      continue;
+    }
+
+    if (stepRes.status === 'logged_in') {
+      const cookies = await collectMuseCookies();
+      const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
+      if (museCount > 0) {
+        addJobLog(job, `✓ Zalogowano na muse.ai (${item.accountName}).`);
+        loggedIn = true;
+        break;
+      }
+    }
+
+    if (stepRes.status === 'human_gate') {
+      job.state = 'paused';
+      job.pauseReason = `Wymagana ręczna akcja (${stepRes.reason || 'weryfikacja'}) w otwartej karcie. Dokończ ten krok ręcznie — automat wznowi po zalogowaniu lub po kliknięciu Wznów.`;
+      job.currentStep = `PAUZA (${item.accountName}): ręczna weryfikacja`;
+      setBadge('WAIT', '#d29922');
+      addJobLog(job, `⏸ ${item.accountName}: wykryto ${stepRes.reason} — pauza dla ręcznej interwencji.`);
+      persistJobSnapshot(job);
+      try { await chrome.tabs.update(job.tabId, { active: true }); } catch { /* ignore */ }
+      continue;
+    }
+
+    if (stepRes.status === 'clicked_login' || stepRes.status === 'clicked_continue') {
+      lastButtonClickAt = Date.now();
+      lastProgressAt = Date.now();
+      job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: kliknięto "${stepRes.clicked}"`;
+      addJobLog(job, `→ ${item.accountName}: kliknięto "${stepRes.clicked}".`);
+      persistJobSnapshot(job);
+      await sleep(2500);
+      continue;
+    }
+
+    if (stepRes.status === 'submitted_email') {
+      emailSubmitted = true;
+      lastButtonClickAt = Date.now();
+      lastProgressAt = Date.now();
+      job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: wpisano email`;
+      addJobLog(job, `→ ${item.accountName}: wpisano email ${item.email}.`);
+      persistJobSnapshot(job);
+      await sleep(3000);
+      continue;
+    }
+
+    if (stepRes.status === 'submitted_password') {
+      passwordSubmitted = true;
+      lastButtonClickAt = Date.now();
+      lastProgressAt = Date.now();
+      job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: wpisano hasło`;
+      addJobLog(job, `→ ${item.accountName}: wpisano hasło.`);
+      persistJobSnapshot(job);
+      await sleep(3000);
+      continue;
+    }
+
+    if (stepRes.status === 'clicked_email_code') {
+      lastButtonClickAt = Date.now();
+      lastProgressAt = Date.now();
+      addJobLog(job, `→ ${item.accountName}: przełączono na logowanie kodem email.`);
+      persistJobSnapshot(job);
+      await sleep(2500);
+      continue;
+    }
+
+    if (stepRes.status === 'needs_otp') {
+      if (!tmailToken || !tmailApiBase) {
+        job.state = 'paused';
+        job.pauseReason = 'Ekran kodu OTP, ale brak połączenia z tmailgo.com — wpisz kod ręcznie w karcie.';
+        setBadge('OTP', '#d29922');
+        persistJobSnapshot(job);
+        continue;
+      }
+
+      job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: czekam na kod OTP z tmailgo.com…`;
+      setBadge('OTP', '#d29922');
+      addJobLog(job, `⏳ ${item.accountName}: wykryto pole kodu — odpytuję tmailgo.com…`);
+      persistJobSnapshot(job);
+
+      let foundOtp = null;
+      const otpDeadline = Date.now() + 90_000;
+      while (Date.now() < otpDeadline && !job.cancelRequested && !job.skipRequested && job.state === 'running') {
+        try {
+          const { otp } = await tmailFindOtpOnce({
+            email: item.email,
+            token: tmailToken,
+            apiBase: tmailApiBase,
+            seenIds: seenEmailIds,
+            minTimestampMs: loginStartedAtMs,
+          });
+          if (otp && otp.code && otp.code !== lastSubmittedOtp) {
+            foundOtp = otp;
+            break;
+          }
+        } catch (err) {
+          if (err?.status === 401) {
+            try {
+              const refreshed = await tmailCreateSession(item.email, item.password, item.accessUrl);
+              tmailToken = refreshed.token;
+            } catch { /* ignore */ }
+          }
+        }
+        await sleep(3000);
+      }
+
+      if (!foundOtp) {
+        if (job.cancelRequested || job.skipRequested) break;
+        job.state = 'paused';
+        job.pauseReason = 'Nie przyszedł nowy kod OTP z tmailgo.com w ciągu 90 s. Wpisz kod ręcznie lub kliknij Wznów, aby spróbować ponownie.';
+        setBadge('WAIT', '#d29922');
+        addJobLog(job, `⏸ ${item.accountName}: timeout oczekiwania na kod OTP (90 s).`);
+        persistJobSnapshot(job);
+        continue;
+      }
+
+      if (foundOtp.emailId) seenEmailIds.add(String(foundOtp.emailId));
+      job.lastOtp = {
+        code: foundOtp.code,
+        email: item.email,
+        subject: foundOtp.subject,
+        at: new Date().toISOString(),
+      };
+      addJobLog(job, `🔑 ${item.accountName}: pobrano kod OTP ${foundOtp.code} (${foundOtp.subject || 'Meta'}).`);
+      persistJobSnapshot(job);
+
+      try {
+        const fillRes = await chrome.scripting.executeScript({
+          target: { tabId: job.tabId },
+          func: inspectAndActOnLoginPage,
+          args: [{
+            email: item.email,
+            password: item.password || '',
+            emailSubmitted: true,
+            passwordSubmitted,
+            otpCode: foundOtp.code,
+            lastSubmittedOtp,
+            canClickButton: true,
+          }],
+        });
+        if (fillRes?.[0]?.result?.status === 'submitted_otp') {
+          lastSubmittedOtp = foundOtp.code;
+          lastProgressAt = Date.now();
+          setBadge(`${job.currentIndex + 1}/${job.items.length}`, '#1f6feb');
+          job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: wpisano kod ${foundOtp.code}, czekam na muse.ai…`;
+          persistJobSnapshot(job);
+        }
+      } catch { /* retry next tick */ }
+      await sleep(3500);
+      continue;
+    }
+
+    // Waiting / unknown screen timeout -> clean pause for human handoff
+    if (Date.now() - lastProgressAt > 45_000) {
+      job.state = 'paused';
+      job.pauseReason = `Brak postępu przez 45 s (${tabUrl}). Dokończ krok ręcznie w otwartej karcie — automat wykryje zalogowanie lub wznowi po kliknięciu Wznów.`;
+      setBadge('WAIT', '#d29922');
+      addJobLog(job, `⏸ ${item.accountName}: pauza (ekran nierozpoznany przez 45 s).`);
+      persistJobSnapshot(job);
+      try { await chrome.tabs.update(job.tabId, { active: true }); } catch { /* ignore */ }
+      continue;
+    }
+
+    await sleep(2000);
+  }
+
+  if (job.cancelRequested) {
+    item.status = 'cancelled';
+    item.detail = 'Przerwano przez użytkownika';
+    return;
+  }
+  if (job.skipRequested) {
+    job.skipRequested = false;
+    item.status = 'skipped';
+    item.detail = 'Pominięto przez użytkownika';
+    addJobLog(job, `↷ Pominięto ${item.accountName}.`);
+    return;
+  }
+  if (!loggedIn) {
+    throw new Error('Przekroczono limit czasu logowania do muse.ai.');
+  }
+
+  // 5. Let auth cookies settle briefly, then import session into AgentLB
+  await sleep(2000);
+  await importCurrentSessionForItem(job, item, conn, options.verifyOnImport !== false);
+}
+
+async function runOnboardJob(job, conn, options) {
+  try {
+    for (let i = 0; i < job.items.length; i += 1) {
+      if (job.cancelRequested) break;
+      job.currentIndex = i;
+      job.skipRequested = false;
+      job.forceImportRequested = false;
+      const item = job.items[i];
+      try {
+        await runSingleAccountOnboard(job, item, conn, options);
+      } catch (err) {
+        item.status = 'error';
+        item.detail = err?.message || 'Błąd onboardingu';
+        addJobLog(job, `✗ ${item.accountName}: ${item.detail}`);
+      }
+      persistJobSnapshot(job);
+    }
+
+    job.state = job.cancelRequested ? 'cancelled' : 'done';
+    job.finishedAt = new Date().toISOString();
+    const okCount = job.items.filter((x) => x.status === 'done').length;
+    const errCount = job.items.filter((x) => x.status === 'error').length;
+    job.currentStep = job.cancelRequested
+      ? `Zatrzymano (gotowe: ${okCount}/${job.items.length})`
+      : `Zakończono: ${okCount}/${job.items.length} OK${errCount ? `, błędów: ${errCount}` : ''}`;
+    setBadge(errCount > 0 ? 'ERR' : 'OK', errCount > 0 ? '#da3633' : '#238636');
+    persistJobSnapshot(job);
+    // Wipe passwords from memory after job finishes
+    for (const it of job.items) {
+      it.password = '';
+    }
+    setTimeout(() => {
+      if (!activeJob || activeJob.id === job.id) setBadge('');
+    }, 15000);
+  } catch (fatal) {
+    job.state = 'error';
+    job.currentStep = `Błąd krytyczny: ${fatal?.message || 'unknown'}`;
+    setBadge('ERR', '#da3633');
+    persistJobSnapshot(job);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Message router
+// ---------------------------------------------------------------------------
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isAllowedSender(sender)) {
     sendResponse({ ok: false, error: 'unauthorized_sender' });
     return false;
   }
   const type = message && typeof message === 'object' ? message.type : null;
+
   if (type === 'AGENTLB_MUSE_PING') {
     collectMuseCookies()
       .then((cookies) => {
@@ -242,6 +1140,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'ping_failed' }));
     return true;
   }
+
   if (type === 'AGENTLB_MUSE_GET_COOKIES') {
     collectMuseCookies()
       .then((cookies) => {
@@ -251,11 +1150,142 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'get_cookies_failed' }));
     return true;
   }
+
   if (type === 'AGENTLB_MUSE_OPEN_SESSION') {
     applyMuseCookiesAndOpen(message.cookies, message.baseUrl)
       .then((out) => sendResponse(out))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'open_session_failed' }));
     return true;
   }
+
+  if (type === 'AGENTLB_MUSE_TMAIL_LATEST_OTP') {
+    (async () => {
+      const { token, apiBase } = await tmailCreateSession(message.email, message.password, message.accessUrl);
+      const { otp, emails } = await tmailFindOtpOnce({
+        email: message.email,
+        token,
+        apiBase,
+        seenIds: new Set(),
+        minTimestampMs: 0,
+      });
+      if (!otp) {
+        return { ok: false, error: `Brak 6-cyfrowego kodu w skrzynce (${emails.length} wiadomości).` };
+      }
+      return { ok: true, otp, emailCount: emails.length };
+    })()
+      .then((out) => sendResponse(out))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'tmail_otp_failed' }));
+    return true;
+  }
+
+  if (type === 'AGENTLB_MUSE_AUTO_ONBOARD_STATUS') {
+    if (activeJob) {
+      sendResponse({ ok: true, job: publicJobSnapshot(activeJob) });
+      return false;
+    }
+    if (chrome.storage?.session) {
+      chrome.storage.session.get(['lastOnboardSnapshot'])
+        .then((res) => sendResponse({ ok: true, job: res?.lastOnboardSnapshot || { active: false } }))
+        .catch(() => sendResponse({ ok: true, job: { active: false } }));
+      return true;
+    }
+    sendResponse({ ok: true, job: { active: false } });
+    return false;
+  }
+
+  if (type === 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL') {
+    if (!activeJob) {
+      sendResponse({ ok: false, error: 'Brak aktywnego zadania.' });
+      return false;
+    }
+    const action = String(message.action || '');
+    if (action === 'resume') {
+      if (activeJob.state === 'paused') {
+        activeJob.state = 'running';
+        activeJob.pauseReason = null;
+        addJobLog(activeJob, '▶ Wznowiono zadanie.');
+        setBadge(`${activeJob.currentIndex + 1}/${activeJob.items.length}`, '#1f6feb');
+        persistJobSnapshot(activeJob);
+      }
+    } else if (action === 'skip') {
+      activeJob.skipRequested = true;
+      if (activeJob.state === 'paused') {
+        activeJob.state = 'running';
+        activeJob.pauseReason = null;
+      }
+    } else if (action === 'force_import') {
+      activeJob.forceImportRequested = true;
+      if (activeJob.state === 'paused') {
+        activeJob.state = 'running';
+        activeJob.pauseReason = null;
+      }
+    } else if (action === 'cancel') {
+      activeJob.cancelRequested = true;
+      if (activeJob.state === 'paused') {
+        activeJob.state = 'running';
+        activeJob.pauseReason = null;
+      }
+      addJobLog(activeJob, '⏹ Zatrzymywanie zadania…');
+      persistJobSnapshot(activeJob);
+    }
+    sendResponse({ ok: true, job: publicJobSnapshot(activeJob) });
+    return false;
+  }
+
+  if (type === 'AGENTLB_MUSE_AUTO_ONBOARD_START') {
+    if (activeJob && (activeJob.state === 'running' || activeJob.state === 'paused')) {
+      sendResponse({ ok: false, error: 'Zadanie auto-dodawania już trwa — zatrzymaj je najpierw.', job: publicJobSnapshot(activeJob) });
+      return false;
+    }
+    const rawItems = Array.isArray(message.items) ? message.items : [];
+    if (rawItems.length === 0) {
+      sendResponse({ ok: false, error: 'Brak poprawnych kont na liście.' });
+      return false;
+    }
+
+    const job = {
+      id: `onb_${Date.now()}`,
+      state: 'running',
+      currentIndex: 0,
+      currentStep: 'Uruchamianie…',
+      pauseReason: null,
+      lastOtp: null,
+      tabId: null,
+      cancelRequested: false,
+      skipRequested: false,
+      forceImportRequested: false,
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      logs: [],
+      items: rawItems.map((it) => ({
+        accountName: String(it.accountName || '').trim().toLowerCase(),
+        email: String(it.email || '').trim().toLowerCase(),
+        password: String(it.password || ''),
+        accessUrl: String(it.accessUrl || AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL),
+        tmailSupported: Boolean(it.tmailSupported),
+        exchangeDir: String(it.exchangeDir || `_akta_trans_exchange_${String(it.accountName || '').trim().toLowerCase()}`),
+        batchPrefix: String(it.batchPrefix || `batch_${String(it.accountName || '').trim().toLowerCase()}`),
+        existsInAgentLb: Boolean(it.existsInAgentLb),
+        existingHasSession: Boolean(it.existingHasSession),
+        status: 'pending',
+        detail: 'Oczekuje',
+      })),
+    };
+    activeJob = job;
+    addJobLog(job, `Start auto-dodawania: ${job.items.length} kont(a).`);
+    persistJobSnapshot(job);
+
+    const conn = {
+      agentLbTabId: message.agentLbTabId || null,
+      serverUrl: message.serverUrl || '',
+      apiKey: message.apiKey || '',
+    };
+    const options = message.options && typeof message.options === 'object' ? message.options : {};
+    runOnboardJob(job, conn, options);
+
+    sendResponse({ ok: true, job: publicJobSnapshot(job) });
+    return false;
+  }
+
   return false;
 });

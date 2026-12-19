@@ -5,7 +5,7 @@
   <title>AgentLB Muse Session Bridge</title>
   <style>
     body {
-      width: 340px;
+      width: 390px;
       margin: 0;
       padding: 12px;
       background: #0d1117;
@@ -31,13 +31,39 @@
       color: #8b949e;
     }
     .pill.ok { color: #3fb950; border-color: #238636; }
+    .pill.warn { color: #e3b341; border-color: #9e6a03; background: #1f1a0d; }
+    .tabs {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid #30363d;
+      padding-bottom: 6px;
+    }
+    .tab-btn {
+      flex: 1;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid #30363d;
+      background: #161b22;
+      color: #8b949e;
+      font-weight: 600;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: #1f6feb;
+      border-color: #388bfd;
+      color: #ffffff;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
     label {
       display: block;
       margin: 8px 0 3px;
       font-size: 11px;
       color: #8b949e;
     }
-    input, select {
+    input, select, textarea {
       width: 100%;
       box-sizing: border-box;
       padding: 6px 8px;
@@ -46,11 +72,19 @@
       background: #161b22;
       color: #e6edf3;
       font-size: 12px;
+      font-family: inherit;
+    }
+    textarea {
+      min-height: 92px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.35;
     }
     .row {
       display: flex;
       gap: 6px;
-      margin-top: 10px;
+      margin-top: 8px;
     }
     button {
       flex: 1;
@@ -71,6 +105,10 @@
       background: #1f6feb;
       border-color: #388bfd;
     }
+    button.danger {
+      background: #6e1a1a;
+      border-color: #da3633;
+    }
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -79,15 +117,79 @@
       display: flex;
       align-items: center;
       gap: 6px;
-      margin-top: 8px;
-      font-size: 12px;
+      margin-top: 6px;
+      font-size: 11.5px;
       color: #c9d1d9;
+      cursor: pointer;
     }
     .chk input { width: auto; }
+    .preview-list, .job-items {
+      margin-top: 6px;
+      max-height: 115px;
+      overflow-y: auto;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      background: #161b22;
+      padding: 4px 6px;
+      font-size: 11px;
+    }
+    .preview-row, .job-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 0;
+      border-bottom: 1px solid #21262d;
+    }
+    .preview-row:last-child, .job-row:last-child { border-bottom: none; }
+    .badge {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #21262d;
+      color: #8b949e;
+      white-space: nowrap;
+    }
+    .badge.new { background: #132f1c; color: #3fb950; }
+    .badge.exists { background: #1c2a3f; color: #58a6ff; }
+    .badge.warn { background: #33260b; color: #e3b341; }
+    .badge.err { background: #3d1414; color: #f85149; }
+    .otp-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #132236;
+      border: 1px solid #1f6feb;
+      font-size: 12px;
+    }
+    .otp-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 2px;
+      color: #79c0ff;
+    }
+    .job-log {
+      margin-top: 6px;
+      max-height: 96px;
+      overflow-y: auto;
+      background: #0b0e14;
+      border: 1px solid #21262d;
+      border-radius: 6px;
+      padding: 5px 6px;
+      font: 10.5px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #8b949e;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     details { margin-top: 8px; }
     summary { font-size: 11px; color: #8b949e; cursor: pointer; }
     #status {
-      margin-top: 10px;
+      margin-top: 8px;
       font-size: 12px;
       white-space: pre-wrap;
       word-break: break-word;
@@ -98,26 +200,80 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Bridge <span class="ver">v2.0</span></h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.1</span></h1>
   <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
-  <div id="cookieSummary" style="font-size:12px;color:#8b949e;">Sprawdzanie cookies muse.ai…</div>
 
-  <label for="accountSelect">Konto Muse</label>
-  <select id="accountSelect" style="display:none;"></select>
-  <input id="accountName" type="text" placeholder="jan@gmail.com lub muse-1" style="margin-top:4px;" />
-
-  <label class="chk">
-    <input id="verifyCheck" type="checkbox" checked />
-    Zweryfikuj sesję, limity i Google Drive po wysłaniu
-  </label>
-
-  <div class="row">
-    <button id="btnPush" type="button" class="primary">Wyślij sesję</button>
-    <button id="btnOpen" type="button" class="accent">Otwórz w karcie</button>
+  <div class="tabs">
+    <button id="tabBtnSessions" type="button" class="tab-btn active">Sesje</button>
+    <button id="tabBtnOnboard" type="button" class="tab-btn">Auto-dodaj (Tmail)</button>
   </div>
-  <div class="row">
-    <button id="btnCopy" type="button">Kopiuj JSON</button>
-    <button id="btnRefresh" type="button">Odśwież listę</button>
+
+  <!-- TAB 1: EXISTING SESSION BRIDGE -->
+  <div id="panelSessions" class="panel active">
+    <div id="cookieSummary" style="font-size:12px;color:#8b949e;">Sprawdzanie cookies muse.ai…</div>
+
+    <label for="accountSelect">Konto Muse</label>
+    <select id="accountSelect" style="display:none;"></select>
+    <input id="accountName" type="text" placeholder="jan@gmail.com lub muse-10" style="margin-top:4px;" />
+
+    <label class="chk">
+      <input id="verifyCheck" type="checkbox" checked />
+      Zweryfikuj sesję, limity i Google Drive po wysłaniu
+    </label>
+
+    <div class="row">
+      <button id="btnPush" type="button" class="primary">Wyślij sesję</button>
+      <button id="btnOpen" type="button" class="accent">Otwórz w karcie</button>
+    </div>
+    <div class="row">
+      <button id="btnCopy" type="button">Kopiuj JSON</button>
+      <button id="btnRefresh" type="button">Odśwież listę</button>
+    </div>
+  </div>
+
+  <!-- TAB 2: AUTO-ADD ACCOUNTS FROM TMAIL CREDENTIALS -->
+  <div id="panelOnboard" class="panel">
+    <label for="credInput">Wklej dane kont (1 lub wiele bloków z tmailgo.com / tmail.pk)</label>
+    <textarea id="credInput" placeholder="Email: sawera_daher@wapium.com&#10;Password: zzzzzzzzzzzzzzzz&#10;Email Access: https://tmail.pk/login"></textarea>
+
+    <div id="parsedPreview" class="preview-list" style="display:none;"></div>
+
+    <label class="chk">
+      <input id="optAutoLogin" type="checkbox" checked />
+      Automatycznie zaloguj na muse.ai (OTP z tmailgo.com) i zapisz sesję
+    </label>
+    <label class="chk">
+      <input id="optSkipActive" type="checkbox" checked />
+      Pomiń konta już istniejące z aktywną sesją
+    </label>
+    <label class="chk">
+      <input id="optAutoApproveGd" type="checkbox" checked />
+      Włącz auto-zatwierdzanie Google Drive (autoApproveDriveTools)
+    </label>
+
+    <div class="row">
+      <button id="btnStartOnboard" type="button" class="primary" disabled>Dodaj i zaloguj (0)</button>
+      <button id="btnFetchOtp" type="button" disabled>Pobierz kod OTP</button>
+    </div>
+
+    <div id="jobPanel" style="display:none;margin-top:8px;">
+      <div id="jobStepPill" class="pill"></div>
+      <div id="jobOtpBox" class="otp-box" style="display:none;">
+        <div>
+          <div style="font-size:10px;color:#8b949e;" id="jobOtpMeta">Ostatni kod OTP</div>
+          <div class="otp-code" id="jobOtpCode">------</div>
+        </div>
+        <button id="btnCopyOtp" type="button" style="flex:0 0 auto;padding:5px 10px;">Kopiuj kod</button>
+      </div>
+      <div id="jobItems" class="job-items"></div>
+      <div class="row" id="jobControls">
+        <button id="btnJobResume" type="button" class="primary" style="display:none;">Wznów</button>
+        <button id="btnJobForceImport" type="button" class="accent" style="display:none;">Zapisz sesję teraz</button>
+        <button id="btnJobSkip" type="button">Pomiń</button>
+        <button id="btnJobCancel" type="button" class="danger">Zatrzymaj</button>
+      </div>
+      <div id="jobLog" class="job-log"></div>
+    </div>
   </div>
 
   <details id="manualCfg">
@@ -130,6 +286,7 @@
   </details>
 
   <div id="status"></div>
+  <script src="onboard-utils.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

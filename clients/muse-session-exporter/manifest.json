@@ -1,17 +1,24 @@
 {
   "manifest_version": 3,
   "name": "AgentLB Muse Session Bridge",
-  "version": "2.0.0",
-  "description": "Mostek sesji muse.ai dla AgentLB: zapis sesji bez noVNC oraz otwieranie wybranego konta Muse w zwykłej karcie przeglądarki.",
+  "version": "2.1.0",
+  "description": "Mostek sesji muse.ai dla AgentLB: zapis sesji bez noVNC, otwieranie kont w karcie oraz automatyczne dodawanie kont z kodami OTP z tmailgo.com.",
   "permissions": [
     "cookies",
+    "scripting",
     "storage",
     "tabs"
   ],
   "host_permissions": [
     "https://*.muse.ai/*",
     "https://*.auth.meta.com/*",
+    "https://auth.meta.com/*",
+    "https://accountscenter.meta.com/*",
     "https://*.meta.ai/*",
+    "https://tmailgo.com/*",
+    "https://*.tmailgo.com/*",
+    "https://tmail.pk/*",
+    "https://*.tmail.pk/*",
     "https://agentlb.gotova.pl/*",
     "http://100.87.39.48/*",
     "http://127.0.0.1/*",

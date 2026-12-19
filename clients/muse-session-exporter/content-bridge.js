@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.0.0';
+  const EXT_VERSION = '2.1.0';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
@@ -13,8 +13,17 @@
   const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
   const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
+  function isValidDecodedName(rawSegment) {
+    try {
+      const decoded = decodeURIComponent(rawSegment).trim().toLowerCase();
+      return Boolean(decoded && decoded.length <= 128 && !decoded.includes('..') && MUSE_ACCOUNT_NAME_RE.test(decoded));
+    } catch {
+      return false;
+    }
+  }
+
   function isValidTabApiRequest(method, apiPath) {
-    if (method !== 'GET' && method !== 'POST') return false;
+    if (method !== 'GET' && method !== 'POST' && method !== 'PATCH') return false;
     if (typeof apiPath !== 'string' || !apiPath || CONTROL_CHAR_RE.test(apiPath)) return false;
     if (apiPath.includes('..') || /%2e/i.test(apiPath) || apiPath.includes('\\') || apiPath.includes('?') || apiPath.includes('#')) {
       return false;
@@ -22,14 +31,15 @@
     if (method === 'GET') {
       return apiPath === '/agent-lb/api/muse/accounts';
     }
-    const m = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)\/(import-session|export-session)$/.exec(apiPath);
-    if (!m) return false;
-    try {
-      const decoded = decodeURIComponent(m[1]).trim().toLowerCase();
-      return Boolean(decoded && decoded.length <= 128 && !decoded.includes('..') && MUSE_ACCOUNT_NAME_RE.test(decoded));
-    } catch {
-      return false;
+    if (method === 'POST' && apiPath === '/agent-lb/api/muse/accounts') {
+      return true;
     }
+    if (method === 'PATCH') {
+      const pm = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)$/.exec(apiPath);
+      return Boolean(pm && isValidDecodedName(pm[1]));
+    }
+    const m = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)\/(import-session|export-session)$/.exec(apiPath);
+    return Boolean(m && isValidDecodedName(m[1]));
   }
 
   // Only activate on genuine AgentLB dashboard pages with a real non-opaque origin.
@@ -74,7 +84,7 @@
     });
   });
 
-  // 2. Extension popup -> Open AgentLB tab same-origin API proxy (strictly allowlisted Muse session routes).
+  // 2. Extension popup/background -> Open AgentLB tab same-origin API proxy (strictly allowlisted Muse routes).
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!sender || sender.id !== chrome.runtime.id) return false;
     if (!message || typeof message !== 'object') return false;
@@ -94,7 +104,7 @@
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       };
-      if (method === 'POST') {
+      if (method === 'POST' || method === 'PATCH') {
         fetchOpts.headers['Content-Type'] = 'application/json';
         fetchOpts.body = JSON.stringify(message.body || {});
       }

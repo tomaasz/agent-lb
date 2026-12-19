@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const EXT_DIR = path.join(ROOT, 'clients', 'muse-session-exporter');
+
+function loadOnboardUtils() {
+  const src = fs.readFileSync(path.join(EXT_DIR, 'onboard-utils.js'), 'utf8');
+  const sandbox = { URL, Date, Set, Map, RegExp, Number, String, Array, Object, Boolean, Math };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox, { filename: 'onboard-utils.js' });
+  return sandbox.AgentLbOnboardUtils;
+}
+
+const onboardUtils = loadOnboardUtils();
+
+test('parseCredentialBlocks parses multi-block Tmail credentials in exact user format', () => {
+  const sample = `
+Email: sawera_daher@wapium.com
+Password: zzzzzzzzzzzzzzzz
+Email Access: https://tmail.pk/login
+
+Email: salwa.cheema@wapium.com
+Password: vvvvvvvvvvvvvvvvvv
+Email Access: https://tmail.pk/login
+
+Email: zoha.rehman@wapium.com
+Password: xxxxxxxxxxxxxx
+Email Access: https://tmailgo.com/login
+`;
+  const parsed = onboardUtils.parseCredentialBlocks(sample);
+  assert.equal(parsed.length, 3);
+  assert.deepEqual(
+    Array.from(parsed, (x) => ({
+      email: x.email,
+      password: x.password,
+      tmailApiBase: x.tmailApiBase,
+      tmailSupported: x.tmailSupported,
+    })),
+    [
+      { email: 'sawera_daher@wapium.com', password: 'zzzzzzzzzzzzzzzz', tmailApiBase: 'https://tmailgo.com', tmailSupported: true },
+      { email: 'salwa.cheema@wapium.com', password: 'vvvvvvvvvvvvvvvvvv', tmailApiBase: 'https://tmailgo.com', tmailSupported: true },
+      { email: 'zoha.rehman@wapium.com', password: 'xxxxxxxxxxxxxx', tmailApiBase: 'https://tmailgo.com', tmailSupported: true },
+    ],
+  );
+});
+
+test('parseCredentialBlocks deduplicates emails, supports compact lines, and rejects untrusted Email Access hosts', () => {
+  const sample = `
+Email: Alice@Wapium.com
+Password: pw1
+Email Access: https://evil.example/login
+
+Email: alice@wapium.com
+Password: pw2
+Email Access: https://tmail.pk/login
+
+bob@wapium.com:pw3
+`;
+  const parsed = onboardUtils.parseCredentialBlocks(sample);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].email, 'alice@wapium.com');
+  assert.equal(parsed[0].tmailSupported, false);
+  assert.equal(parsed[0].tmailApiBase, null);
+  assert.equal(parsed[1].email, 'bob@wapium.com');
+  assert.equal(parsed[1].password, 'pw3');
+  assert.equal(parsed[1].tmailSupported, true);
+  assert.equal(parsed[1].tmailApiBase, 'https://tmailgo.com');
+});
+
+test('assignAccountNames matches existing accounts by email and allocates sequential muse-N names', () => {
+  const existing = [
+    { name: 'muse-1', email: 'tomaasz@gmail.com', hasSession: false, state: 'disabled' },
+    { name: 'muse-7', email: 'sawera_daher@wapium.com', exchangeDir: '_akta_trans_exchange_muse-7', hasSession: true, state: 'healthy' },
+    { name: 'muse-9', email: 'zoha.rehman@wapium.com', exchangeDir: '_akta_trans_exchange_muse-9', hasSession: true, state: 'healthy' },
+  ];
+  const entries = onboardUtils.parseCredentialBlocks(`
+Email: sawera_daher@wapium.com
+Password: p1
+Email Access: https://tmail.pk/login
+
+Email: new_one@wapium.com
+Password: p2
+Email Access: https://tmail.pk/login
+
+Email: new_two@wapium.com
+Password: p3
+Email Access: https://tmail.pk/login
+`);
+  const plan = onboardUtils.assignAccountNames(entries, existing);
+  assert.equal(plan.length, 3);
+  assert.equal(plan[0].accountName, 'muse-7');
+  assert.equal(plan[0].existsInAgentLb, true);
+  assert.equal(plan[0].existingHasSession, true);
+
+  assert.equal(plan[1].accountName, 'muse-10');
+  assert.equal(plan[1].exchangeDir, '_akta_trans_exchange_muse-10');
+  assert.equal(plan[1].batchPrefix, 'batch_muse-10');
+  assert.equal(plan[1].existsInAgentLb, false);
+
+  assert.equal(plan[2].accountName, 'muse-11');
+  assert.equal(plan[2].exchangeDir, '_akta_trans_exchange_muse-11');
+  assert.equal(plan[2].existsInAgentLb, false);
+});
+
+test('extractMetaOtpFromEmails ignores baseline seenIds and stale emails, preferring fresh Meta OTP', () => {
+  const now = Date.parse('2026-12-19T12:00:00Z');
+  const emails = [
+    {
+      id: 'old-1',
+      from_address: 'security@mail.meta.com',
+      subject: 'Use code 163500 to log in',
+      code: '163500',
+      received_at: '2026-12-19T11:50:00Z',
+    },
+    {
+      id: 'other-2',
+      from_address: 'noreply@promo.example',
+      subject: 'Order 999999 confirmed',
+      received_at: '2026-12-19T12:00:10Z',
+    },
+    {
+      id: 'meta-3',
+      from_address: 'security@mail.meta.com',
+      subject: 'Use code 587075 to log in',
+      received_at: '2026-12-19T12:00:08Z',
+    },
+  ];
+
+  const hit = onboardUtils.extractMetaOtpFromEmails(emails, {
+    seenIds: new Set(['old-1']),
+    minTimestampMs: now,
+  });
+  assert.ok(hit);
+  assert.equal(hit.code, '587075');
+  assert.equal(hit.emailId, 'meta-3');
+  assert.equal(hit.metaMatch, true);
+
+  const none = onboardUtils.extractMetaOtpFromEmails(emails, {
+    seenIds: new Set(['old-1', 'other-2', 'meta-3']),
+    minTimestampMs: now,
+  });
+  assert.equal(none, null);
+});
+
+test('detectHumanGateText catches English and Polish CAPTCHA / human verification prompts', () => {
+  assert.equal(onboardUtils.detectHumanGateText('Please verify you are human to continue'), true);
+  assert.equal(onboardUtils.detectHumanGateText('Potwierdź, że jesteś człowiekiem'), true);
+  assert.equal(onboardUtils.detectHumanGateText('Complete the security check / Cloudflare Turnstile'), true);
+  assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
+});
+
+test('MV3 manifest v2.1 includes valid match patterns, scripting permission, and tmailgo host permissions', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, '2.1.0');
+  assert.equal(manifest.permissions.includes('scripting'), true);
+  assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
+  assert.equal(manifest.host_permissions.includes('https://tmail.pk/*'), true);
+  assert.equal(manifest.host_permissions.includes('https://agentlb.gotova.pl/*'), true);
+  for (const pat of [...(manifest.host_permissions || []), ...(manifest.content_scripts?.[0]?.matches || [])]) {
+    assert.equal(/https?:\/\/[^/]+\*[^/]*\//.test(pat), false, `invalid mid-host wildcard: ${pat}`);
+  }
+});
+
+test('content-bridge allows POST /accounts and PATCH /accounts/:name while blocking DELETE and traversal', async () => {
+  const src = fs.readFileSync(path.join(EXT_DIR, 'content-bridge.js'), 'utf8');
+  let runtimeListener = null;
+  const fetchCalls = [];
+  const sandbox = {
+    window: {
+      location: { origin: 'https://agentlb.gotova.pl' },
+      addEventListener() {},
+      dispatchEvent() {},
+      postMessage() {},
+    },
+    document: {
+      getElementById: (id) => (id === 'museFleetSection' ? {} : null),
+      documentElement: { dataset: {} },
+    },
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    chrome: {
+      runtime: {
+        id: 'ext-1',
+        sendMessage() {},
+        onMessage: { addListener(fn) { runtimeListener = fn; } },
+      },
+    },
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, method: opts.method, body: opts.body });
+      return { ok: true, status: 201, json: async () => ({ ok: true }) };
+    },
+    decodeURIComponent,
+  };
+  vm.runInNewContext(src, sandbox, { filename: 'content-bridge.js' });
+  assert.equal(typeof runtimeListener, 'function');
+
+  const callBridge = (method, apiPath, body) => new Promise((resolve) => {
+    runtimeListener(
+      { type: 'AGENTLB_TAB_API', method, path: apiPath, body },
+      { id: 'ext-1' },
+      resolve,
+    );
+  });
+
+  const postAcc = await callBridge('POST', '/agent-lb/api/muse/accounts', { name: 'muse-10' });
+  assert.equal(postAcc.ok, true);
+
+  const patchAcc = await callBridge('PATCH', '/agent-lb/api/muse/accounts/muse-10', { password: 'x' });
+  assert.equal(patchAcc.ok, true);
+
+  const badDel = await callBridge('DELETE', '/agent-lb/api/muse/accounts/muse-10');
+  assert.equal(badDel.ok, false);
+  assert.equal(badDel.status, 400);
+
+  const badTrav = await callBridge('POST', '/agent-lb/api/muse/accounts/../admin', {});
+  assert.equal(badTrav.ok, false);
+  assert.equal(badTrav.status, 400);
+});

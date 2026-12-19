@@ -1,4 +1,4 @@
-/* global chrome, document, navigator */
+/* global chrome, document, navigator, AgentLbOnboardUtils */
 (function () {
   'use strict';
 
@@ -16,11 +16,52 @@
   const btnCopy = document.getElementById('btnCopy');
   const btnRefresh = document.getElementById('btnRefresh');
 
+  // Tabs
+  const tabBtnSessions = document.getElementById('tabBtnSessions');
+  const tabBtnOnboard = document.getElementById('tabBtnOnboard');
+  const panelSessions = document.getElementById('panelSessions');
+  const panelOnboard = document.getElementById('panelOnboard');
+
+  // Auto-onboard controls
+  const elCredInput = document.getElementById('credInput');
+  const elParsedPreview = document.getElementById('parsedPreview');
+  const optAutoLogin = document.getElementById('optAutoLogin');
+  const optSkipActive = document.getElementById('optSkipActive');
+  const optAutoApproveGd = document.getElementById('optAutoApproveGd');
+  const btnStartOnboard = document.getElementById('btnStartOnboard');
+  const btnFetchOtp = document.getElementById('btnFetchOtp');
+
+  const elJobPanel = document.getElementById('jobPanel');
+  const elJobStepPill = document.getElementById('jobStepPill');
+  const elJobOtpBox = document.getElementById('jobOtpBox');
+  const elJobOtpMeta = document.getElementById('jobOtpMeta');
+  const elJobOtpCode = document.getElementById('jobOtpCode');
+  const btnCopyOtp = document.getElementById('btnCopyOtp');
+  const elJobItems = document.getElementById('jobItems');
+  const elJobControls = document.getElementById('jobControls');
+  const btnJobResume = document.getElementById('btnJobResume');
+  const btnJobForceImport = document.getElementById('btnJobForceImport');
+  const btnJobSkip = document.getElementById('btnJobSkip');
+  const btnJobCancel = document.getElementById('btnJobCancel');
+  const elJobLog = document.getElementById('jobLog');
+
   let activeAgentLbTab = null;
+  let cachedAccounts = [];
+  let parsedPlan = [];
+  let pollTimer = null;
+  let lastRenderedJobState = null;
 
   function setStatus(text, kind) {
     elStatus.textContent = text || '';
     elStatus.className = kind || '';
+  }
+
+  function switchTab(name) {
+    const isOnboard = name === 'onboard';
+    tabBtnSessions.classList.toggle('active', !isOnboard);
+    tabBtnOnboard.classList.toggle('active', isOnboard);
+    panelSessions.classList.toggle('active', !isOnboard);
+    panelOnboard.classList.toggle('active', isOnboard);
   }
 
   function sendBg(payload) {
@@ -85,7 +126,6 @@
   async function findOpenAgentLbTab() {
     const tabs = await chrome.tabs.query({});
     const candidates = tabs.filter((t) => Boolean(t && t.id && isAllowedAgentLbTabUrl(t.url)));
-    // Prefer https://agentlb.gotova.pl first
     candidates.sort((a, b) => {
       const aPref = a.url.startsWith('https://agentlb.gotova.pl') ? 0 : 1;
       const bPref = b.url.startsWith('https://agentlb.gotova.pl') ? 0 : 1;
@@ -131,7 +171,7 @@
         Accept: 'application/json',
       },
     };
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'PATCH') {
       fetchOpts.headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(body || {});
     }
@@ -143,53 +183,208 @@
   function getSelectedAccountName() {
     const typed = elAccount.value.trim().toLowerCase();
     if (typed) return typed;
-    if (elSelect.style.display !== 'none' && elSelect.value) {
-      return elSelect.value.trim().toLowerCase();
-    }
-    return '';
+    return (elSelect.value || '').trim().toLowerCase();
   }
 
-  function renderAccountSelect(accounts, preferredName) {
-    while (elSelect.firstChild) elSelect.removeChild(elSelect.firstChild);
+  function populateAccountSelect(accounts, preferred) {
+    elSelect.innerHTML = '';
     if (!Array.isArray(accounts) || accounts.length === 0) {
       elSelect.style.display = 'none';
       return;
     }
-    accounts.forEach((acc) => {
+    for (const acc of accounts) {
+      if (!acc || !acc.name) continue;
       const opt = document.createElement('option');
       opt.value = acc.name;
-      const badge = acc.hasSession ? '✓ sesja' : (acc.museCodeConnected ? 'OAuth' : 'brak sesji');
-      opt.textContent = `${acc.name} (${badge})`;
+      const tags = [];
+      if (acc.email && acc.email !== acc.name) tags.push(acc.email);
+      if (acc.state) tags.push(acc.state);
+      if (acc.hasSession) tags.push('sesja');
+      opt.textContent = tags.length ? `${acc.name} (${tags.join(' · ')})` : acc.name;
       elSelect.appendChild(opt);
-    });
+    }
     elSelect.style.display = 'block';
-    const match = preferredName && accounts.some((a) => a.name === preferredName)
-      ? preferredName
-      : accounts[0].name;
-    elSelect.value = match;
-    elAccount.value = match;
+    const pref = (preferred || elAccount.value || '').trim().toLowerCase();
+    const matched = accounts.find((a) => a.name === pref);
+    if (matched) {
+      elSelect.value = matched.name;
+      elAccount.value = matched.name;
+    } else if (!elAccount.value.trim() && accounts[0]?.name) {
+      elSelect.value = accounts[0].name;
+      elAccount.value = accounts[0].name;
+    }
   }
 
-  async function refreshAccounts(preferredName) {
+  async function refreshAccounts(preferred) {
     const res = await agentLbApi('/accounts', 'GET');
-    if (res && res.ok && res.data && Array.isArray(res.data.accounts)) {
-      renderAccountSelect(res.data.accounts, preferredName);
+    if (res.ok && Array.isArray(res.data?.accounts)) {
+      cachedAccounts = res.data.accounts;
+      populateAccountSelect(cachedAccounts, preferred);
+      updateParsedPreview();
       return true;
     }
     return false;
   }
 
+  // -------------------------------------------------------------------------
+  // Auto-onboard preview & live job UI
+  // -------------------------------------------------------------------------
+
+  function updateParsedPreview() {
+    const raw = elCredInput.value || '';
+    const parsed = AgentLbOnboardUtils.parseCredentialBlocks(raw);
+    parsedPlan = AgentLbOnboardUtils.assignAccountNames(parsed, cachedAccounts);
+
+    elParsedPreview.innerHTML = '';
+    if (parsedPlan.length === 0) {
+      elParsedPreview.style.display = 'none';
+      btnStartOnboard.disabled = true;
+      btnStartOnboard.textContent = optAutoLogin.checked ? 'Dodaj i zaloguj (0)' : 'Dodaj rekordy (0)';
+      btnFetchOtp.disabled = true;
+      return;
+    }
+
+    elParsedPreview.style.display = 'block';
+    let actionableCount = 0;
+    for (const item of parsedPlan) {
+      const row = document.createElement('div');
+      row.className = 'preview-row';
+
+      const left = document.createElement('div');
+      left.style.overflow = 'hidden';
+      left.style.textOverflow = 'ellipsis';
+      left.style.whiteSpace = 'nowrap';
+      const strong = document.createElement('strong');
+      strong.textContent = item.accountName;
+      const emailSpan = document.createElement('span');
+      emailSpan.style.color = '#8b949e';
+      emailSpan.textContent = ` · ${item.email}`;
+      left.appendChild(strong);
+      left.appendChild(emailSpan);
+
+      const badge = document.createElement('span');
+      if (item.existsInAgentLb && item.existingHasSession && optSkipActive.checked) {
+        badge.className = 'badge';
+        badge.textContent = 'pomiń (ma sesję)';
+      } else if (item.existsInAgentLb) {
+        actionableCount += 1;
+        badge.className = 'badge exists';
+        badge.textContent = item.existingHasSession ? 'istnieje · odśwież' : 'istnieje · brak sesji';
+      } else if (!item.tmailSupported) {
+        actionableCount += 1;
+        badge.className = 'badge warn';
+        badge.textContent = 'nowe · brak tmail';
+      } else {
+        actionableCount += 1;
+        badge.className = 'badge new';
+        badge.textContent = item.password ? 'nowe · Tmail OK' : 'nowe · brak hasła';
+      }
+
+      row.appendChild(left);
+      row.appendChild(badge);
+      elParsedPreview.appendChild(row);
+    }
+
+    btnStartOnboard.disabled = actionableCount === 0;
+    btnStartOnboard.textContent = optAutoLogin.checked
+      ? `Dodaj i zaloguj (${actionableCount})`
+      : `Dodaj rekordy (${actionableCount})`;
+    btnFetchOtp.disabled = !parsedPlan.some((it) => it.tmailSupported && it.password);
+  }
+
+  function renderJobSnapshot(job) {
+    if (!job || (!job.active && !job.finishedAt)) {
+      elJobPanel.style.display = 'none';
+      return;
+    }
+
+    elJobPanel.style.display = 'block';
+    elJobStepPill.textContent = job.pauseReason || job.currentStep || job.state || '';
+    if (job.state === 'paused') {
+      elJobStepPill.className = 'pill warn';
+    } else if (job.state === 'done') {
+      elJobStepPill.className = 'pill ok';
+    } else {
+      elJobStepPill.className = 'pill';
+    }
+
+    if (job.lastOtp && job.lastOtp.code) {
+      elJobOtpBox.style.display = 'flex';
+      elJobOtpMeta.textContent = `Kod OTP · ${job.lastOtp.email || ''}`;
+      elJobOtpCode.textContent = job.lastOtp.code;
+    } else {
+      elJobOtpBox.style.display = 'none';
+    }
+
+    elJobItems.innerHTML = '';
+    for (const r of (job.results || [])) {
+      const row = document.createElement('div');
+      row.className = 'job-row';
+
+      const left = document.createElement('div');
+      left.style.overflow = 'hidden';
+      left.style.textOverflow = 'ellipsis';
+      left.style.whiteSpace = 'nowrap';
+      let stIcon = '○ ';
+      if (r.status === 'done') stIcon = '✓ ';
+      else if (r.status === 'running') stIcon = '▶ ';
+      else if (r.status === 'error') stIcon = '✗ ';
+      else if (r.status === 'skipped') stIcon = '↷ ';
+      left.textContent = `${stIcon}${r.accountName} (${r.email})`;
+
+      const badge = document.createElement('span');
+      let badgeCls = 'badge';
+      if (r.status === 'done') badgeCls += ' new';
+      else if (r.status === 'running') badgeCls += ' exists';
+      else if (r.status === 'error') badgeCls += ' err';
+      badge.className = badgeCls;
+      badge.textContent = r.detail || r.status;
+
+      row.appendChild(left);
+      row.appendChild(badge);
+      elJobItems.appendChild(row);
+    }
+
+    const isActive = Boolean(job.active);
+    elJobControls.style.display = isActive ? 'flex' : 'none';
+    btnJobResume.style.display = job.state === 'paused' ? 'block' : 'none';
+    btnJobForceImport.style.display = isActive ? 'block' : 'none';
+    btnStartOnboard.disabled = isActive || parsedPlan.length === 0;
+
+    elJobLog.textContent = (job.logs || []).join('\n');
+    elJobLog.scrollTop = elJobLog.scrollHeight;
+
+    if (lastRenderedJobState && lastRenderedJobState !== job.state && !isActive) {
+      refreshAccounts();
+    }
+    lastRenderedJobState = job.state;
+  }
+
+  function startJobPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_STATUS' });
+      if (res && res.ok && res.job) {
+        renderJobSnapshot(res.job);
+        if (!res.job.active) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+      }
+    }, 1200);
+  }
+
   async function init() {
     const saved = await chrome.storage.local.get(['serverUrl', 'apiKey', 'accountName']);
-    elServer.value = saved.serverUrl || 'https://agentlb.gotova.pl';
+    if (saved.serverUrl) elServer.value = saved.serverUrl;
     if (saved.apiKey) elKey.value = saved.apiKey;
     if (saved.accountName) elAccount.value = saved.accountName;
 
     const ping = await sendBg({ type: 'AGENTLB_MUSE_PING' });
     if (ping && ping.ok) {
-      elSummary.textContent = ping.museCookieCount > 0
-        ? `W przeglądarce: ${ping.cookieCount} cookies (${ping.museCookieCount} z muse.ai)`
-        : 'Brak aktywnych cookies muse.ai w tej przeglądarce';
+      elSummary.textContent = ping.museCookieCount
+        ? `Wykryto ${ping.cookieCount} cookies (w tym ${ping.museCookieCount} dla muse.ai).`
+        : 'Brak cookies z muse.ai w tej przeglądarce — zaloguj się najpierw na muse.ai.';
     } else {
       elSummary.textContent = `Błąd odczytu cookies: ${(ping && ping.error) || 'unknown'}`;
     }
@@ -207,7 +402,19 @@
         await refreshAccounts(saved.accountName);
       }
     }
+
+    const st = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_STATUS' });
+    if (st && st.ok && st.job && (st.job.active || st.job.finishedAt)) {
+      renderJobSnapshot(st.job);
+      if (st.job.active) {
+        switchTab('onboard');
+        startJobPolling();
+      }
+    }
   }
+
+  tabBtnSessions.addEventListener('click', () => switchTab('sessions'));
+  tabBtnOnboard.addEventListener('click', () => switchTab('onboard'));
 
   elSelect.addEventListener('change', () => {
     elAccount.value = elSelect.value;
@@ -239,7 +446,7 @@
   btnPush.addEventListener('click', async () => {
     const accountName = getSelectedAccountName();
     if (!isValidMuseAccountName(accountName)) {
-      setStatus('Podaj poprawną nazwę / login konta Muse (np. jan@gmail.com).', 'err');
+      setStatus('Podaj poprawną nazwę / login konta Muse (np. muse-10 lub jan@gmail.com).', 'err');
       return;
     }
     await chrome.storage.local.set({ accountName });
@@ -306,6 +513,112 @@
     } finally {
       btnOpen.disabled = false;
     }
+  });
+
+  elCredInput.addEventListener('input', updateParsedPreview);
+  optAutoLogin.addEventListener('change', updateParsedPreview);
+  optSkipActive.addEventListener('change', updateParsedPreview);
+
+  btnFetchOtp.addEventListener('click', async () => {
+    const first = parsedPlan.find((it) => it.tmailSupported && it.password);
+    if (!first) {
+      setStatus('Wklej dane z emailem i hasłem do tmailgo.com.', 'err');
+      return;
+    }
+    btnFetchOtp.disabled = true;
+    setStatus(`Pobieranie najnowszego kodu OTP dla ${first.email}…`, '');
+    try {
+      const res = await sendBg({
+        type: 'AGENTLB_MUSE_TMAIL_LATEST_OTP',
+        email: first.email,
+        password: first.password,
+        accessUrl: first.accessUrl,
+      });
+      if (!res || !res.ok || !res.otp?.code) {
+        setStatus(`Brak kodu: ${(res && res.error) || 'nie znaleziono'}`, 'err');
+        return;
+      }
+      elJobPanel.style.display = 'block';
+      elJobOtpBox.style.display = 'flex';
+      elJobOtpMeta.textContent = `Ostatni kod · ${first.email}`;
+      elJobOtpCode.textContent = res.otp.code;
+      try {
+        await navigator.clipboard.writeText(res.otp.code);
+        setStatus(`Skopiowano kod ${res.otp.code} (${res.otp.subject || first.email}).`, 'ok');
+      } catch {
+        setStatus(`Pobrano kod ${res.otp.code} (${res.otp.subject || first.email}).`, 'ok');
+      }
+    } finally {
+      btnFetchOtp.disabled = false;
+    }
+  });
+
+  btnCopyOtp.addEventListener('click', async () => {
+    const code = (elJobOtpCode.textContent || '').trim();
+    if (!/^\d{6}$/.test(code)) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setStatus(`Skopiowano kod ${code} do schowka.`, 'ok');
+    } catch (err) {
+      setStatus(`Błąd kopiowania: ${err.message}`, 'err');
+    }
+  });
+
+  btnStartOnboard.addEventListener('click', async () => {
+    activeAgentLbTab = await findOpenAgentLbTab();
+    await refreshAccounts();
+    updateParsedPreview();
+
+    if (!activeAgentLbTab && (!elServer.value.trim() || !elKey.value.trim())) {
+      setStatus('Otwórz zalogowany panel https://agentlb.gotova.pl w karcie obok LUB podaj adres i klucz admina.', 'err');
+      elManualCfg.open = true;
+      return;
+    }
+    if (parsedPlan.length === 0) {
+      setStatus('Nie rozpoznano żadnego poprawnego bloku Email / Password.', 'err');
+      return;
+    }
+
+    const res = await sendBg({
+      type: 'AGENTLB_MUSE_AUTO_ONBOARD_START',
+      items: parsedPlan,
+      agentLbTabId: activeAgentLbTab?.id || null,
+      serverUrl: elServer.value.trim(),
+      apiKey: elKey.value.trim(),
+      options: {
+        autoLogin: Boolean(optAutoLogin.checked),
+        skipExistingWithSession: Boolean(optSkipActive.checked),
+        autoApproveDriveTools: Boolean(optAutoApproveGd.checked),
+        verifyOnImport: Boolean(elVerify.checked),
+      },
+    });
+    if (!res || !res.ok) {
+      setStatus(`Nie udało się uruchomić: ${(res && res.error) || 'unknown'}`, 'err');
+      return;
+    }
+    setStatus('Uruchomiono automatyczne dodawanie w tle — możesz kliknąć kartę muse.ai, zadanie nie przerwie się.', 'ok');
+    renderJobSnapshot(res.job);
+    startJobPolling();
+  });
+
+  btnJobResume.addEventListener('click', async () => {
+    const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL', action: 'resume' });
+    if (res?.job) renderJobSnapshot(res.job);
+  });
+
+  btnJobForceImport.addEventListener('click', async () => {
+    const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL', action: 'force_import' });
+    if (res?.job) renderJobSnapshot(res.job);
+  });
+
+  btnJobSkip.addEventListener('click', async () => {
+    const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL', action: 'skip' });
+    if (res?.job) renderJobSnapshot(res.job);
+  });
+
+  btnJobCancel.addEventListener('click', async () => {
+    const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_ONBOARD_CONTROL', action: 'cancel' });
+    if (res?.job) renderJobSnapshot(res.job);
   });
 
   init();
