@@ -263,6 +263,7 @@ class MuseSupportTest {
         assertEquals("Zatwierdzenie", museStateBadge(MuseAccount(name = "m3", enabled = true, hasSession = true, state = "awaiting_approval", awaitingApproval = true)).first)
         assertEquals("Limit tokenów", museStateBadge(MuseAccount(name = "m4", enabled = true, hasSession = true, state = "token_limited")).first)
         assertEquals("Wymaga logowania", museStateBadge(MuseAccount(name = "m5", enabled = true, hasSession = false, state = "login_required")).first)
+        assertEquals("Zalogowane", museStateBadge(MuseAccount(name = "m6", enabled = true, hasSession = false, museCodeConnected = true, state = "healthy")).first)
 
         val nowMs = java.time.Instant.parse("2026-12-17T18:00:00Z").toEpochMilli()
         val rel5m = formatMuseRelativeTime("2026-12-17T17:55:00Z", nowMs)
@@ -270,5 +271,109 @@ class MuseSupportTest {
         assertTrue(rel5m!!.contains("5 min temu"))
         assertNull(formatMuseRelativeTime(null, nowMs))
         assertNull(formatMuseRelativeTime("invalid-date", nowMs))
+    }
+
+    @Test
+    fun supportsMuseV18OauthPasswordRevealRenameImportAndAutoApprove() = runTest {
+        val calls = mutableListOf<String>()
+        val api = AgentLbApiClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val key = "${req.method} ${req.url.encodedPath}"
+                calls += key
+                val payload = when (key) {
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/oauth/start" -> """
+                        {"ok":true,"account":"jan.kowalski+1@gmail.com","flowId":"f1","userCode":"ABCD-EFGH","verificationUri":"https://auth.meta.com/oauth/device/","verificationUriComplete":"https://auth.meta.com/oauth/device/?code=ABCD-EFGH","intervalSec":5}
+                    """.trimIndent()
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/oauth/poll" -> """
+                        {"ok":true,"status":"authorized","minted":true,"models":["muse-spark-1.3","muse-wonder-1.0"],"account":{"name":"jan.kowalski+1@gmail.com","museCodeConnected":true,"state":"healthy"}}
+                    """.trimIndent()
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/oauth/refresh" -> """
+                        {"ok":true,"modelsOk":true,"models":["muse-spark-1.3"]}
+                    """.trimIndent()
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/oauth/cancel" -> """{"ok":true}"""
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/password/reveal" -> """
+                        {"ok":true,"account":"jan.kowalski+1@gmail.com","password":"Secret!Pass"}
+                    """.trimIndent()
+                    "PATCH /api/muse/accounts/muse-1" -> {
+                        val buf = Buffer()
+                        checkNotNull(req.body).writeTo(buf)
+                        val bodyStr = buf.readUtf8()
+                        assertTrue(bodyStr.contains("\"newName\":\"jan.kowalski+1@gmail.com\""))
+                        assertTrue(bodyStr.contains("\"password\":\"Secret!Pass\""))
+                        """{"ok":true,"renamedFrom":"muse-1","account":{"name":"jan.kowalski+1@gmail.com","email":"jan.kowalski+1@gmail.com","hasPassword":true,"state":"healthy"}}"""
+                    }
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/import-session" -> """
+                        {"ok":true,"imported":{"cookieCount":4,"museCookieCount":3,"strippedOtherDomains":1},"account":{"name":"jan.kowalski+1@gmail.com","hasSession":true,"state":"healthy"}}
+                    """.trimIndent()
+                    "POST /api/muse/accounts/jan.kowalski%2B1%40gmail.com/check" -> {
+                        val buf = Buffer()
+                        checkNotNull(req.body).writeTo(buf)
+                        assertTrue(buf.readUtf8().contains("\"autoApprove\":true"))
+                        """{"ok":true,"probe":{"state":"healthy","googleDriveConnected":true}}"""
+                    }
+                    else -> error("Unexpected request: $key")
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody())
+                    .build()
+            }.build(),
+        )
+        val cfg = ServerConfig(
+            profiles = listOf(ServerProfile("p1", "Prod", "https://lb.example.test", "admin-secret")),
+            activeProfileId = "p1",
+        )
+        val emailName = "jan.kowalski+1@gmail.com"
+
+        val renamed = api.updateMuseAccount(cfg, "muse-1", newName = emailName, password = "Secret!Pass")
+        assertTrue(renamed.ok)
+        assertEquals(emailName, renamed.account?.name)
+        assertEquals(true, renamed.account?.hasPassword)
+
+        val revealed = api.revealMusePassword(cfg, emailName)
+        assertTrue(revealed.ok)
+        assertEquals("Secret!Pass", revealed.password)
+
+        val oauthStart = api.startMuseOauth(cfg, emailName)
+        assertTrue(oauthStart.ok)
+        assertEquals("ABCD-EFGH", oauthStart.userCode)
+        assertTrue(AgentLbApiClient.isSafeMetaOAuthUrl(oauthStart.verificationUriComplete))
+
+        val oauthPoll = api.pollMuseOauth(cfg, emailName, "f1")
+        assertEquals("authorized", oauthPoll.status)
+        assertEquals(2, oauthPoll.models.size)
+
+        assertTrue(api.refreshMuseOauth(cfg, emailName).ok)
+        assertTrue(api.cancelMuseOauth(cfg, emailName, "f1").ok)
+
+        val imp = api.importMuseSession(cfg, emailName, """[{"name":"hatch_sess","value":"v","domain":".muse.ai"}]""")
+        assertTrue(imp.ok)
+        assertEquals(4, imp.imported?.cookieCount)
+
+        val chk = api.checkMuseAccount(cfg, emailName, autoApprove = true)
+        assertTrue(chk.ok)
+        assertEquals(8, calls.size)
+
+        // Strict Meta OAuth URL checks
+        assertTrue(AgentLbApiClient.isSafeMetaOAuthUrl("https://auth.meta.com/oauth/device/?code=ABCD-EFGH"))
+        assertFalse(AgentLbApiClient.isSafeMetaOAuthUrl("http://auth.meta.com/oauth/device/"))
+        assertFalse(AgentLbApiClient.isSafeMetaOAuthUrl("https://evil.example/oauth/device/"))
+        assertFalse(AgentLbApiClient.isSafeMetaOAuthUrl("https://user:pass@auth.meta.com/oauth/device/"))
+        assertFalse(AgentLbApiClient.isSafeMetaOAuthUrl("https://auth.meta.com:8443/oauth/device/"))
+        assertFalse(AgentLbApiClient.isSafeMetaOAuthUrl("https://auth.meta.com/../evil"))
+
+        // OAuth-only healthy account triggers zero login_required alerts and counts healthy in widget
+        val oauthOnlyMuse = MuseAccountsResponse(
+            enabled = true,
+            accounts = listOf(MuseAccount(name = emailName, enabled = true, hasSession = false, museCodeConnected = true, state = "healthy")),
+        )
+        val oauthAlerts = FleetAlertEvaluator.evaluate(StatusResponse(), null, muse = oauthOnlyMuse)
+        assertTrue(oauthAlerts.isEmpty())
+        val snap = AgentLbWidgetProvider.buildSnapshot("Prod", StatusResponse(), null, muse = oauthOnlyMuse)
+        assertEquals("1/1 OK", snap.museSummary)
     }
 }

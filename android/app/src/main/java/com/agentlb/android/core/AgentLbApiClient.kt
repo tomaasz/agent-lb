@@ -56,6 +56,7 @@ class AgentLbApiClient(
         config: ServerConfig,
         name: String,
         email: String? = null,
+        password: String? = null,
         vpnRegion: String? = null,
         exchangeDir: String? = null,
         autoApproveDriveTools: Boolean = true,
@@ -63,6 +64,7 @@ class AgentLbApiClient(
         val payload = buildJsonObject {
             put("name", JsonPrimitive(name.trim()))
             if (!email.isNullOrBlank()) put("email", JsonPrimitive(email.trim()))
+            if (!password.isNullOrEmpty()) put("password", JsonPrimitive(password))
             if (!vpnRegion.isNullOrBlank()) put("vpnRegion", JsonPrimitive(vpnRegion.trim()))
             if (!exchangeDir.isNullOrBlank()) put("exchangeDir", JsonPrimitive(exchangeDir.trim()))
             put("autoApproveDriveTools", JsonPrimitive(autoApproveDriveTools))
@@ -74,18 +76,27 @@ class AgentLbApiClient(
     suspend fun updateMuseAccount(
         config: ServerConfig,
         name: String,
+        newName: String? = null,
         email: String? = null,
         clearEmail: Boolean = false,
+        password: String? = null,
+        clearPassword: Boolean = false,
         enabled: Boolean? = null,
         vpnRegion: String? = null,
         exchangeDir: String? = null,
         autoApproveDriveTools: Boolean? = null,
     ): MuseAccountActionResponse {
         val payload = buildJsonObject {
+            if (!newName.isNullOrBlank()) put("newName", JsonPrimitive(newName.trim()))
             if (clearEmail) {
                 put("email", JsonNull)
             } else if (email != null) {
                 put("email", JsonPrimitive(email.trim()))
+            }
+            if (clearPassword) {
+                put("password", JsonNull)
+            } else if (!password.isNullOrEmpty()) {
+                put("password", JsonPrimitive(password))
             }
             if (enabled != null) put("enabled", JsonPrimitive(enabled))
             if (!vpnRegion.isNullOrBlank()) put("vpnRegion", JsonPrimitive(vpnRegion.trim()))
@@ -101,6 +112,87 @@ class AgentLbApiClient(
         return json.decodeFromString(raw)
     }
 
+    suspend fun revealMusePassword(config: ServerConfig, name: String): MusePasswordRevealResponse {
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/password/reveal",
+            "{}",
+            timeoutSeconds = 20,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun importMuseSession(
+        config: ServerConfig,
+        name: String,
+        rawJsonPayload: String,
+        verify: Boolean = true,
+    ): MuseImportSessionResponse {
+        val parsed = json.parseToJsonElement(rawJsonPayload.trim())
+        val payload = buildJsonObject {
+            if (parsed is kotlinx.serialization.json.JsonArray) {
+                put("cookies", parsed)
+            } else if (parsed is kotlinx.serialization.json.JsonObject) {
+                parsed.forEach { (k, v) -> put(k, v) }
+            } else {
+                throw IllegalArgumentException("Oczekiwano tablicy cookies lub obiektu JSON storageState")
+            }
+            put("verify", JsonPrimitive(verify))
+        }
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/import-session",
+            payload.toString(),
+            timeoutSeconds = 90,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun startMuseOauth(config: ServerConfig, name: String): MuseOauthStartResponse {
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/oauth/start",
+            "{}",
+            timeoutSeconds = 30,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun pollMuseOauth(config: ServerConfig, name: String, flowId: String): MuseOauthPollResponse {
+        val payload = buildJsonObject {
+            put("flowId", JsonPrimitive(flowId.trim()))
+        }
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/oauth/poll",
+            payload.toString(),
+            timeoutSeconds = 25,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun cancelMuseOauth(config: ServerConfig, name: String, flowId: String): BasicActionResponse {
+        val payload = buildJsonObject {
+            put("flowId", JsonPrimitive(flowId.trim()))
+        }
+        return postJson(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/oauth/cancel",
+            payload,
+            timeoutSeconds = 20,
+        )
+    }
+
+    suspend fun refreshMuseOauth(config: ServerConfig, name: String): MuseOauthRefreshResponse {
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/oauth/refresh",
+            "{}",
+            timeoutSeconds = 30,
+        )
+        return json.decodeFromString(raw)
+    }
+
     suspend fun deleteMuseAccount(config: ServerConfig, name: String): MuseAccountActionResponse {
         val raw = executeDelete(config, "/api/muse/accounts/${encodePathSegment(name)}", timeoutSeconds = 30)
         return json.decodeFromString(raw)
@@ -110,9 +202,11 @@ class AgentLbApiClient(
         config: ServerConfig,
         name: String,
         includeUsage: Boolean = true,
+        autoApprove: Boolean = false,
     ): MuseCheckResponse {
         val payload = buildJsonObject {
             put("includeUsage", JsonPrimitive(includeUsage))
+            if (autoApprove) put("autoApprove", JsonPrimitive(true))
         }
         val raw = executePost(
             config,
@@ -696,6 +790,21 @@ class AgentLbApiClient(
 
         private fun encodePathSegment(raw: String): String =
             URLEncoder.encode(raw.trim(), "UTF-8").replace("+", "%20")
+
+        fun isSafeMetaOAuthUrl(rawUrl: String?): Boolean {
+            if (rawUrl.isNullOrBlank() || rawUrl.length > 2048) return false
+            if (rawUrl.any { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F || it == '\\' }) return false
+            return runCatching {
+                val uri = java.net.URI(rawUrl)
+                if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+                if (uri.userInfo != null) return@runCatching false
+                if (uri.port != -1 && uri.port != 443) return@runCatching false
+                val host = uri.host?.trim()?.lowercase() ?: return@runCatching false
+                val path = uri.path ?: ""
+                if (path.contains("..")) return@runCatching false
+                host == "auth.meta.com" || host.endsWith(".meta.com")
+            }.getOrDefault(false)
+        }
 
         fun isSafeTailscaleNoVncUrl(rawUrl: String?): Boolean {
             if (rawUrl.isNullOrBlank() || rawUrl.length > 2048) return false

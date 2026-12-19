@@ -708,12 +708,19 @@ data class MuseAccountEgress(
 @Serializable
 data class MuseAccount(
     val name: String = "",
+    val label: String? = null,
     val email: String? = null,
     val vpnRegion: String = "direct",
     val exchangeDir: String? = null,
     val batchPrefix: String? = null,
     val enabled: Boolean = true,
     val hasSession: Boolean = false,
+    val hasPassword: Boolean = false,
+    val hasMuseCodeAuth: Boolean = false,
+    val museCodeConnected: Boolean = false,
+    val museCodeUpdatedAt: String? = null,
+    val museCodeKeyExpiresAt: String? = null,
+    val museCodeTier: String? = null,
     val state: String = "login_required",
     val tokenLimitReportedAt: String? = null,
     val tokenLimitResetAt: String? = null,
@@ -739,6 +746,12 @@ data class MuseAccount(
     val activeInflight: Int = 0,
     val egress: MuseAccountEgress? = null,
 ) {
+    val hasAnyAuth: Boolean
+        get() = hasSession || museCodeConnected || hasMuseCodeAuth
+
+    val displayLogin: String
+        get() = email?.takeIf { it.isNotBlank() } ?: name
+
     val hasProblem: Boolean
         get() = enabled && (
             state in PROBLEM_STATES ||
@@ -761,6 +774,7 @@ data class MuseAccount(
 data class MuseAccountActionResponse(
     val ok: Boolean = false,
     val account: MuseAccount? = null,
+    val renamedFrom: String? = null,
     val deleted: String? = null,
     val error: String? = null,
 )
@@ -844,5 +858,67 @@ data class MuseLoginStartResponse(
     val regionId: String? = null,
     val egressIp: String? = null,
     val egressCountry: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MusePasswordRevealResponse(
+    val ok: Boolean = false,
+    val account: String? = null,
+    val password: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseImportedSessionStats(
+    val cookieCount: Int = 0,
+    val museCookieCount: Int = 0,
+    val strippedOtherDomains: Int = 0,
+)
+
+@Serializable
+data class MuseImportSessionResponse(
+    val ok: Boolean = false,
+    val account: MuseAccount? = null,
+    val imported: MuseImportedSessionStats? = null,
+    val probe: MuseProbeResult? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseOauthStartResponse(
+    val ok: Boolean = false,
+    val account: String? = null,
+    val flowId: String? = null,
+    val userCode: String? = null,
+    val verificationUri: String? = null,
+    val verificationUriComplete: String? = null,
+    val expiresInSec: Int? = null,
+    val intervalSec: Int? = null,
+    val expiresAt: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseOauthPollResponse(
+    val ok: Boolean = false,
+    val status: String? = null,
+    val intervalSec: Int? = null,
+    val slowDown: Boolean = false,
+    val account: MuseAccount? = null,
+    val minted: Boolean = false,
+    val mintWarning: String? = null,
+    val models: List<String> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseOauthRefreshResponse(
+    val ok: Boolean = false,
+    val account: MuseAccount? = null,
+    val authExpired: Boolean = false,
+    val modelsOk: Boolean = false,
+    val models: List<String> = emptyList(),
+    val modelsError: String? = null,
     val error: String? = null,
 )

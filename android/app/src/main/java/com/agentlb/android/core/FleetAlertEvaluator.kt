@@ -128,11 +128,11 @@ object FleetAlertEvaluator {
             muse.accounts.forEach { acc ->
                 if (!acc.enabled) return@forEach
                 when {
-                    acc.state == "login_required" || !acc.hasSession -> {
+                    acc.state == "login_required" || !acc.hasAnyAuth -> {
                         alerts += FleetAlert(
                             key = "muse:${acc.name}:login_required",
                             title = "Muse: wymagane logowanie (${acc.name})",
-                            body = acc.lastError ?: "Sesja Muse wygasła lub nie została zapisana — zaloguj ponownie przez noVNC.",
+                            body = acc.lastError ?: "Sesja Muse wygasła lub nie została zapisana — zaloguj przez API OAuth lub noVNC.",
                             severity = AlertSeverity.CRITICAL,
                         )
                     }

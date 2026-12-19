@@ -371,7 +371,7 @@ private fun FleetSummaryCard(
             val museAccounts = if (state.muse?.enabled == true) state.muse.accounts else emptyList()
             if (museAccounts.isNotEmpty()) {
                 val museEnabled = museAccounts.filter { it.enabled }
-                val museHealthy = museEnabled.count { it.state == "healthy" && it.hasSession && !it.awaitingApproval }
+                val museHealthy = museEnabled.count { it.state == "healthy" && it.hasAnyAuth && !it.awaitingApproval }
                 Text(
                     text = "Muse: $museHealthy/${museEnabled.size} sprawnych",
                     style = MaterialTheme.typography.bodySmall,

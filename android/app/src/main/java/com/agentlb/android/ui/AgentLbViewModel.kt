@@ -1,6 +1,12 @@
 package com.agentlb.android.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentlb.android.BuildConfig
@@ -82,6 +88,15 @@ data class MuseLoginSession(
     val egressCountry: String?,
 )
 
+data class MuseOauthSession(
+    val accountName: String,
+    val flowId: String,
+    val userCode: String,
+    val verificationUrl: String,
+    val intervalSec: Int = 5,
+    val statusText: String = "Otwórz auth.meta.com w przeglądarce i zatwierdź kod — czekam automatycznie…",
+)
+
 data class UpdateUiState(
     val currentVersion: String = BuildConfig.VERSION_NAME,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
@@ -131,6 +146,8 @@ data class AgentLbUiState(
     val isPoolReloginBusy: Boolean = false,
     val museLoginSession: MuseLoginSession? = null,
     val isMuseLoginBusy: Boolean = false,
+    val museOauthSession: MuseOauthSession? = null,
+    val isMuseOauthBusy: Boolean = false,
     val connectSuccessSeq: Int = 0,
     val update: UpdateUiState = UpdateUiState(),
 )
@@ -151,6 +168,8 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
     private var inspectorJob: Job? = null
     private var chatJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var museOauthStartJob: Job? = null
+    private var museOauthPollJob: Job? = null
 
     private suspend fun <T> fetchOptional(block: suspend () -> T): T? = try {
         block()
@@ -242,6 +261,10 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                     muse = muse,
                 )
                 chatJob?.cancel()
+                museOauthStartJob?.cancel()
+                museOauthStartJob = null
+                museOauthPollJob?.cancel()
+                museOauthPollJob = null
                 _uiState.update {
                     it.copy(
                         config = candidate,
@@ -262,6 +285,8 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         agyLoginSession = null,
                         poolReloginSession = null,
                         museLoginSession = null,
+                        museOauthSession = null,
+                        isMuseOauthBusy = false,
                         lastUpdatedMs = System.currentTimeMillis(),
                         connectSuccessSeq = it.connectSuccessSeq + 1,
                         snackbarMessage = "Połączono z ${profile.name}",
@@ -290,6 +315,10 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         inspectorJob = null
         store.saveConfig(updated)
         chatJob?.cancel()
+        museOauthStartJob?.cancel()
+        museOauthStartJob = null
+        museOauthPollJob?.cancel()
+        museOauthPollJob = null
         _uiState.update {
             it.copy(
                 config = updated,
@@ -308,6 +337,8 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 agyLoginSession = null,
                 poolReloginSession = null,
                 museLoginSession = null,
+                museOauthSession = null,
+                isMuseOauthBusy = false,
                 connectionError = null,
                 snackbarMessage = "Przełączono na ${target.name}",
             )
@@ -334,6 +365,10 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             inspectorJob?.cancel()
             inspectorJob = null
             chatJob?.cancel()
+            museOauthStartJob?.cancel()
+            museOauthStartJob = null
+            museOauthPollJob?.cancel()
+            museOauthPollJob = null
         }
         _uiState.update {
             it.copy(
@@ -353,6 +388,8 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 agyLoginSession = if (switched) null else it.agyLoginSession,
                 poolReloginSession = if (switched) null else it.poolReloginSession,
                 museLoginSession = if (switched) null else it.museLoginSession,
+                museOauthSession = if (switched) null else it.museOauthSession,
+                isMuseOauthBusy = if (switched) false else it.isMuseOauthBusy,
                 snackbarMessage = "Usunięto profil serwera",
             )
         }
@@ -365,6 +402,10 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         inspectorJob?.cancel()
         inspectorJob = null
         chatJob?.cancel()
+        museOauthStartJob?.cancel()
+        museOauthStartJob = null
+        museOauthPollJob?.cancel()
+        museOauthPollJob = null
         store.clearAllCredentials()
         FleetMonitorWorker.syncSchedule(getApplication(), false)
         AgentLbWidgetProvider.updateAllWidgets(getApplication(), null)
@@ -911,6 +952,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
     fun addMuseAccount(
         name: String,
         email: String?,
+        password: String?,
         vpnRegion: String?,
         exchangeDir: String?,
         autoApproveDriveTools: Boolean,
@@ -919,12 +961,207 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             config = cfg,
             name = name,
             email = email,
+            password = password,
             vpnRegion = vpnRegion,
             exchangeDir = exchangeDir,
             autoApproveDriveTools = autoApproveDriveTools,
         )
         if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się dodać konta Muse")
         "Dodano konto Muse: ${res.account?.name ?: name.trim()}"
+    }
+
+    fun renameMuseAccount(account: MuseAccount, newName: String) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val trimmed = newName.trim().lowercase()
+            if (trimmed.isEmpty()) throw IllegalArgumentException("Nowa nazwa nie może być pusta")
+            val res = api.updateMuseAccount(cfg, account.name, newName = trimmed)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zmienić nazwy konta")
+            "Zmieniono nazwę: ${account.name} → ${res.account?.name ?: trimmed}"
+        }
+
+    fun updateMusePassword(account: MuseAccount, password: String) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val clear = password.isEmpty()
+            val res = api.updateMuseAccount(
+                config = cfg,
+                name = account.name,
+                password = password.takeIf { !clear },
+                clearPassword = clear,
+            )
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zapisać hasła")
+            if (clear) "Usunięto hasło dla ${account.name}" else "Zapisano hasło dla ${account.name}"
+        }
+
+    fun copyMusePasswordToClipboard(account: MuseAccount) {
+        val config = _uiState.value.config
+        if (!config.isConfigured) return
+        val key = "muse:${account.name}"
+        if (key in _uiState.value.busyKeys) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(busyKeys = it.busyKeys + key) }
+            try {
+                val res = api.revealMusePassword(config, account.name)
+                if (!res.ok || res.password.isNullOrEmpty()) {
+                    throw IllegalStateException(res.error ?: "Brak zapisanego hasła dla ${account.name}")
+                }
+                val clipboard = getApplication<Application>()
+                    .getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: throw IllegalStateException("Schowek systemowy jest niedostępny")
+                val clip = ClipData.newPlainText("Hasło Muse", res.password)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras = PersistableBundle().apply {
+                        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                    }
+                }
+                clipboard.setPrimaryClip(clip)
+                _uiState.update { it.copy(snackbarMessage = "Skopiowano hasło: ${account.name}") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(snackbarMessage = e.message ?: "Nie udało się pobrać hasła") }
+            } finally {
+                _uiState.update { it.copy(busyKeys = it.busyKeys - key) }
+            }
+        }
+    }
+
+    fun importMuseSession(account: MuseAccount, rawJson: String) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = api.importMuseSession(cfg, account.name, rawJson, verify = true)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zaimportować sesji")
+            val count = res.imported?.cookieCount ?: 0
+            "Zaimportowano sesję dla ${account.name} ($count cookies)"
+        }
+
+    fun refreshMuseOauth(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = api.refreshMuseOauth(cfg, account.name)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się odświeżyć klucza API")
+            val suffix = if (res.models.isNotEmpty()) " (${res.models.size} modeli)" else ""
+            "Odświeżono Muse Code API dla ${account.name}$suffix"
+        }
+
+    fun startMuseOauth(account: MuseAccount) {
+        val config = _uiState.value.config
+        if (!config.isConfigured || _uiState.value.isMuseOauthBusy) return
+        museOauthStartJob?.cancel()
+        museOauthPollJob?.cancel()
+        museOauthStartJob = viewModelScope.launch {
+            _uiState.update { it.copy(isMuseOauthBusy = true, museOauthSession = null) }
+            try {
+                val res = api.startMuseOauth(config, account.name)
+                val targetUrl = res.verificationUriComplete?.takeIf { it.isNotBlank() } ?: res.verificationUri
+                if (!res.ok || res.flowId.isNullOrBlank() || res.userCode.isNullOrBlank() || !AgentLbApiClient.isSafeMetaOAuthUrl(targetUrl)) {
+                    throw IllegalStateException(res.error ?: "Nieprawidłowa odpowiedź OAuth Meta")
+                }
+                if (_uiState.value.config.activeProfileId != config.activeProfileId) {
+                    runCatching { api.cancelMuseOauth(config, account.name, res.flowId) }
+                    return@launch
+                }
+                val session = MuseOauthSession(
+                    accountName = account.name,
+                    flowId = res.flowId,
+                    userCode = res.userCode,
+                    verificationUrl = targetUrl!!,
+                    intervalSec = (res.intervalSec ?: 5).coerceIn(2, 30),
+                )
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) it
+                    else it.copy(isMuseOauthBusy = false, museOauthSession = session)
+                }
+                startMuseOauthPolling(config, session)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    if (it.config.activeProfileId != config.activeProfileId) it
+                    else it.copy(
+                        isMuseOauthBusy = false,
+                        snackbarMessage = e.message ?: "Błąd uruchamiania OAuth dla ${account.name}",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startMuseOauthPolling(config: ServerConfig, initial: MuseOauthSession) {
+        museOauthPollJob?.cancel()
+        museOauthPollJob = viewModelScope.launch {
+            var intervalSec = initial.intervalSec.coerceIn(2, 30)
+            while (isActive) {
+                delay(intervalSec * 1000L)
+                val cur = _uiState.value.museOauthSession ?: break
+                if (cur.flowId != initial.flowId || _uiState.value.config.activeProfileId != config.activeProfileId) break
+                val poll = try {
+                    api.pollMuseOauth(config, cur.accountName, cur.flowId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    intervalSec = (intervalSec + 2).coerceAtMost(15)
+                    continue
+                }
+                when (poll.status) {
+                    "authorized" -> {
+                        val suffix = if (poll.models.isNotEmpty()) " (${poll.models.size} modeli)" else ""
+                        _uiState.update {
+                            if (it.museOauthSession?.flowId != initial.flowId) it
+                            else it.copy(
+                                museOauthSession = null,
+                                isMuseOauthBusy = false,
+                                snackbarMessage = "Połączono Muse Code API OAuth: ${cur.accountName}$suffix",
+                            )
+                        }
+                        fetchSnapshot(config, showSpinner = false)
+                        break
+                    }
+                    "pending" -> {
+                        intervalSec = (poll.intervalSec ?: intervalSec).coerceIn(2, 30)
+                    }
+                    "denied", "expired" -> {
+                        val msg = if (poll.status == "denied") {
+                            "Odrzucono autoryzację OAuth dla ${cur.accountName}"
+                        } else {
+                            "Kod OAuth wygasł — uruchom ponownie"
+                        }
+                        _uiState.update {
+                            if (it.museOauthSession?.flowId != initial.flowId) it
+                            else it.copy(
+                                museOauthSession = null,
+                                isMuseOauthBusy = false,
+                                snackbarMessage = msg,
+                            )
+                        }
+                        break
+                    }
+                    else -> {
+                        _uiState.update {
+                            if (it.museOauthSession?.flowId != initial.flowId) it
+                            else it.copy(
+                                museOauthSession = null,
+                                isMuseOauthBusy = false,
+                                snackbarMessage = poll.error ?: "Błąd autoryzacji OAuth",
+                            )
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelMuseOauth() {
+        museOauthStartJob?.cancel()
+        museOauthStartJob = null
+        museOauthPollJob?.cancel()
+        museOauthPollJob = null
+        val config = _uiState.value.config
+        val session = _uiState.value.museOauthSession
+        _uiState.update { it.copy(museOauthSession = null, isMuseOauthBusy = false) }
+        if (config.isConfigured && session != null) {
+            viewModelScope.launch {
+                runCatching { api.cancelMuseOauth(config, session.accountName, session.flowId) }
+            }
+        }
     }
 
     fun toggleMuseEnabled(account: MuseAccount) =
@@ -963,9 +1200,9 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             "Usunięto konto Muse: ${account.name}"
         }
 
-    fun checkMuseAccount(account: MuseAccount) =
+    fun checkMuseAccount(account: MuseAccount, autoApprove: Boolean = false) =
         runAccountAction("muse:${account.name}") { cfg ->
-            val res = api.checkMuseAccount(cfg, account.name, includeUsage = true)
+            val res = api.checkMuseAccount(cfg, account.name, includeUsage = true, autoApprove = autoApprove)
             val probe = res.probe
             val gdText = when (probe?.googleDriveConnected) {
                 true -> "GD OK"

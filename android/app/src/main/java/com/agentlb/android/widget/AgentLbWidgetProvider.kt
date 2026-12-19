@@ -89,7 +89,7 @@ class AgentLbWidgetProvider : AppWidgetProvider() {
             val accounts = muse.accounts
             if (accounts.isEmpty()) return null
             val enabled = accounts.filter { it.enabled }
-            val healthy = enabled.count { it.state == "healthy" && it.hasSession && !it.awaitingApproval }
+            val healthy = enabled.count { it.state == "healthy" && it.hasAnyAuth && !it.awaitingApproval }
             return "$healthy/${enabled.size} OK"
         }
 

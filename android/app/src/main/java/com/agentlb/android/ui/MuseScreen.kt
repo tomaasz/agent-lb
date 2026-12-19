@@ -1,7 +1,11 @@
 package com.agentlb.android.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,6 +46,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.agentlb.android.core.AgentLbApiClient
@@ -65,16 +70,23 @@ fun MuseScreen(
     state: AgentLbUiState,
     onRefresh: () -> Unit,
     onCheckAll: () -> Unit,
-    onAddAccount: (name: String, email: String?, vpnRegion: String?, exchangeDir: String?, autoApproveDriveTools: Boolean) -> Unit,
-    onCheckAccount: (MuseAccount) -> Unit,
+    onAddAccount: (name: String, email: String?, password: String?, vpnRegion: String?, exchangeDir: String?, autoApproveDriveTools: Boolean) -> Unit,
+    onCheckAccount: (MuseAccount, autoApprove: Boolean) -> Unit,
     onSendPrompt: (accountName: String?, prompt: String) -> Unit,
     onBroadcastPrompt: (prompt: String) -> Unit,
     onStartLogin: (MuseAccount) -> Unit,
     onCompleteLogin: () -> Unit,
     onCancelLogin: () -> Unit,
+    onStartOauth: (MuseAccount) -> Unit,
+    onCancelOauth: () -> Unit,
+    onRefreshOauth: (MuseAccount) -> Unit,
+    onImportSession: (MuseAccount, String) -> Unit,
     onToggleEnabled: (MuseAccount) -> Unit,
     onToggleAutoApprove: (MuseAccount) -> Unit,
+    onRenameAccount: (MuseAccount, String) -> Unit,
     onUpdateEmail: (MuseAccount, String) -> Unit,
+    onUpdatePassword: (MuseAccount, String) -> Unit,
+    onCopyPassword: (MuseAccount) -> Unit,
     onSetTokenLimit: (MuseAccount, report: Boolean) -> Unit,
     onDeleteAccount: (MuseAccount) -> Unit,
 ) {
@@ -85,8 +97,17 @@ fun MuseScreen(
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var promptMode by remember { mutableStateOf<MusePromptMode?>(null) }
     var promptTargetAccount by remember { mutableStateOf<MuseAccount?>(null) }
+    var renameAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var editEmailAccount by remember { mutableStateOf<MuseAccount?>(null) }
+    var editPasswordAccount by remember { mutableStateOf<MuseAccount?>(null) }
+    var importSessionAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var deleteConfirmAccount by remember { mutableStateOf<MuseAccount?>(null) }
+
+    fun copyPlainToClipboard(label: String, text: String) {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, "Skopiowano: $label", Toast.LENGTH_SHORT).show()
+    }
 
     val muse = state.muse
     val allAccounts = muse?.accounts.orEmpty()
@@ -96,6 +117,74 @@ fun MuseScreen(
             (acc.email?.contains(query, ignoreCase = true) == true) ||
             (acc.exchangeDir?.contains(query, ignoreCase = true) == true)
         matchesQuery && (!onlyProblems || acc.hasProblem)
+    }
+
+    // Active native Muse Code OAuth device-flow modal
+    state.museOauthSession?.let { oauth ->
+        AlertDialog(
+            onDismissRequest = onCancelOauth,
+            title = { Text("API OAuth: ${oauth.accountName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Kod urządzenia: ${oauth.userCode}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AgentLbColors.HealthyGreen,
+                    )
+                    Text(
+                        text = "1. Otwórz auth.meta.com w przeglądarce i zatwierdź kod.\n2. Strona nie przekieruje do muse.ai — aplikacja wykryje autoryzację automatycznie.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AgentLbColors.TextMuted,
+                    )
+                    Button(
+                        onClick = {
+                            if (AgentLbApiClient.isSafeMetaOAuthUrl(oauth.verificationUrl)) {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(oauth.verificationUrl)))
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Otwórz auth.meta.com")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { copyPlainToClipboard("Kod OAuth", oauth.userCode) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Kopiuj kod")
+                        }
+                        OutlinedButton(
+                            onClick = { copyPlainToClipboard("Link auth.meta.com", oauth.verificationUrl) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Kopiuj link")
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = oauth.statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AgentLbColors.AccentBlue,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onCancelOauth) {
+                    Text("Anuluj OAuth")
+                }
+            },
+        )
     }
 
     // Active guided noVNC login modal
@@ -162,8 +251,9 @@ fun MuseScreen(
             }.maxOrNull() ?: 0
             maxExisting + 1
         }
-        var nameInput by remember { mutableStateOf("muse-$nextNum") }
+        var nameInput by remember { mutableStateOf("") }
         var emailInput by remember { mutableStateOf("") }
+        var passwordInput by remember { mutableStateOf("") }
         var exchangeInput by remember { mutableStateOf("") }
         var selectedRegion by remember {
             mutableStateOf(muse?.defaultRegion?.takeIf { it in regionOptions } ?: regionOptions.first())
@@ -178,15 +268,25 @@ fun MuseScreen(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { nameInput = it },
-                        label = { Text("Nazwa (np. muse-$nextNum)") },
+                        label = { Text("Login / nazwa (np. jan@gmail.com lub muse-$nextNum)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (!nameInput.contains('@')) {
+                        OutlinedTextField(
+                            value = emailInput,
+                            onValueChange = { emailInput = it },
+                            label = { Text("E-mail konta (opcjonalnie)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedTextField(
-                        value = emailInput,
-                        onValueChange = { emailInput = it },
-                        label = { Text("E-mail konta (opcjonalnie)") },
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("Hasło (opcjonalnie, szyfrowane)") },
                         singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -220,9 +320,15 @@ fun MuseScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val effectiveEmail = if (nameInput.contains('@')) {
+                            nameInput.trim()
+                        } else {
+                            emailInput.takeIf { it.isNotBlank() }
+                        }
                         onAddAccount(
                             nameInput,
-                            emailInput.takeIf { it.isNotBlank() },
+                            effectiveEmail,
+                            passwordInput.takeIf { it.isNotEmpty() },
                             selectedRegion,
                             exchangeInput.takeIf { it.isNotBlank() },
                             autoApprove,
@@ -296,6 +402,124 @@ fun MuseScreen(
                     promptMode = null
                     promptTargetAccount = null
                 }) {
+                    Text("Anuluj")
+                }
+            },
+        )
+    }
+
+    // Rename account dialog
+    renameAccount?.let { acc ->
+        var nameDraft by remember(acc.name) { mutableStateOf(acc.email?.takeIf { it.isNotBlank() } ?: acc.name) }
+        AlertDialog(
+            onDismissRequest = { renameAccount = null },
+            title = { Text("Zmień nazwę: ${acc.name}") },
+            text = {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it },
+                    label = { Text("Nowy login / nazwa (np. jan@gmail.com)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameAccount(acc, nameDraft)
+                        renameAccount = null
+                    },
+                    enabled = nameDraft.trim().isNotEmpty() && nameDraft.trim().lowercase() != acc.name,
+                ) {
+                    Text("Zapisz")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameAccount = null }) {
+                    Text("Anuluj")
+                }
+            },
+        )
+    }
+
+    // Edit password dialog
+    editPasswordAccount?.let { acc ->
+        var pwdDraft by remember(acc.name) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editPasswordAccount = null },
+            title = { Text("Hasło konta: ${acc.name}") },
+            text = {
+                OutlinedTextField(
+                    value = pwdDraft,
+                    onValueChange = { pwdDraft = it },
+                    label = { Text("Nowe hasło (puste = usuń hasło)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onUpdatePassword(acc, pwdDraft)
+                    editPasswordAccount = null
+                }) {
+                    Text(if (pwdDraft.isEmpty()) "Usuń hasło" else "Zapisz")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editPasswordAccount = null }) {
+                    Text("Anuluj")
+                }
+            },
+        )
+    }
+
+    // Import session JSON dialog
+    importSessionAccount?.let { acc ->
+        var jsonDraft by remember(acc.name) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { importSessionAccount = null },
+            title = { Text("Import sesji: ${acc.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = jsonDraft,
+                        onValueChange = { jsonDraft = it },
+                        label = { Text("JSON cookies (z wtyczki lub Cookie-Editor)") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            val pasted = clipboard?.primaryClip
+                                ?.takeIf { it.itemCount > 0 }
+                                ?.getItemAt(0)
+                                ?.coerceToText(context)
+                                ?.toString()
+                                .orEmpty()
+                            if (pasted.isNotBlank()) jsonDraft = pasted
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Wklej ze schowka")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onImportSession(acc, jsonDraft)
+                        importSessionAccount = null
+                    },
+                    enabled = jsonDraft.isNotBlank(),
+                ) {
+                    Text("Importuj")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { importSessionAccount = null }) {
                     Text("Anuluj")
                 }
             },
@@ -433,17 +657,27 @@ fun MuseScreen(
                 items(filteredAccounts, key = { "muse:${it.name}" }) { account ->
                     val isBusy = "muse:${account.name}" in state.busyKeys ||
                         "muse:send:${account.name}" in state.busyKeys ||
-                        (state.isMuseLoginBusy && state.museLoginSession?.accountName == account.name)
+                        (state.isMuseLoginBusy && state.museLoginSession?.accountName == account.name) ||
+                        (state.isMuseOauthBusy && state.museOauthSession?.accountName == account.name)
                     MuseAccountCard(
                         account = account,
                         isBusy = isBusy,
                         isLoginBusy = state.isMuseLoginBusy,
-                        onCheck = { onCheckAccount(account) },
+                        isOauthBusy = state.isMuseOauthBusy,
+                        onCheck = { onCheckAccount(account, false) },
+                        onApproveDriveCheck = { onCheckAccount(account, true) },
                         onSend = {
                             promptTargetAccount = account
                             promptMode = MusePromptMode.SINGLE
                         },
                         onStartLogin = { onStartLogin(account) },
+                        onStartOauth = { onStartOauth(account) },
+                        onRefreshOauth = { onRefreshOauth(account) },
+                        onImportSession = { importSessionAccount = account },
+                        onCopyLogin = { copyPlainToClipboard("Login", account.displayLogin) },
+                        onCopyPassword = { onCopyPassword(account) },
+                        onEditPassword = { editPasswordAccount = account },
+                        onRename = { renameAccount = account },
                         onToggleEnabled = { onToggleEnabled(account) },
                         onToggleAutoApprove = { onToggleAutoApprove(account) },
                         onEditEmail = { editEmailAccount = account },
@@ -565,9 +799,18 @@ private fun MuseAccountCard(
     account: MuseAccount,
     isBusy: Boolean,
     isLoginBusy: Boolean,
+    isOauthBusy: Boolean,
     onCheck: () -> Unit,
+    onApproveDriveCheck: () -> Unit,
     onSend: () -> Unit,
     onStartLogin: () -> Unit,
+    onStartOauth: () -> Unit,
+    onRefreshOauth: () -> Unit,
+    onImportSession: () -> Unit,
+    onCopyLogin: () -> Unit,
+    onCopyPassword: () -> Unit,
+    onEditPassword: () -> Unit,
+    onRename: () -> Unit,
     onToggleEnabled: () -> Unit,
     onToggleAutoApprove: () -> Unit,
     onEditEmail: () -> Unit,
@@ -577,7 +820,7 @@ private fun MuseAccountCard(
     val (stateLabel, stateColor) = museStateBadge(account)
     val borderColor = when {
         !account.enabled -> AgentLbColors.Border
-        account.state == "healthy" && account.hasSession && !account.awaitingApproval -> AgentLbColors.HealthyGreen.copy(alpha = 0.6f)
+        account.state == "healthy" && account.hasAnyAuth && !account.awaitingApproval -> AgentLbColors.HealthyGreen.copy(alpha = 0.6f)
         account.state == "token_limited" || account.state == "awaiting_approval" || account.awaitingApproval -> AgentLbColors.WarningAmber
         else -> AgentLbColors.ErrorRed
     }
@@ -605,19 +848,46 @@ private fun MuseAccountCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = AgentLbColors.TextPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill(stateLabel, stateColor)
+                    if (account.museCodeConnected || account.hasMuseCodeAuth) {
+                        StatusPill("API OAuth", AgentLbColors.HealthyGreen)
+                    }
                     StatusPill(account.vpnRegion, AgentLbColors.TextMuted)
                 }
             }
 
-            if (!account.email.isNullOrBlank()) {
+            // Copyable Login & Password credential row
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = "Konto: ${account.email}",
+                    text = "Login: ${account.displayLogin}",
                     style = MaterialTheme.typography.bodySmall,
                     color = AgentLbColors.TextPrimary,
                     fontWeight = FontWeight.Medium,
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                )
+                AssistChip(onClick = onCopyLogin, label = { Text("Kopiuj login") })
+                if (account.hasPassword) {
+                    AssistChip(onClick = onCopyPassword, label = { Text("Kopiuj hasło") })
+                }
+                AssistChip(
+                    onClick = onEditPassword,
+                    label = { Text(if (account.hasPassword) "Zmień hasło" else "Ustaw hasło") },
+                )
+            }
+
+            if ((account.museCodeConnected || account.hasMuseCodeAuth) && !account.hasSession) {
+                Text(
+                    text = "API OAuth aktywne (api.meta.ai/v1) · sesja web muse.ai: brak (potrzebna tylko do Google Drive)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AgentLbColors.HealthyGreen,
                 )
             }
 
@@ -745,15 +1015,39 @@ private fun MuseAccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AssistChip(onClick = onCheck, label = { Text("Sprawdź") })
+                    AssistChip(
+                        onClick = onStartOauth,
+                        enabled = !isOauthBusy,
+                        label = {
+                            Text(
+                                text = if (account.museCodeConnected || account.hasMuseCodeAuth) "Odnów OAuth" else "API OAuth",
+                                color = AgentLbColors.AccentBlue,
+                            )
+                        },
+                    )
+                    if (account.museCodeConnected || account.hasMuseCodeAuth) {
+                        AssistChip(onClick = onRefreshOauth, label = { Text("Odśwież API") })
+                    }
+                    if (account.hasSession) {
+                        AssistChip(onClick = onCheck, label = { Text("Sprawdź") })
+                    }
+                    if (account.hasSession && (account.awaitingApproval || account.state == "awaiting_approval")) {
+                        AssistChip(
+                            onClick = onApproveDriveCheck,
+                            label = { Text("Zatwierdź Drive", color = AgentLbColors.HealthyGreen) },
+                        )
+                    }
                     if (account.enabled && account.hasSession) {
                         AssistChip(onClick = onSend, label = { Text("Wyślij") })
                     }
+                    AssistChip(onClick = onImportSession, label = { Text("Import sesji") })
                     AssistChip(
                         onClick = onStartLogin,
                         enabled = !isLoginBusy,
                         label = { Text(if (account.hasSession) "Odnów (noVNC)" else "Logowanie (noVNC)") },
                     )
+                    AssistChip(onClick = onRename, label = { Text("Zmień nazwę") })
+                    AssistChip(onClick = onEditEmail, label = { Text("E-mail") })
                     AssistChip(
                         onClick = onToggleEnabled,
                         label = {
@@ -767,7 +1061,6 @@ private fun MuseAccountCard(
                         onClick = onToggleAutoApprove,
                         label = { Text(if (account.autoApproveDriveTools) "Wył. Auto-GD" else "Wł. Auto-GD") },
                     )
-                    AssistChip(onClick = onEditEmail, label = { Text("E-mail") })
                     AssistChip(
                         onClick = { onSetTokenLimit(account.state != "token_limited") },
                         label = { Text(if (account.state == "token_limited") "Wyczyść limit" else "Zgłoś limit") },
@@ -784,11 +1077,11 @@ private fun MuseAccountCard(
 
 internal fun museStateBadge(account: MuseAccount): Pair<String, Color> = when {
     !account.enabled || account.state == "disabled" -> "Wyłączone" to AgentLbColors.TextMuted
-    account.state == "healthy" && account.hasSession -> "Zalogowane" to AgentLbColors.HealthyGreen
+    account.state == "healthy" && account.hasAnyAuth -> "Zalogowane" to AgentLbColors.HealthyGreen
     account.state == "awaiting_approval" || account.awaitingApproval -> "Zatwierdzenie" to AgentLbColors.WarningAmber
     account.state == "token_limited" -> "Limit tokenów" to AgentLbColors.WarningAmber
     account.state == "vpn_unavailable" -> "Brak VPN" to AgentLbColors.ErrorRed
-    account.state == "login_required" || !account.hasSession -> "Wymaga logowania" to AgentLbColors.ErrorRed
+    account.state == "login_required" || !account.hasAnyAuth -> "Wymaga logowania" to AgentLbColors.ErrorRed
     else -> "Błąd" to AgentLbColors.ErrorRed
 }
 
