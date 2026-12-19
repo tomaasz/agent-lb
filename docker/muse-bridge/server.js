@@ -1056,25 +1056,45 @@ function parseUsageSection(usageText, bars) {
   };
 }
 
+const SETTINGS_MODAL_CONTENT_RE = /\b(?:Usage|Użycie|Wykorzystanie|Zużycie|Connectors|Łączniki|Integrations|Integracje|General|Ogólne|Browser|Przeglądarka|Wallet|Portfel|Devices|Urządzenia)\b/i;
+
 async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false) {
-  return page.evaluate(({ limit, useTabPanel }) => {
-    const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
-    if (!d) return '';
-    const root = (useTabPanel && (
-      d.querySelector('[role="tabpanel"]:not([hidden]):not([aria-hidden="true"])')
-      || d.querySelector('[role="tabpanel"]')
-    )) || d;
-    const parts = [];
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let node;
-    while ((node = walker.nextNode())) {
-      const parent = node.parentElement;
-      if (parent && /^(SCRIPT|STYLE|NOSCRIPT|SVG)$/.test(parent.tagName)) continue;
-      const t = (node.nodeValue || '').trim();
-      if (t) parts.push(t);
+  return page.evaluate(({ limit, useTabPanel, modalReSource }) => {
+    const modalRe = new RegExp(modalReSource, 'i');
+    const extractText = (root) => {
+      const parts = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode())) {
+        const parent = node.parentElement;
+        if (parent && /^(SCRIPT|STYLE|NOSCRIPT|SVG)$/.test(parent.tagName)) continue;
+        const t = (node.nodeValue || '').trim();
+        if (t) parts.push(t);
+      }
+      return parts.join(' ').replace(/\s+/g, ' ').trim();
+    };
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width < 20 || r.height < 20) return false;
+      const st = window.getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+    });
+    if (dialogs.length === 0) return '';
+    // Prefer the last visible dialog matching actual Settings modal sections (never a small "Settings" menu popover)
+    let chosen = null;
+    for (let i = dialogs.length - 1; i >= 0; i -= 1) {
+      if (modalRe.test(extractText(dialogs[i]).slice(0, 800))) {
+        chosen = dialogs[i];
+        break;
+      }
     }
-    return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, limit);
-  }, { limit: maxLen, useTabPanel: preferTabPanel }).catch(() => '');
+    if (!chosen) chosen = dialogs[dialogs.length - 1];
+    const root = (useTabPanel && (
+      chosen.querySelector('[role="tabpanel"]:not([hidden]):not([aria-hidden="true"])')
+      || chosen.querySelector('[role="tabpanel"]')
+    )) || chosen;
+    return extractText(root).slice(0, limit);
+  }, { limit: maxLen, useTabPanel: preferTabPanel, modalReSource: SETTINGS_MODAL_CONTENT_RE.source }).catch(() => '');
 }
 
 const EXACT_SETTINGS_TRIGGER_SELECTORS = [
@@ -1088,16 +1108,40 @@ async function waitForVisibleLocator(loc, timeoutMs) {
   return loc.waitFor({ state: 'visible', timeout: timeoutMs }).then(() => true).catch(() => false);
 }
 
-async function isMuseSettingsDialogOpen(page, dlg) {
-  if (!(await dlg.isVisible().catch(() => false))) return false;
-  const txt = await readDialogSpacedText(page, 600);
-  return /\b(?:Settings|Ustawienia|Usage|Użycie|Wykorzystanie|Zużycie|Connectors|Łączniki|Integrations|Integracje|General|Ogólne|Account|Konto)\b/i.test(txt);
+async function findOpenSettingsDialog(page, timeoutMs = 0) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (true) {
+    const all = page.locator('[role="dialog"], [aria-modal="true"]');
+    const count = await all.count().catch(() => 0);
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const loc = all.nth(i);
+      if (!(await loc.isVisible().catch(() => false))) continue;
+      const txt = await loc.evaluate((el) => {
+        const parts = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const parent = node.parentElement;
+          if (parent && /^(SCRIPT|STYLE|NOSCRIPT|SVG)$/.test(parent.tagName)) continue;
+          const t = (node.nodeValue || '').trim();
+          if (t) parts.push(t);
+        }
+        return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 800);
+      }).catch(() => '');
+      if (SETTINGS_MODAL_CONTENT_RE.test(txt)) {
+        return loc;
+      }
+    }
+    if (Date.now() >= deadline) return null;
+    await page.waitForTimeout(250);
+  }
 }
 
-async function clickPopoverSettingsItem(page, dlg) {
-  if (await isMuseSettingsDialogOpen(page, dlg)) return true;
+async function clickPopoverSettingsItem(page) {
+  const alreadyOpen = await findOpenSettingsDialog(page, 0);
+  if (alreadyOpen) return alreadyOpen;
   const popoverMenuItem = page
-    .locator('[role="menu"] [role="menuitem"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"]')
+    .locator('[role="menu"] [role="menuitem"], [role="menu"] button, [role="dialog"] [role="menuitem"], [role="dialog"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"]')
     .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
     .last();
   let clicked = false;
@@ -1160,32 +1204,31 @@ async function clickPopoverSettingsItem(page, dlg) {
       }
     }
   }
-  if (!clicked) return false;
-  if (!(await waitForVisibleLocator(dlg, 4000))) return false;
-  return isMuseSettingsDialogOpen(page, dlg);
+  if (!clicked) return null;
+  return findOpenSettingsDialog(page, 4000);
 }
 
 async function openMuseSettingsDialog(page) {
-  const dlg = page.locator('[role="dialog"], [aria-modal="true"]').first();
-  if (await isMuseSettingsDialogOpen(page, dlg)) return dlg;
+  const existing = await findOpenSettingsDialog(page, 0);
+  if (existing) return existing;
 
   // Strategy 1: Exact Settings / Ustawienia trigger button (no broad Menu/More collisions)
   const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 3000);
   if (trigger) {
     await trigger.click({ timeout: 3000 }).catch(() => {});
     await page.waitForTimeout(700);
-    if (await clickPopoverSettingsItem(page, dlg)) return dlg;
+    const opened = await clickPopoverSettingsItem(page);
+    if (opened) return opened;
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(300);
   }
 
   // Strategy 2: Keyboard shortcut Control+, (zero risk of clicking unrelated UI buttons)
   await page.keyboard.press('Control+,').catch(() => {});
-  if (await waitForVisibleLocator(dlg, 2500)) {
-    if (await isMuseSettingsDialogOpen(page, dlg)) return dlg;
-    await page.keyboard.press('Escape').catch(() => {});
-    await page.waitForTimeout(300);
-  }
+  const viaShortcut = await findOpenSettingsDialog(page, 2500);
+  if (viaShortcut) return viaShortcut;
+  await page.keyboard.press('Escape').catch(() => {});
+  await page.waitForTimeout(300);
 
   // Strategy 3: Positional bottom-left nav rail `=` menu icon (Muse's updated sidebar UI)
   const bottomLeftBtn = await page.evaluate(() => {
@@ -1211,7 +1254,8 @@ async function openMuseSettingsDialog(page) {
   if (bottomLeftBtn) {
     await page.mouse.click(bottomLeftBtn.x, bottomLeftBtn.y).catch(() => {});
     await page.waitForTimeout(800);
-    if (await clickPopoverSettingsItem(page, dlg)) return dlg;
+    const opened = await clickPopoverSettingsItem(page);
+    if (opened) return opened;
     await page.keyboard.press('Escape').catch(() => {});
   }
 
@@ -1235,15 +1279,13 @@ async function scrapeUsageAndConnectors(page) {
       await page.waitForTimeout(900);
     }
     const rawText = await readDialogSpacedText(page, 2500);
-    const bars = await page.evaluate(() => {
-      const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
-      if (!d) return [];
-      return Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
+    const bars = await dlg.evaluate((d) => (
+      Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
         label: el.getAttribute('aria-label') || '',
         now: el.getAttribute('aria-valuenow'),
         max: el.getAttribute('aria-valuemax') || '100',
-      }));
-    }).catch(() => []);
+      }))
+    )).catch(() => []);
     const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/i);
     const uIdx = uMatch ? uMatch.index : -1;
     usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 800) : rawText.slice(0, 800), bars);
