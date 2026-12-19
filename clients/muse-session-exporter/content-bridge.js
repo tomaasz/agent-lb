@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.2.1';
+  const EXT_VERSION = '2.2.2';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
@@ -47,18 +47,35 @@
     return Boolean(m && isValidDecodedName(m[1]));
   }
 
-  // Only activate on genuine AgentLB dashboard pages with a real non-opaque origin.
+  // Only activate once per live extension runtime on genuine AgentLB dashboard pages.
+  if (window.__agentlbMuseBridgeActive === EXT_VERSION) return;
   if (!window.location || !window.location.origin || window.location.origin === 'null') return;
   if (!document.getElementById('museFleetSection')) return;
 
+  window.__agentlbMuseBridgeActive = EXT_VERSION;
+  const INSTANCE_ID = `${EXT_VERSION}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const pageOrigin = window.location.origin;
   document.documentElement.dataset.agentlbMuseExt = EXT_VERSION;
+  document.documentElement.dataset.agentlbMuseExtInstance = INSTANCE_ID;
   try {
     window.dispatchEvent(new CustomEvent('agentlb-muse-ext-ready', { detail: { version: EXT_VERSION } }));
   } catch { /* ignore */ }
 
+  function detachPageListener() {
+    if (typeof window.removeEventListener === 'function') {
+      window.removeEventListener('message', onPageMessage);
+    }
+  }
+
   // 1. Page -> Extension bridge (strictly same-window, same-origin, whitelisted actions).
-  window.addEventListener('message', (event) => {
+  function onPageMessage(event) {
+    if (
+      !chrome?.runtime?.id
+      || document.documentElement.dataset.agentlbMuseExtInstance !== INSTANCE_ID
+    ) {
+      detachPageListener();
+      return;
+    }
     if (event.source !== window || event.origin !== pageOrigin) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || data.channel !== REQ_CHANNEL) return;
@@ -75,21 +92,30 @@
     // Note: `self_update` intentionally forwards NO untrusted file/hash payload from window.postMessage;
     // background.js fetches `/agent-lb/api/muse/extension/bundle.json` directly from the authenticated AgentLB origin.
 
-    chrome.runtime.sendMessage(payload, (response) => {
-      const runtimeErr = chrome.runtime.lastError ? chrome.runtime.lastError.message : null;
-      const result = runtimeErr
-        ? { ok: false, error: runtimeErr }
-        : (response || { ok: false, error: 'no_response' });
-      window.postMessage(
-        {
-          channel: RES_CHANNEL,
-          reqId,
-          result,
-        },
-        pageOrigin,
-      );
-    });
-  });
+    try {
+      chrome.runtime.sendMessage(payload, (response) => {
+        const runtimeErr = chrome.runtime.lastError ? chrome.runtime.lastError.message : null;
+        if (runtimeErr && /context invalidated/i.test(runtimeErr)) {
+          detachPageListener();
+          return;
+        }
+        const result = runtimeErr
+          ? { ok: false, error: runtimeErr }
+          : (response || { ok: false, error: 'no_response' });
+        window.postMessage(
+          {
+            channel: RES_CHANNEL,
+            reqId,
+            result,
+          },
+          pageOrigin,
+        );
+      });
+    } catch {
+      detachPageListener();
+    }
+  }
+  window.addEventListener('message', onPageMessage);
 
   // 2. Extension popup/background -> Open AgentLB tab same-origin API proxy (strictly allowlisted Muse routes).
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

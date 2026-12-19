@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.2.1';
+const EXT_VERSION = '2.2.2';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -555,12 +555,50 @@ function sendToTabAsync(tabId, payload) {
   });
 }
 
+async function ensureBridgeOnTab(tabId) {
+  let pong = await sendToTabAsync(tabId, { type: 'AGENTLB_TAB_PING' });
+  if (pong && pong.ok && pong.origin) {
+    return { id: tabId, origin: pong.origin };
+  }
+  if (!chrome?.scripting?.executeScript) return null;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab || !isAllowedAgentLbUrl(tab.url)) return null;
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['content-bridge.js'],
+    });
+    pong = await sendToTabAsync(tabId, { type: 'AGENTLB_TAB_PING' });
+    if (pong && pong.ok && pong.origin) {
+      return { id: tabId, origin: pong.origin };
+    }
+  } catch { /* tab may not be ready or not an AgentLB dashboard */ }
+  return null;
+}
+
+async function reinjectAgentLbTabs() {
+  if (!chrome?.tabs?.query || !chrome?.scripting?.executeScript) return 0;
+  const tabs = await chrome.tabs.query({});
+  let injectedCount = 0;
+  for (const tab of tabs) {
+    if (!tab || !tab.id || !isAllowedAgentLbUrl(tab.url)) continue;
+    try {
+      const pong = await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_PING' });
+      if (pong && pong.ok && pong.version === EXT_VERSION) continue;
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content-bridge.js'],
+      });
+      injectedCount += 1;
+    } catch { /* ignore tabs that cannot be scripted */ }
+  }
+  return injectedCount;
+}
+
 async function findOpenAgentLbTabBg(preferredTabId) {
   if (preferredTabId) {
-    const pong = await sendToTabAsync(preferredTabId, { type: 'AGENTLB_TAB_PING' });
-    if (pong && pong.ok && pong.origin) {
-      return { id: preferredTabId, origin: pong.origin };
-    }
+    const hit = await ensureBridgeOnTab(preferredTabId);
+    if (hit) return hit;
   }
   const tabs = await chrome.tabs.query({});
   const candidates = tabs.filter((t) => Boolean(t && t.id && isAllowedAgentLbUrl(t.url)));
@@ -570,10 +608,8 @@ async function findOpenAgentLbTabBg(preferredTabId) {
     return aPref - bPref;
   });
   for (const tab of candidates) {
-    const pong = await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_PING' });
-    if (pong && pong.ok && pong.origin) {
-      return { id: tab.id, origin: pong.origin };
-    }
+    const hit = await ensureBridgeOnTab(tab.id);
+    if (hit) return hit;
   }
   return null;
 }
@@ -1679,3 +1715,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return false;
 });
+
+if (chrome.runtime?.onInstalled?.addListener) {
+  chrome.runtime.onInstalled.addListener(() => {
+    reinjectAgentLbTabs().catch(() => {});
+  });
+}
+
+if (chrome.runtime?.onStartup?.addListener) {
+  chrome.runtime.onStartup.addListener(() => {
+    reinjectAgentLbTabs().catch(() => {});
+  });
+}

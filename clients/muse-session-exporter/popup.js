@@ -1,4 +1,4 @@
-/* global chrome, document, navigator, AgentLbOnboardUtils */
+/* global chrome, document, window, navigator, AgentLbOnboardUtils */
 (function () {
   'use strict';
 
@@ -61,8 +61,9 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.2.1' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.2.2' };
   let latestServerExt = null;
+  let selfUpdateInFlight = false;
 
   function setStatus(text, kind) {
     elStatus.textContent = text || '';
@@ -79,13 +80,31 @@
 
   function sendBg(payload) {
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage(payload, (res) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
+      try {
+        if (!chrome?.runtime?.id) {
+          resolve({ ok: false, invalidated: true, error: 'Extension context invalidated.' });
           return;
         }
-        resolve(res || { ok: false, error: 'no_response' });
-      });
+        chrome.runtime.sendMessage(payload, (res) => {
+          if (chrome.runtime.lastError) {
+            const msg = chrome.runtime.lastError.message || 'runtime_error';
+            resolve({
+              ok: false,
+              invalidated: /context invalidated|message port closed/i.test(msg),
+              error: msg,
+            });
+            return;
+          }
+          resolve(res || { ok: false, error: 'no_response' });
+        });
+      } catch (err) {
+        const msg = err?.message || 'runtime_error';
+        resolve({
+          ok: false,
+          invalidated: /context invalidated/i.test(msg),
+          error: msg,
+        });
+      }
     });
   }
 
@@ -145,9 +164,23 @@
       return aPref - bPref;
     });
     for (const tab of candidates) {
-      const pong = await sendToTab(tab.id, { type: 'AGENTLB_TAB_PING' });
+      let pong = await sendToTab(tab.id, { type: 'AGENTLB_TAB_PING' });
       if (pong && pong.ok && pong.origin) {
         return { id: tab.id, origin: pong.origin };
+      }
+      // After an extension reload/update, existing AgentLB tabs have an orphaned content script;
+      // re-inject content-bridge.js automatically so no manual F5 is needed.
+      if (chrome?.scripting?.executeScript) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ['content-bridge.js'],
+          });
+          pong = await sendToTab(tab.id, { type: 'AGENTLB_TAB_PING' });
+          if (pong && pong.ok && pong.origin) {
+            return { id: tab.id, origin: pong.origin };
+          }
+        } catch { /* ignore tabs that are not AgentLB dashboard */ }
       }
     }
     return null;
@@ -432,7 +465,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.2.1';
+    const localVersion = nativeUpdaterState.version || '2.2.2';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -468,11 +501,14 @@
   }
 
   async function runOneClickSelfUpdate() {
+    if (selfUpdateInFlight) return;
     if (!nativeUpdaterState.installed) {
       openZipDownload();
       setStatus('Pobrano .zip. Aby włączyć automatyczną aktualizację 1-klik, uruchom raz instalator z sekcji „Auto-aktualizacja 1-klik”.', 'ok');
       return;
     }
+    selfUpdateInFlight = true;
+    let reloadingNow = false;
     btnUpdateNow.disabled = true;
     btnCheckUpdate.disabled = true;
     setStatus('Pobieranie i weryfikacja paczki (SHA-256) z AgentLB…', '');
@@ -483,16 +519,34 @@
         serverUrl: elServer.value.trim().replace(/\/+$/, ''),
         apiKey: elKey.value.trim(),
       });
+      if (upd && upd.invalidated) {
+        reloadingNow = true;
+        setStatus('Wtyczka została już przeładowana — zamykam okienko, otwórz ikonę ponownie.', 'ok');
+        setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 600);
+        return;
+      }
       if (!upd || !upd.ok) {
         setStatus(`Błąd aktualizacji: ${(upd && upd.error) || 'native_update_failed'}`, 'err');
         return;
       }
+      reloadingNow = true;
+      elUpdateBanner.style.display = 'none';
       setStatus(`Zaktualizowano ${upd.updatedCount} plików do v${upd.version} — przeładowuję wtyczkę…`, 'ok');
+      setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 550);
     } catch (err) {
+      if (/context invalidated/i.test(String(err?.message || ''))) {
+        reloadingNow = true;
+        setStatus('Wtyczka została już przeładowana — zamykam okienko, otwórz ikonę ponownie.', 'ok');
+        setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 600);
+        return;
+      }
       setStatus(`Błąd aktualizacji: ${err.message}`, 'err');
     } finally {
-      btnUpdateNow.disabled = false;
-      btnCheckUpdate.disabled = false;
+      if (!reloadingNow) {
+        selfUpdateInFlight = false;
+        btnUpdateNow.disabled = false;
+        btnCheckUpdate.disabled = false;
+      }
     }
   }
 
@@ -752,6 +806,7 @@
   btnReloadExt.addEventListener('click', async () => {
     setStatus('Przeładowywanie wtyczki…', '');
     await sendBg({ type: 'AGENTLB_MUSE_RELOAD' });
+    setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 250);
   });
   btnCheckUpdate.addEventListener('click', async () => {
     setStatus('Sprawdzanie aktualizacji na serwerze AgentLB…', '');

@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.2.1 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.2.2 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.2.1');
+  assert.equal(manifest.version, '2.2.2');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -502,4 +502,126 @@ test('tmail tab-scoped client runs same-origin fetch in background https://tmail
     /CAPTCHA\/Cloudflare/i,
   );
   assert.equal(inPageFetches.length, fetchCountBefore);
+});
+
+test('content-bridge detaches superseded/orphaned instances cleanly and avoids duplicate registration', () => {
+  const src = fs.readFileSync(path.join(EXT_DIR, 'content-bridge.js'), 'utf8');
+  const sharedDataset = {};
+  const sharedListeners = [];
+  const posted = [];
+
+  function mountBridge(runtimeId, sendMessageImpl) {
+    const win = {
+      location: { origin: 'https://agentlb.gotova.pl' },
+      addEventListener(type, fn) { if (type === 'message') sharedListeners.push(fn); },
+      removeEventListener(type, fn) {
+        if (type !== 'message') return;
+        const idx = sharedListeners.indexOf(fn);
+        if (idx >= 0) sharedListeners.splice(idx, 1);
+      },
+      dispatchEvent() {},
+      postMessage(msg) { posted.push(msg); },
+    };
+    const sandbox = {
+      window: win,
+      document: {
+        getElementById: (id) => (id === 'museFleetSection' ? {} : null),
+        documentElement: { dataset: sharedDataset },
+      },
+      CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      chrome: {
+        runtime: {
+          id: runtimeId,
+          sendMessage: sendMessageImpl,
+          onMessage: { addListener() {} },
+        },
+      },
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+      decodeURIComponent,
+    };
+    vm.runInNewContext(src, sandbox, { filename: 'content-bridge.js' });
+    // Re-running in the SAME isolated world must be a no-op
+    vm.runInNewContext(src, sandbox, { filename: 'content-bridge.js' });
+    return win;
+  }
+
+  let oldCalls = 0;
+  let newCalls = 0;
+  const oldWin = mountBridge('ext-1', () => { oldCalls += 1; });
+  assert.equal(sharedListeners.length, 1);
+
+  const newWin = mountBridge('ext-1', (_payload, cb) => {
+    newCalls += 1;
+    cb({ ok: true, version: '2.2.2' });
+  });
+  assert.equal(sharedListeners.length, 2);
+
+  // Dispatching a page message should cause old instance to self-detach without calling sendMessage,
+  // while the new instance answers cleanly.
+  const snapshot = [...sharedListeners];
+  for (const fn of snapshot) {
+    const srcWin = fn === snapshot[0] ? oldWin : newWin;
+    fn({
+      source: srcWin,
+      origin: 'https://agentlb.gotova.pl',
+      data: { channel: 'agentlb-muse-ext-req', reqId: 'r1', action: 'ping' },
+    });
+  }
+  assert.equal(oldCalls, 0);
+  assert.equal(newCalls, 1);
+  assert.equal(sharedListeners.length, 1);
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].result.ok, true);
+});
+
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.2.2 bridge', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const start = bgSrc.indexOf('const EXT_VERSION =');
+  const allowEnd = bgSrc.indexOf('function isAllowedSender(');
+  const helpersStart = bgSrc.indexOf('function sendToTabAsync(');
+  const helpersEnd = bgSrc.indexOf('async function agentLbApiBg(');
+  assert.ok(start >= 0 && allowEnd > start && helpersStart > allowEnd && helpersEnd > helpersStart);
+
+  const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
+  const injectedTabs = [];
+  const pingResponses = {
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.2.2' },
+    2: null, // orphaned old content script on AgentLB tab -> needs re-injection
+  };
+
+  const sandbox = {
+    URL,
+    Set,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Promise,
+    chrome: {
+      runtime: { lastError: null },
+      tabs: {
+        query: async () => [
+          { id: 1, url: 'https://agentlb.gotova.pl/' },
+          { id: 2, url: 'https://agentlb.gotova.pl/#muse' },
+          { id: 3, url: 'https://evil.example/' },
+        ],
+        get: async (id) => ({ id, url: id === 2 ? 'https://agentlb.gotova.pl/#muse' : 'https://evil.example/' }),
+        sendMessage: (tabId, _msg, cb) => {
+          cb(pingResponses[tabId] || { ok: false, error: 'no_receiver' });
+        },
+      },
+      scripting: {
+        executeScript: async ({ target, files }) => {
+          injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.2.2' };
+          return [];
+        },
+      },
+    },
+  };
+
+  vm.runInNewContext(`${snippet}\nthis.__reinject = reinjectAgentLbTabs;`, sandbox);
+  const count = await sandbox.__reinject();
+  assert.equal(count, 1);
+  assert.deepEqual(injectedTabs, [{ tabId: 2, files: ['content-bridge.js'] }]);
 });
