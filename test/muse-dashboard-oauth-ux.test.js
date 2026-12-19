@@ -51,6 +51,10 @@ function createMockElement(tagName) {
       const fns = listeners.get("click") || [];
       for (const fn of fns) fn();
     },
+    dispatchEvent(ev) {
+      const fns = listeners.get(ev) || [];
+      for (const fn of fns) fn();
+    },
     querySelector() { return null; },
     scrollIntoView() {},
   };
@@ -569,4 +573,28 @@ test("Dashboard extension bridge renders Open in tab & Save from browser buttons
   for (const pat of [...(manifest.host_permissions || []), ...(manifest.content_scripts?.[0]?.matches || [])]) {
     assert.equal(/https?:\/\/[^/]+\*[^/]*\//.test(pat), false, `invalid mid-host wildcard in MV3 match pattern: ${pat}`);
   }
+
+  // Compact card UX: primary row holds only Open in tab, Save from browser, Check limits/GD + collapsed More drawer;
+  // API OAuth, noVNC, Import JSON, Rename, Delete, Set password live inside <details class="muse-more-menu">.
+  const actionsBox = collectNodes(nodesById.listMuse, (n) => n.classList.contains("muse-card-actions"))[0];
+  assert.ok(actionsBox);
+  const directBtns = actionsBox.children.filter((c) => c.tagName === "BUTTON").map((c) => c.textContent);
+  assert.deepEqual(directBtns, ["Otwórz w karcie", "Zapisz z przeglądarki", "Sprawdź limity/GD"]);
+
+  const moreDrawer = actionsBox.children.find((c) => c.tagName === "DETAILS" && c.className === "muse-more-menu");
+  assert.ok(moreDrawer, "expected <details class=\"muse-more-menu\"> drawer");
+  assert.equal(Boolean(moreDrawer.open), false, "More drawer should be collapsed by default");
+  const drawerBtns = collectNodes(moreDrawer, (n) => n.tagName === "BUTTON").map((n) => n.textContent);
+  for (const hiddenLabel of ["API OAuth (Muse Code)", "Odnów sesję (noVNC)", "Import sesji", "Wyślij prompt", "Zmień nazwę", "Ustaw hasło", "Usuń"]) {
+    assert.equal(drawerBtns.includes(hiddenLabel), true, `expected "${hiddenLabel}" inside More drawer`);
+  }
+
+  // Opening the More drawer persists across periodic loadMuseFleet() re-renders
+  moreDrawer.open = true;
+  moreDrawer.dispatchEvent("toggle");
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+  const reRenderedDrawer = collectNodes(nodesById.listMuse, (n) => n.tagName === "DETAILS" && n.className === "muse-more-menu")[0];
+  assert.ok(reRenderedDrawer);
+  assert.equal(reRenderedDrawer.open, true, "More drawer open state should survive fleet refresh");
 });
