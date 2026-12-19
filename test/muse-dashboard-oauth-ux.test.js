@@ -690,3 +690,39 @@ test("Muse fleet sorts muse-N accounts numerically (#1, #4, #10) while keeping c
   const headings = collectNodes(nodesById.listMuse, (n) => n.tagName === "STRONG").map((n) => n.textContent);
   assert.deepEqual(headings, ["#1", "#4", "#10", "jan@example.com"]);
 });
+
+test("Muse header renders busy status pill during akta-trans check while keeping manual priority buttons clickable", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url) => {
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          bridgeBusy: true,
+          bridgeBusyOp: "check",
+          bridgeBusyAccount: "muse-5",
+          bridgeBusySource: "client-key",
+          regions: { direct: { ok: true, mode: "direct", country: "PL", label: "Direct" } },
+          accounts: [
+            { name: "muse-5", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+            { name: "muse-6", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const busyPill = collectNodes(nodesById.museVpnPills, (n) => n.id === "museBridgeBusyPill")[0];
+  assert.ok(busyPill, "expected header busy status pill");
+  assert.equal(busyPill.textContent, "⏳ Sprawdzanie: #5 (akta-trans)");
+
+  // Manual buttons stay clickable when only background akta-trans check is active (so admin can claim priority)
+  const driveBtns = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Sprawdź konto GD");
+  assert.equal(driveBtns.length, 2);
+  assert.equal(driveBtns.every((b) => b.disabled === false), true);
+});

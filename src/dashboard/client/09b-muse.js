@@ -345,13 +345,47 @@ var museFleetModule = (function () {
     });
   }
 
-  function isMuseBridgeBusy(data) {
+  function isManualMuseCheckRunning(data) {
     return Boolean(
       checkingAll
       || Object.keys(checkingAccounts).length > 0
       || Object.keys(checkingDriveAccounts).length > 0
-      || (data && data.bridgeBusy)
+      || (data && data.bridgeBusy && (!data.bridgeBusySource || data.bridgeBusySource === 'manual'))
     );
+  }
+
+  function isAutoMuseCheckRunning(data) {
+    return Boolean(
+      !isManualMuseCheckRunning(data)
+      && data
+      && data.bridgeBusy
+      && (data.bridgeBusySource === 'client-key' || data.bridgeBusySource === 'periodic')
+    );
+  }
+
+  function formatBusyPillText(data) {
+    var op = (data && data.bridgeBusyOp) || null;
+    var acct = (data && data.bridgeBusyAccount) || null;
+    if (!op) {
+      if (checkingAll) op = 'check-all';
+      else if (Object.keys(checkingDriveAccounts).length > 0) {
+        op = 'check-drive';
+        acct = Object.keys(checkingDriveAccounts)[0];
+      } else if (Object.keys(checkingAccounts).length > 0) {
+        op = 'check';
+        acct = Object.keys(checkingAccounts)[0];
+      }
+    }
+    var opLabel = op === 'check-drive'
+      ? t('museBusyOpDrive')
+      : (op === 'check-all'
+        ? t('museBusyOpAll')
+        : (op === 'periodic-check' ? t('museBusyOpBg') : t('museBusyOpCheck')));
+    var target = acct ? (': ' + formatMuseDisplayName({ name: acct })) : '';
+    var extras = [];
+    if (data && data.bridgeBusySource === 'client-key') extras.push('akta-trans');
+    if (data && data.bridgeManualQueued) extras.push(t('museBusyManualQueued'));
+    return '⏳ ' + opLabel + target + (extras.length ? (' (' + extras.join(' · ') + ')') : '');
   }
 
   function renderMusePayload(data) {
@@ -362,11 +396,15 @@ var museFleetModule = (function () {
     var countEl = byId('countMuse');
     if (!sec || !listEl || !pillsEl) return;
 
-    var bridgeBusyNow = isMuseBridgeBusy(data);
+    var manualBusyNow = isManualMuseCheckRunning(data);
+    var autoBusyNow = isAutoMuseCheckRunning(data);
+    var anyBusyNow = manualBusyNow || autoBusyNow;
     var btnCheckAllTop = byId('btnMuseCheckAll');
     if (btnCheckAllTop) {
-      btnCheckAllTop.disabled = bridgeBusyNow;
-      btnCheckAllTop.title = bridgeBusyNow ? t('museBridgeBusyHint') : '';
+      btnCheckAllTop.disabled = manualBusyNow;
+      btnCheckAllTop.title = manualBusyNow
+        ? t('museBridgeBusyHint')
+        : (autoBusyNow ? t('museBridgeAutoPriorityHint') : '');
       var topLbl = btnCheckAllTop.querySelector('.btn-label');
       if (topLbl) {
         var fleetCheckingNow = checkingAll || Boolean(data && data.bridgeBusyOp === 'check-all');
@@ -396,6 +434,11 @@ var museFleetModule = (function () {
       var pill = el('span', 'badge ' + (ok ? 'badge-ok' : 'badge-bad'), (r.label || rid) + ': ' + statusTxt);
       pillsEl.appendChild(pill);
     });
+    if (anyBusyNow) {
+      var busyPill = el('span', 'badge badge-warn', formatBusyPillText(data));
+      busyPill.id = 'museBridgeBusyPill';
+      pillsEl.appendChild(busyPill);
+    }
 
     clearEl(listEl);
     if (accounts.length === 0) {
@@ -796,10 +839,11 @@ var museFleetModule = (function () {
             || Boolean(data && data.bridgeBusy && data.bridgeBusyAccount === acc.name && (data.bridgeBusyOp === 'check' || data.bridgeBusyOp === 'check-all' || data.bridgeBusyOp === 'periodic-check'));
           var btnCheck = el('button', 'btn btn-xs', isCheckingThis ? t('museCheckingBtn') : t('museCheckBtn'));
           btnCheck.type = 'button';
-          btnCheck.disabled = bridgeBusyNow;
-          if (bridgeBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeBusyHint');
+          btnCheck.disabled = manualBusyNow || isCheckingThis;
+          if (manualBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeBusyHint');
+          else if (autoBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeAutoPriorityHint');
           btnCheck.addEventListener('click', function () {
-            if (isMuseBridgeBusy(lastMuseData)) {
+            if (isManualMuseCheckRunning(lastMuseData)) {
               notifyMuse(t('museBridgeBusyErr'), true);
               return;
             }
@@ -994,10 +1038,11 @@ var museFleetModule = (function () {
             || Boolean(data && data.bridgeBusy && data.bridgeBusyOp === 'check-drive' && data.bridgeBusyAccount === acc.name);
           var btnCheckDrive = el('button', 'btn btn-xs', isCheckingDriveThis ? t('museCheckingDriveBtn') : t('museCheckDriveBtn'));
           btnCheckDrive.type = 'button';
-          btnCheckDrive.disabled = bridgeBusyNow;
-          if (bridgeBusyNow && !isCheckingDriveThis) btnCheckDrive.title = t('museBridgeBusyHint');
+          btnCheckDrive.disabled = manualBusyNow;
+          if (manualBusyNow && !isCheckingDriveThis) btnCheckDrive.title = t('museBridgeBusyHint');
+          else if (autoBusyNow) btnCheckDrive.title = t('museBridgeAutoPriorityHint');
           btnCheckDrive.addEventListener('click', function () {
-            if (isMuseBridgeBusy(lastMuseData)) {
+            if (isManualMuseCheckRunning(lastMuseData)) {
               notifyMuse(t('museBridgeBusyErr'), true);
               return;
             }
@@ -1304,7 +1349,7 @@ var museFleetModule = (function () {
     var btnCheckAll = byId('btnMuseCheckAll');
     if (btnCheckAll) {
       btnCheckAll.addEventListener('click', function () {
-        if (isMuseBridgeBusy(lastMuseData)) {
+        if (isManualMuseCheckRunning(lastMuseData)) {
           notifyMuse(t('museBridgeBusyErr'), true);
           return;
         }

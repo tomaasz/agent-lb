@@ -148,18 +148,23 @@ export function createMuseControlHandler({
   const oauthFlows = new Map();
   /** Track active async control operations (probe, login-session start, oauth start) per account to prevent rename races. @type {Map<string, number>} */
   const pendingAccountOps = new Map();
-  /** Single-slot bridge guard for interactive/periodic Muse check & check-drive ops to avoid 120s Chromium queue pile-ups. @type {{ token: symbol, op: string, account: string | null, startedAt: number } | null} */
+  /** Single-slot bridge guard for interactive/periodic Muse check & check-drive ops to avoid 120s Chromium queue pile-ups. @type {{ token: symbol, op: string, account: string | null, source: 'manual' | 'client-key' | 'periodic', startedAt: number } | null} */
   let activeBridgeOp = null;
+  /** At most one manual dashboard op waiting to take priority right after an automated client-key/periodic probe finishes. @type {{ op: string, account: string | null, wake: () => void } | null} */
+  let manualPriorityWaiter = null;
+  const MANUAL_PRIORITY_WAIT_MS = 90_000;
 
   /**
    * @param {string} op
    * @param {string | null} [account]
+   * @param {'manual' | 'client-key' | 'periodic'} [source]
    * @returns {symbol | null}
    */
-  function acquireBridgeOp(op, account = null) {
+  function acquireBridgeOp(op, account = null, source = 'manual') {
     if (activeBridgeOp) return null;
+    if (source !== 'manual' && manualPriorityWaiter) return null;
     const token = Symbol(op);
-    activeBridgeOp = { token, op, account, startedAt: now() };
+    activeBridgeOp = { token, op, account, source, startedAt: now() };
     return token;
   }
 
@@ -167,15 +172,81 @@ export function createMuseControlHandler({
   function releaseBridgeOp(token) {
     if (token && activeBridgeOp && activeBridgeOp.token === token) {
       activeBridgeOp = null;
+      if (manualPriorityWaiter) {
+        const w = manualPriorityWaiter;
+        w.wake();
+      }
     }
+  }
+
+  /**
+   * Acquire the single bridge slot for a manual admin/operator click.
+   * - Fails fast (null -> 409) if another manual op is already running or queued.
+   * - If only an automated `client-key` (`akta-trans`) or `periodic` probe is currently running,
+   *   reserves next priority (causing subsequent automated probes to yield 409) and waits for the
+   *   single active automated probe to finish.
+   *
+   * @param {string} op
+   * @param {string | null} [account]
+   * @param {import('node:http').ServerResponse | null} [res]
+   * @returns {Promise<symbol | null>}
+   */
+  async function acquireManualBridgeOp(op, account = null, res = null) {
+    if (manualPriorityWaiter) return null;
+    if (!activeBridgeOp) return acquireBridgeOp(op, account, 'manual');
+    if (activeBridgeOp.source === 'manual') return null;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let timer = null;
+
+      const onResClose = () => {
+        if (!res || !res.writableEnded) finish(null);
+      };
+
+      /** @param {symbol | null} token */
+      const finish = (token) => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (res && typeof res.off === 'function') {
+          res.off('close', onResClose);
+        }
+        if (manualPriorityWaiter && manualPriorityWaiter.wake === wake) {
+          manualPriorityWaiter = null;
+        }
+        resolve(token);
+      };
+
+      const wake = () => {
+        if (settled) return;
+        if (!activeBridgeOp) {
+          const tok = Symbol(op);
+          activeBridgeOp = { token: tok, op, account, source: 'manual', startedAt: now() };
+          finish(tok);
+        }
+      };
+
+      manualPriorityWaiter = { op, account, wake };
+      timer = setTimeout(() => finish(null), MANUAL_PRIORITY_WAIT_MS);
+      timer.unref?.();
+      if (res && typeof res.on === 'function') {
+        res.on('close', onResClose);
+      }
+    });
   }
 
   function buildBridgeBusyBody() {
     return {
       ok: false,
       error: 'muse_bridge_busy',
-      busyOp: activeBridgeOp?.op || null,
-      busyAccount: activeBridgeOp?.account || null,
+      busyOp: activeBridgeOp?.op || manualPriorityWaiter?.op || null,
+      busyAccount: activeBridgeOp?.account || manualPriorityWaiter?.account || null,
+      busySource: manualPriorityWaiter ? 'manual' : (activeBridgeOp?.source || null),
     };
   }
 
@@ -599,9 +670,11 @@ export function createMuseControlHandler({
         transport: cfg?.transport || 'browser-bridge',
         defaultRegion: cfg?.defaultRegion || 'us-east',
         regions: vpnSnapshot,
-        bridgeBusy: Boolean(activeBridgeOp),
-        bridgeBusyOp: activeBridgeOp?.op || null,
-        bridgeBusyAccount: activeBridgeOp?.account || null,
+        bridgeBusy: Boolean(activeBridgeOp || manualPriorityWaiter),
+        bridgeBusyOp: activeBridgeOp?.op || manualPriorityWaiter?.op || null,
+        bridgeBusyAccount: activeBridgeOp?.account || manualPriorityWaiter?.account || null,
+        bridgeBusySource: manualPriorityWaiter ? 'manual' : (activeBridgeOp?.source || null),
+        bridgeManualQueued: Boolean(manualPriorityWaiter),
         summary: store ? store.getReadOnlySummary(vpnSnapshot) : { total: 0, enabled: 0, healthy: 0, tokenLimited: 0, loginRequired: 0, vpnUnavailable: 0, vpnTotalRegions: 0, vpnHealthyRegions: 0 },
         accounts,
       };
@@ -1298,9 +1371,11 @@ export function createMuseControlHandler({
         sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
         return true;
       }
-      const opToken = acquireBridgeOp('check', name);
+      const opToken = isClientKeyCaller
+        ? acquireBridgeOp('check', name, 'client-key')
+        : await acquireManualBridgeOp('check', name, res);
       if (!opToken) {
-        sendJson(res, 409, buildBridgeBusyBody());
+        if (!res.writableEnded) sendJson(res, 409, buildBridgeBusyBody());
         return true;
       }
       try {
@@ -1331,9 +1406,9 @@ export function createMuseControlHandler({
         sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
         return true;
       }
-      const opToken = acquireBridgeOp('check-drive', name);
+      const opToken = await acquireManualBridgeOp('check-drive', name, res);
       if (!opToken) {
-        sendJson(res, 409, buildBridgeBusyBody());
+        if (!res.writableEnded) sendJson(res, 409, buildBridgeBusyBody());
         return true;
       }
       try {
@@ -1376,9 +1451,9 @@ export function createMuseControlHandler({
         sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session probe' });
         return true;
       }
-      const opToken = acquireBridgeOp('check-all', null);
+      const opToken = await acquireManualBridgeOp('check-all', null, res);
       if (!opToken) {
-        sendJson(res, 409, buildBridgeBusyBody());
+        if (!res.writableEnded) sendJson(res, 409, buildBridgeBusyBody());
         return true;
       }
       try {
@@ -1588,10 +1663,10 @@ export function createMuseControlHandler({
     pruneExpiredLoginSessions();
     return loginSessions.size > 0;
   };
-  handleMuseControl.isBridgeBusy = () => Boolean(activeBridgeOp);
+  handleMuseControl.isBridgeBusy = () => Boolean(activeBridgeOp || manualPriorityWaiter);
   handleMuseControl.probeAccount = async (name, opts = {}) => {
     if (opts && opts.isPeriodic) {
-      const opToken = acquireBridgeOp('periodic-check', name);
+      const opToken = acquireBridgeOp('periodic-check', name, 'periodic');
       if (!opToken) {
         return { status: 409, body: buildBridgeBusyBody() };
       }

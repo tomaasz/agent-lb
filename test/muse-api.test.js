@@ -904,4 +904,91 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       await env.close();
     }
   });
+
+  it('gives manual admin check-drive priority right after an in-flight client-key (akta-trans) check while blocking further automated checks', async () => {
+    const env = await startTestServer();
+    try {
+      let releaseClientCheck;
+      let clientEntered;
+      const enteredPromise = new Promise((resolve) => { clientEntered = resolve; });
+      const gatePromise = new Promise((resolve) => { releaseClientCheck = resolve; });
+
+      env.setNextCheck(({ vpn }) => {
+        clientEntered();
+        return gatePromise.then(() => ({
+          state: 'healthy',
+          detail: 'ok',
+          tokenLimited: false,
+          tokenLimitResetAt: null,
+          tokenLimitReason: null,
+          awaitingApproval: false,
+          approvalType: null,
+          approvalPrompt: null,
+          usage: { plan: 'Free plan', weeklyUsedPct: 30, weeklyResetsText: 'Dec 24', additionalUsedPct: 0, additionalRemainingText: '4B tokens left', additionalNeverExpires: true },
+          connectors: { googleDriveConnected: true, connectedApps: ['Google Drive'] },
+          egressIp: vpn.ip,
+          egressCountry: vpn.country,
+        }));
+      });
+
+      const clientCheckPromise = fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      await enteredPromise;
+
+      const snapAuto = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'master-admin-key-123456' },
+      }).then((r) => r.json());
+      assert.equal(snapAuto.bridgeBusy, true);
+      assert.equal(snapAuto.bridgeBusySource, 'client-key');
+      assert.equal(snapAuto.bridgeBusyAccount, 'muse-1');
+
+      // Manual admin check-drive queues for priority instead of failing with 409
+      const manualDrivePromise = fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check-drive`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      // Give the event loop a tick so manualDrivePromise registers as manualPriorityWaiter
+      await new Promise((r) => setTimeout(r, 30));
+
+      const snapQueued = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'master-admin-key-123456' },
+      }).then((r) => r.json());
+      assert.equal(snapQueued.bridgeBusy, true);
+      assert.equal(snapQueued.bridgeManualQueued, true);
+      assert.equal(snapQueued.bridgeBusySource, 'manual');
+
+      // A second manual request or another client-key check gets 409 immediately
+      const rSecondManual = await fetch(`${env.baseUrl}/api/muse/check-all`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rSecondManual.status, 409);
+
+      const rSecondClient = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rSecondClient.status, 409);
+
+      // Release the client-key check -> manual check-drive immediately takes the slot and succeeds with 200
+      releaseClientCheck();
+      const [clientRes, manualRes] = await Promise.all([clientCheckPromise, manualDrivePromise]);
+      assert.equal(clientRes.status, 200);
+      assert.equal(manualRes.status, 200);
+
+      const snapDone = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'master-admin-key-123456' },
+      }).then((r) => r.json());
+      assert.equal(snapDone.bridgeBusy, false);
+      assert.equal(snapDone.bridgeManualQueued, false);
+    } finally {
+      await env.close();
+    }
+  });
 });
