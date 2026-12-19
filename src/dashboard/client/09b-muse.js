@@ -1,4 +1,4 @@
-/* global apiCall:readonly, dashboardAuthed:readonly, el:readonly, loadTestModels:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
+/* global apiCall:readonly, copyToClipboard:readonly, dashboardAuthed:readonly, el:readonly, loadTestModels:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
 /* exported loadMuseFleet */
 var museFleetModule = (function () {
   var activeGuided = null;
@@ -11,6 +11,49 @@ var museFleetModule = (function () {
   var guidedStatusText = null;
   var guidedStatusIsError = false;
   var lastMuseData = null;
+
+  function notifyMuse(msg, isError) {
+    if (typeof note === 'function') note(isError ? 'error' : 'ok', msg);
+  }
+
+  function safeMetaAuthUrl(raw) {
+    try {
+      var parsed = new URL(String(raw || ''));
+      var host = parsed.hostname.toLowerCase();
+      if (parsed.protocol === 'https:' && (host === 'auth.meta.com' || host.endsWith('.meta.com'))) {
+        return parsed.href;
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  function copyMuseText(text, label) {
+    if (!text) return;
+    if (typeof copyToClipboard === 'function') {
+      copyToClipboard(text, label);
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        notifyMuse((label || 'Text') + ' copied');
+      }).catch(function () {});
+    }
+  }
+
+  function cancelActiveOauth() {
+    var cur = activeOauth;
+    stopOauthPolling();
+    activeOauth = null;
+    guidedStatusText = null;
+    guidedStatusIsError = false;
+    renderLoginBanner();
+    if (lastMuseData) renderMusePayload(lastMuseData);
+    if (cur) {
+      apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/oauth/cancel', 'POST', {
+        flowId: cur.flowId,
+      }).catch(function () {});
+    }
+  }
 
   function stopOauthPolling() {
     if (oauthPollTimer) {
@@ -39,7 +82,7 @@ var museFleetModule = (function () {
           loadMuseFleet();
           if (typeof loadTestModels === 'function') loadTestModels(true);
           var modelsSuffix = r.models && r.models.length ? (' (' + t('museModelsCount').replace('{n}', String(r.models.length)) + ')') : '';
-          note(t('museOauthConnected').replace('{name}', accName) + modelsSuffix);
+          notifyMuse(t('museOauthConnected').replace('{name}', accName) + modelsSuffix);
           return;
         }
         if (r && r.status === 'pending') {
@@ -60,7 +103,7 @@ var museFleetModule = (function () {
         guidedStatusIsError = true;
         renderLoginBanner();
         if (lastMuseData) renderMusePayload(lastMuseData);
-        note(guidedStatusText, true);
+        notifyMuse(guidedStatusText, true);
       }).catch(function () {
         if (!activeOauth || activeOauth.flowId !== flow.flowId) return;
         flow.intervalSec = Math.min(15, (Number(flow.intervalSec) || 5) + 2);
@@ -91,11 +134,15 @@ var museFleetModule = (function () {
       var oInfo = el('span', '', activeOauth.account + ' · Muse Code OAuth · ' + t('museOauthCodeLabel') + ': ');
       banner.appendChild(oInfo);
       banner.appendChild(el('strong', 'badge badge-ok', activeOauth.userCode || ''));
-      var safeOauthHref = null;
-      try {
-        var ou = new URL(String(activeOauth.verificationUriComplete || activeOauth.verificationUri || ''));
-        if (ou.protocol === 'https:') safeOauthHref = ou.href;
-      } catch { /* ignore */ }
+      if (activeOauth.userCode) {
+        var btnCopyCode = el('button', 'btn btn-xs', t('museOauthCopyCode'));
+        btnCopyCode.type = 'button';
+        btnCopyCode.addEventListener('click', function () {
+          copyMuseText(activeOauth.userCode, t('museOauthCodeLabel'));
+        });
+        banner.appendChild(btnCopyCode);
+      }
+      var safeOauthHref = safeMetaAuthUrl(activeOauth.verificationUriComplete || activeOauth.verificationUri);
       if (safeOauthHref) {
         var oLink = document.createElement('a');
         oLink.href = safeOauthHref;
@@ -104,23 +151,18 @@ var museFleetModule = (function () {
         oLink.className = 'btn btn-xs btn-accent';
         oLink.textContent = t('museOauthOpenLink');
         banner.appendChild(oLink);
+
+        var btnCopyLink = el('button', 'btn btn-xs', t('museOauthCopyLink'));
+        btnCopyLink.type = 'button';
+        btnCopyLink.addEventListener('click', function () {
+          copyMuseText(safeOauthHref, 'auth.meta.com');
+        });
+        banner.appendChild(btnCopyLink);
       }
       banner.appendChild(el('span', 'col-hint', t('museOauthWaiting')));
-      var btnOauthCancel = el('button', 'btn btn-xs', t('museLoginCancel'));
+      var btnOauthCancel = el('button', 'btn btn-xs', t('museOauthCancelBtn'));
       btnOauthCancel.type = 'button';
-      btnOauthCancel.addEventListener('click', function () {
-        var cur = activeOauth;
-        stopOauthPolling();
-        activeOauth = null;
-        guidedStatusText = null;
-        renderLoginBanner();
-        if (lastMuseData) renderMusePayload(lastMuseData);
-        if (cur) {
-          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(cur.account) + '/oauth/cancel', 'POST', {
-            flowId: cur.flowId,
-          }).catch(function () {});
-        }
-      });
+      btnOauthCancel.addEventListener('click', cancelActiveOauth);
       banner.appendChild(btnOauthCancel);
       return;
     }
@@ -160,10 +202,10 @@ var museFleetModule = (function () {
           guidedStatusText = null;
           renderLoginBanner();
           loadMuseFleet();
-          note('Muse session saved');
+          notifyMuse('Muse session saved');
         } else {
           btnDone.disabled = false;
-          note((r && r.error) || 'Failed to save Muse session', true);
+          notifyMuse((r && r.error) || 'Failed to save Muse session', true);
         }
       });
     });
@@ -296,15 +338,22 @@ var museFleetModule = (function () {
         card.appendChild(el('div', 'muse-account-email is-unset', t('museEmailLabel') + ': ' + t('museEmailUnset')));
       }
 
-      var sessLine;
       if (acc.hasSession) {
         var ts = fmtTime(acc.sessionUpdatedAt);
-        var sentPart = acc.sendCount > 0 ? ' · wysłane: ' + acc.sendCount : '';
-        sessLine = el('div', 'col-hint muse-session-ok', '✓ ' + t('museSessionSaved') + (ts ? ' (' + ts + ')' : '') + sentPart);
-      } else {
-        sessLine = el('div', 'col-hint muse-session-missing', '✗ ' + t('museSessionMissing'));
+        var sentPart = acc.sendCount > 0 ? ' · ' + t('museSentCount').replace('{n}', String(acc.sendCount)) : '';
+        card.appendChild(el('div', 'col-hint muse-session-ok', '✓ ' + t('museSessionSaved') + (ts ? ' (' + ts + ')' : '') + sentPart));
       }
-      card.appendChild(sessLine);
+      if (acc.museCodeConnected) {
+        var oauthTs = fmtTime(acc.museCodeUpdatedAt);
+        var oauthSentPart = !acc.hasSession && acc.sendCount > 0 ? ' · ' + t('museSentCount').replace('{n}', String(acc.sendCount)) : '';
+        card.appendChild(el('div', 'col-hint muse-session-ok', '✓ ' + t('museOauthActiveLine') + (oauthTs ? ' (' + oauthTs + ')' : '') + oauthSentPart));
+        if (!acc.hasSession) {
+          card.appendChild(el('div', 'col-hint', t('museWebSessionOptionalHint')));
+        }
+      }
+      if (!acc.hasSession && !acc.museCodeConnected) {
+        card.appendChild(el('div', 'col-hint muse-session-missing', '✗ ' + t('museSessionMissing')));
+      }
 
       var replyIso = acc.lastReplyAt || (acc.lastReply ? acc.lastActivityAt : null);
       if (replyIso) {
@@ -428,10 +477,10 @@ var museFleetModule = (function () {
                 guidedStatusText = null;
                 renderLoginBanner();
                 loadMuseFleet();
-                note('Muse session saved');
+                notifyMuse('Muse session saved');
               } else {
                 cardSave.disabled = false;
-                note((r && r.error) || 'Failed to save Muse session', true);
+                notifyMuse((r && r.error) || 'Failed to save Muse session', true);
               }
             });
           });
@@ -467,7 +516,7 @@ var museFleetModule = (function () {
                 guidedStatusIsError = true;
                 renderLoginBanner();
                 if (lastMuseData) renderMusePayload(lastMuseData);
-                note((r && r.error) || 'Guided login unavailable', true);
+                notifyMuse((r && r.error) || 'Guided login unavailable', true);
               }
             }).catch(function (err) {
               if (seq !== loginRequestSeq) return;
@@ -481,56 +530,84 @@ var museFleetModule = (function () {
           actions.appendChild(btnLogin);
         }
 
-        var btnOauth = el('button', 'btn btn-xs btn-accent', t('museOauthBtn'));
-        btnOauth.type = 'button';
-        btnOauth.disabled = Boolean(startingAccount);
-        btnOauth.addEventListener('click', function () {
-          if (startingAccount) return;
-          var seq = ++loginRequestSeq;
-          stopOauthPolling();
-          activeGuided = null;
-          activeOauth = null;
-          startingAccount = acc.name;
-          guidedStatusText = t('museOauthStarting').replace('{name}', acc.name);
-          guidedStatusIsError = false;
-          renderLoginBanner();
-          if (lastMuseData) renderMusePayload(lastMuseData);
-          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/oauth/start', 'POST', {}).then(function (r) {
-            if (seq !== loginRequestSeq) return;
-            startingAccount = null;
-            if (r && r.ok && r.flowId && r.userCode) {
-              guidedStatusText = null;
-              guidedStatusIsError = false;
-              activeOauth = {
-                account: acc.name,
-                flowId: r.flowId,
-                userCode: r.userCode,
-                verificationUri: r.verificationUri,
-                verificationUriComplete: r.verificationUriComplete,
-                intervalSec: r.intervalSec || 5,
-              };
-              renderLoginBanner();
-              if (lastMuseData) renderMusePayload(lastMuseData);
-              var b = byId('museLoginBanner');
-              if (b && typeof b.scrollIntoView === 'function') b.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-              scheduleOauthPoll(activeOauth);
-            } else {
-              guidedStatusText = 'OAuth error (' + acc.name + '): ' + ((r && r.error) || 'start_failed');
+        var isOauthActiveThis = Boolean(activeOauth && activeOauth.account === acc.name);
+        if (isOauthActiveThis) {
+          if (activeOauth.userCode) {
+            actions.appendChild(el('strong', 'badge badge-ok', activeOauth.userCode));
+          }
+          var cardOauthHref = safeMetaAuthUrl(activeOauth.verificationUriComplete || activeOauth.verificationUri);
+          if (cardOauthHref) {
+            var cardOauthLink = document.createElement('a');
+            cardOauthLink.href = cardOauthHref;
+            cardOauthLink.target = '_blank';
+            cardOauthLink.rel = 'noopener noreferrer';
+            cardOauthLink.className = 'btn btn-xs btn-accent';
+            cardOauthLink.textContent = t('museOauthOpenLink');
+            actions.appendChild(cardOauthLink);
+
+            var cardCopyOauth = el('button', 'btn btn-xs', t('museOauthCopyLink'));
+            cardCopyOauth.type = 'button';
+            cardCopyOauth.addEventListener('click', function () {
+              copyMuseText(cardOauthHref, 'auth.meta.com');
+            });
+            actions.appendChild(cardCopyOauth);
+          }
+          var cardCancelOauth = el('button', 'btn btn-xs', t('museOauthCancelBtn'));
+          cardCancelOauth.type = 'button';
+          cardCancelOauth.addEventListener('click', cancelActiveOauth);
+          actions.appendChild(cardCancelOauth);
+        } else {
+          var btnOauth = el('button', 'btn btn-xs btn-accent', acc.museCodeConnected ? t('museOauthReconnectBtn') : t('museOauthBtn'));
+          btnOauth.type = 'button';
+          btnOauth.disabled = Boolean(startingAccount);
+          btnOauth.addEventListener('click', function () {
+            if (startingAccount) return;
+            var seq = ++loginRequestSeq;
+            stopOauthPolling();
+            activeGuided = null;
+            activeOauth = null;
+            startingAccount = acc.name;
+            guidedStatusText = t('museOauthStarting').replace('{name}', acc.name);
+            guidedStatusIsError = false;
+            renderLoginBanner();
+            if (lastMuseData) renderMusePayload(lastMuseData);
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/oauth/start', 'POST', {}).then(function (r) {
+              if (seq !== loginRequestSeq) return;
+              startingAccount = null;
+              if (r && r.ok && r.flowId && r.userCode) {
+                guidedStatusText = null;
+                guidedStatusIsError = false;
+                activeOauth = {
+                  account: acc.name,
+                  flowId: r.flowId,
+                  userCode: r.userCode,
+                  verificationUri: r.verificationUri,
+                  verificationUriComplete: r.verificationUriComplete,
+                  intervalSec: r.intervalSec || 5,
+                };
+                renderLoginBanner();
+                if (lastMuseData) renderMusePayload(lastMuseData);
+                var b = byId('museLoginBanner');
+                if (b && typeof b.scrollIntoView === 'function') b.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                scheduleOauthPoll(activeOauth);
+              } else {
+                guidedStatusText = 'OAuth error (' + acc.name + '): ' + ((r && r.error) || 'start_failed');
+                guidedStatusIsError = true;
+                renderLoginBanner();
+                if (lastMuseData) renderMusePayload(lastMuseData);
+                notifyMuse((r && r.error) || 'OAuth start failed', true);
+              }
+            }).catch(function (err) {
+              if (seq !== loginRequestSeq) return;
+              startingAccount = null;
+              guidedStatusText = 'OAuth error: ' + (err && err.message ? err.message : 'unknown');
               guidedStatusIsError = true;
               renderLoginBanner();
               if (lastMuseData) renderMusePayload(lastMuseData);
-              note((r && r.error) || 'OAuth start failed', true);
-            }
-          }).catch(function (err) {
-            if (seq !== loginRequestSeq) return;
-            startingAccount = null;
-            guidedStatusText = 'OAuth error: ' + (err && err.message ? err.message : 'unknown');
-            guidedStatusIsError = true;
-            renderLoginBanner();
-            if (lastMuseData) renderMusePayload(lastMuseData);
+            });
           });
-        });
-        actions.appendChild(btnOauth);
+          actions.appendChild(btnOauth);
+        }
 
         if (acc.museCodeConnected) {
           var btnRefreshOauth = el('button', 'btn btn-xs', t('museOauthRefreshBtn'));
@@ -541,11 +618,11 @@ var museFleetModule = (function () {
               btnRefreshOauth.disabled = false;
               if (r && r.ok) {
                 var cnt = r.models && r.models.length ? (' (' + t('museModelsCount').replace('{n}', String(r.models.length)) + ')') : '';
-                note(t('museOauthRefreshed').replace('{name}', acc.name) + cnt);
+                notifyMuse(t('museOauthRefreshed').replace('{name}', acc.name) + cnt);
                 loadMuseFleet();
                 if (typeof loadTestModels === 'function') loadTestModels(true);
               } else {
-                note(acc.name + ': ' + ((r && r.error) || 'refresh failed'), true);
+                notifyMuse(acc.name + ': ' + ((r && r.error) || 'refresh failed'), true);
                 loadMuseFleet();
               }
             }).catch(function () {
@@ -573,10 +650,10 @@ var museFleetModule = (function () {
                 var gdTxt = r.probe && r.probe.googleDriveConnected === true
                   ? ', Google Drive OK'
                   : (r.probe && r.probe.googleDriveConnected === false ? ', brak Google Drive' : '');
-                note(acc.name + ': ' + pctTxt + gdTxt);
+                notifyMuse(acc.name + ': ' + pctTxt + gdTxt);
                 loadMuseFleet();
               } else {
-                note(acc.name + ': ' + ((r && r.error) || 'check failed'), true);
+                notifyMuse(acc.name + ': ' + ((r && r.error) || 'check failed'), true);
                 loadMuseFleet();
               }
             }).catch(function () {
@@ -594,10 +671,10 @@ var museFleetModule = (function () {
           if (!promptText || !promptText.trim()) return;
           apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/send', 'POST', { prompt: promptText.trim() }).then(function (r) {
             if (r && r.ok) {
-              note(acc.name + ': sent (' + (r.egressCountry || 'US') + ')');
+              notifyMuse(acc.name + ': sent (' + (r.egressCountry || 'US') + ')');
               loadMuseFleet();
             } else {
-              note(acc.name + ': ' + ((r && r.error) || 'send failed'), true);
+              notifyMuse(acc.name + ': ' + ((r && r.error) || 'send failed'), true);
               loadMuseFleet();
             }
           });
@@ -613,7 +690,7 @@ var museFleetModule = (function () {
             source: 'dashboard',
           }).then(function (r) {
             if (r && r.ok) loadMuseFleet();
-            else note((r && r.error) || 'Failed to update token limit', true);
+            else notifyMuse((r && r.error) || 'Failed to update token limit', true);
           });
         });
         actions.appendChild(btnLimit);
@@ -630,10 +707,10 @@ var museFleetModule = (function () {
             autoApproveDriveTools: nextVal,
           }).then(function (r) {
             if (r && r.ok) {
-              note(acc.name + ': ' + (nextVal ? t('museAutoDriveOn') : t('museAutoDriveOff')));
+              notifyMuse(acc.name + ': ' + (nextVal ? t('museAutoDriveOn') : t('museAutoDriveOff')));
               loadMuseFleet();
             } else {
-              note((r && r.error) || 'Failed to update auto-approve setting', true);
+              notifyMuse((r && r.error) || 'Failed to update auto-approve setting', true);
             }
           });
         });
@@ -657,10 +734,10 @@ var museFleetModule = (function () {
               vpnRegion: chosenReg,
             }).then(function (r) {
               if (r && r.ok) {
-                note(acc.name + ': egress → ' + chosenReg);
+                notifyMuse(acc.name + ': egress → ' + chosenReg);
                 loadMuseFleet();
               } else {
-                note((r && r.error) || 'Failed to update egress', true);
+                notifyMuse((r && r.error) || 'Failed to update egress', true);
                 loadMuseFleet();
               }
             });
@@ -677,7 +754,7 @@ var museFleetModule = (function () {
           try {
             parsed = JSON.parse(raw.trim());
           } catch {
-            note('Invalid JSON payload', true);
+            notifyMuse('Invalid JSON payload', true);
             return;
           }
           btnImport.disabled = true;
@@ -689,15 +766,15 @@ var museFleetModule = (function () {
               btnImport.disabled = false;
               if (r && r.ok) {
                 var cnt = (r.imported && r.imported.cookieCount) ? r.imported.cookieCount : '?';
-                note(t('museImportSessionOk').replace('{name}', acc.name).replace('{count}', String(cnt)));
+                notifyMuse(t('museImportSessionOk').replace('{name}', acc.name).replace('{count}', String(cnt)));
                 loadMuseFleet();
               } else {
-                note((r && r.error) || 'Session import failed', true);
+                notifyMuse((r && r.error) || 'Session import failed', true);
               }
             })
             .catch(function (err) {
               btnImport.disabled = false;
-              note((err && err.message) || 'Session import failed', true);
+              notifyMuse((err && err.message) || 'Session import failed', true);
             });
         });
         actions.appendChild(btnImport);
@@ -712,10 +789,10 @@ var museFleetModule = (function () {
             email: trimmed || null,
           }).then(function (r) {
             if (r && r.ok) {
-              note(acc.name + ': ' + (trimmed || t('museEmailUnset')));
+              notifyMuse(acc.name + ': ' + (trimmed || t('museEmailUnset')));
               loadMuseFleet();
             } else {
-              note((r && r.error) || 'Failed to update email', true);
+              notifyMuse((r && r.error) || 'Failed to update email', true);
             }
           });
         });
@@ -735,11 +812,11 @@ var museFleetModule = (function () {
             enabled: nextEnabled,
           }).then(function (r) {
             if (r && r.ok) {
-              note(t(nextEnabled ? 'museEnabledMsg' : 'museDisabledMsg').replace('{name}', acc.name));
+              notifyMuse(t(nextEnabled ? 'museEnabledMsg' : 'museDisabledMsg').replace('{name}', acc.name));
               loadMuseFleet();
             } else {
               btnToggleEnable.disabled = false;
-              note((r && r.error) || 'Failed to update account state', true);
+              notifyMuse((r && r.error) || 'Failed to update account state', true);
             }
           }).catch(function () {
             btnToggleEnable.disabled = false;
@@ -766,11 +843,11 @@ var museFleetModule = (function () {
                 guidedStatusText = null;
                 renderLoginBanner();
               }
-              note(t('museDeletedMsg').replace('{name}', acc.name));
+              notifyMuse(t('museDeletedMsg').replace('{name}', acc.name));
               loadMuseFleet();
             } else {
               btnDelete.disabled = false;
-              note((r && r.error) || 'Failed to delete Muse account', true);
+              notifyMuse((r && r.error) || 'Failed to delete Muse account', true);
             }
           }).catch(function () {
             btnDelete.disabled = false;
@@ -806,9 +883,9 @@ var museFleetModule = (function () {
           btnCheckAll.disabled = false;
           if (lbl) lbl.textContent = t('museCheckAllBtn');
           if (r && r.ok) {
-            note('Muse check: ' + (r.succeeded || 0) + '/' + (r.total || 0) + ' OK');
+            notifyMuse('Muse check: ' + (r.succeeded || 0) + '/' + (r.total || 0) + ' OK');
           } else {
-            note((r && r.error) || 'Muse check failed', true);
+            notifyMuse((r && r.error) || 'Muse check failed', true);
           }
           loadMuseFleet();
         }).catch(function () {
@@ -833,10 +910,10 @@ var museFleetModule = (function () {
         if (email && email.trim()) payload.email = email.trim();
         apiCall('/agent-lb/api/muse/accounts', 'POST', payload).then(function (r) {
           if (r && r.ok) {
-            note('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');
+            notifyMuse('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');
             loadMuseFleet();
           } else {
-            note((r && r.error) || 'Failed to add Muse account', true);
+            notifyMuse((r && r.error) || 'Failed to add Muse account', true);
           }
         });
       });
@@ -847,8 +924,13 @@ var museFleetModule = (function () {
   if (typeof registerDashboardHook === 'function') {
     registerDashboardHook('authed', function () { loadMuseFleet(); });
     registerDashboardHook('accountsUpdated', function () { loadMuseFleet(); });
-    registerDashboardHook('langChange', function () { loadMuseFleet(); });
+    registerDashboardHook('langChange', function () {
+      renderLoginBanner();
+      loadMuseFleet();
+    });
     registerDashboardHook('logout', function () {
+      loginRequestSeq += 1;
+      startingAccount = null;
       stopOauthPolling();
       activeOauth = null;
       activeGuided = null;

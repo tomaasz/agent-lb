@@ -1,0 +1,363 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const ROOT = new URL("..", import.meta.url).pathname;
+
+function createMockElement(tagName) {
+  const listeners = new Map();
+  const classes = new Set();
+  const attrs = new Map();
+  const node = {
+    tagName: String(tagName || "div").toUpperCase(),
+    className: "",
+    textContent: "",
+    href: "",
+    target: "",
+    rel: "",
+    type: "",
+    title: "",
+    value: "",
+    disabled: false,
+    selected: false,
+    style: {},
+    children: [],
+    get firstChild() {
+      return this.children[0] || null;
+    },
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      contains(c) { return classes.has(c); },
+    },
+    appendChild(child) {
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      return child;
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    click() {
+      const fns = listeners.get("click") || [];
+      for (const fn of fns) fn();
+    },
+    querySelector() { return null; },
+    scrollIntoView() {},
+  };
+  return node;
+}
+
+function collectNodes(root, predicate, out = []) {
+  if (!root) return out;
+  if (predicate(root)) out.push(root);
+  for (const ch of root.children || []) {
+    collectNodes(ch, predicate, out);
+  }
+  return out;
+}
+
+function loadMuseDashboardSandbox({ apiHandler, lang = "pl" }) {
+  const i18nSrc = fs.readFileSync(path.join(ROOT, "src/dashboard/client/01-i18n.js"), "utf8");
+  const museSrc = fs.readFileSync(path.join(ROOT, "src/dashboard/client/09b-muse.js"), "utf8");
+
+  const nodesById = {
+    museFleetSection: createMockElement("section"),
+    listMuse: createMockElement("div"),
+    museVpnPills: createMockElement("div"),
+    countMuse: createMockElement("span"),
+    museLoginBanner: createMockElement("div"),
+  };
+  const notes = [];
+  const copied = [];
+  const timers = [];
+
+  const sandbox = {
+    URL,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    Promise,
+    encodeURIComponent,
+    setTimeout(fn, ms) {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((item) => item.id === id);
+      if (t) t.cleared = true;
+    },
+    localStorage: {
+      getItem(k) { return k === "agentlb_lang" ? lang : null; },
+      setItem() {},
+    },
+    document: {
+      documentElement: { setAttribute() {}, lang },
+      getElementById(id) { return nodesById[id] || null; },
+      querySelectorAll() { return []; },
+      createElement(tag) { return createMockElement(tag); },
+    },
+    window: {
+      prompt() { return null; },
+      confirm() { return true; },
+    },
+    navigator: {},
+    dashboardAuthed: true,
+    el(tag, cls, text) {
+      const node = createMockElement(tag);
+      if (cls) {
+        node.className = cls;
+        for (const c of String(cls).split(/\s+/).filter(Boolean)) node.classList.add(c);
+      }
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    },
+    note(kind, text) { notes.push({ kind, text }); },
+    copyToClipboard(text, label) { copied.push({ text, label }); },
+    apiCall(url, method, body) { return Promise.resolve(apiHandler(url, method, body)); },
+    registerDashboardHook() {},
+    loadTestModels() {},
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(`${i18nSrc}\n${museSrc}\nthis.__museFleetModule = museFleetModule;`, sandbox);
+  return { sandbox, nodesById, notes, copied, timers };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 6; i++) {
+    await Promise.resolve();
+  }
+}
+
+test("Muse card shows green API OAuth status without red missing-session error when OAuth-only", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url) => {
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            {
+              name: "muse-1",
+              state: "healthy",
+              enabled: true,
+              vpnRegion: "direct",
+              hasSession: false,
+              museCodeConnected: true,
+              museCodeUpdatedAt: "2026-12-19T09:00:00.000Z",
+              sendCount: 3,
+            },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const missingNodes = collectNodes(nodesById.listMuse, (n) => n.classList.contains("muse-session-missing"));
+  assert.equal(missingNodes.length, 0, "OAuth-only account must not render red missing-session line");
+
+  const okNodes = collectNodes(nodesById.listMuse, (n) => n.classList.contains("muse-session-ok"));
+  assert.equal(okNodes.length, 1);
+  assert.match(okNodes[0].textContent, /API OAuth aktywne/);
+  assert.match(okNodes[0].textContent, /wysłane: 3/);
+
+  const allText = collectNodes(nodesById.listMuse, () => true).map((n) => n.textContent).join("\n");
+  assert.match(allText, /Sesja web muse\.ai: brak/);
+  assert.match(allText, /Odnów API OAuth/);
+});
+
+test("Active Muse Code OAuth renders inline card & banner link/copy/cancel controls and valid note() calls", async () => {
+  const apiCalls = [];
+  const { sandbox, nodesById, notes, copied } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url, method, body) => {
+      apiCalls.push({ url, method, body });
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            {
+              name: "muse-2",
+              state: "login_required",
+              enabled: true,
+              vpnRegion: "direct",
+              hasSession: false,
+              museCodeConnected: false,
+              sendCount: 0,
+            },
+          ],
+        };
+      }
+      if (url === "/agent-lb/api/muse/accounts/muse-2/oauth/start") {
+        return {
+          ok: true,
+          flowId: "flow-123",
+          userCode: "ABCD-EFGH",
+          verificationUri: "https://auth.meta.com/oauth/device/",
+          verificationUriComplete: "https://auth.meta.com/oauth/device/?code=ABCD-EFGH",
+          intervalSec: 5,
+        };
+      }
+      if (url === "/agent-lb/api/muse/accounts/muse-2/oauth/cancel") {
+        return { ok: true, cancelled: true };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const oauthStartBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "API OAuth (Muse Code)",
+  )[0];
+  assert.ok(oauthStartBtn, "expected API OAuth (Muse Code) button on card");
+  oauthStartBtn.click();
+  await flushMicrotasks();
+
+  // Banner shows code, Copy code, Open auth.meta.com, Copy link, Cancel OAuth
+  const bannerLinks = collectNodes(nodesById.museLoginBanner, (n) => n.tagName === "A");
+  assert.equal(bannerLinks.length, 1);
+  assert.equal(bannerLinks[0].href, "https://auth.meta.com/oauth/device/?code=ABCD-EFGH");
+
+  const bannerCopyCodeBtn = collectNodes(
+    nodesById.museLoginBanner,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Kopiuj kod",
+  )[0];
+  assert.ok(bannerCopyCodeBtn, "expected Copy code button in banner");
+  bannerCopyCodeBtn.click();
+  assert.equal(copied[0].text, "ABCD-EFGH");
+
+  // Card itself also shows inline Open auth.meta.com, Copy link, Cancel OAuth
+  const cardLinks = collectNodes(nodesById.listMuse, (n) => n.tagName === "A");
+  assert.equal(cardLinks.length, 1);
+  assert.equal(cardLinks[0].href, "https://auth.meta.com/oauth/device/?code=ABCD-EFGH");
+
+  const cardCopyLinkBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Kopiuj link",
+  )[0];
+  assert.ok(cardCopyLinkBtn, "expected inline Copy link button on card");
+  cardCopyLinkBtn.click();
+  assert.equal(copied[1].text, "https://auth.meta.com/oauth/device/?code=ABCD-EFGH");
+
+  // Cancel from card sends oauth/cancel and clears banner
+  const cardCancelBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Anuluj OAuth",
+  )[0];
+  assert.ok(cardCancelBtn, "expected inline Cancel OAuth button on card");
+  cardCancelBtn.click();
+  await flushMicrotasks();
+
+  assert.equal(
+    apiCalls.some((c) => c.url === "/agent-lb/api/muse/accounts/muse-2/oauth/cancel" && c.body?.flowId === "flow-123"),
+    true,
+  );
+  assert.equal(nodesById.museLoginBanner.classList.contains("is-hidden"), true);
+  assert.equal(notes.length, 0);
+});
+
+test("09b-muse.js uses note(kind, text) signature via notifyMuse on OAuth errors", async () => {
+  const { sandbox, nodesById, notes } = loadMuseDashboardSandbox({
+    lang: "en",
+    apiHandler: (url) => {
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            { name: "muse-3", state: "login_required", enabled: true, vpnRegion: "direct", hasSession: false, museCodeConnected: false },
+          ],
+        };
+      }
+      if (url === "/agent-lb/api/muse/accounts/muse-3/oauth/start") {
+        return { ok: false, error: "meta_auth_down" };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const btn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "API OAuth (Muse Code)",
+  )[0];
+  assert.ok(btn);
+  btn.click();
+  await flushMicrotasks();
+
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].kind, "error");
+  assert.equal(notes[0].text, "meta_auth_down");
+});
+
+test("Active OAuth rejects non-Meta verification URLs client-side (defense-in-depth)", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    lang: "en",
+    apiHandler: (url) => {
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            { name: "muse-4", state: "login_required", enabled: true, vpnRegion: "direct", hasSession: false, museCodeConnected: false },
+          ],
+        };
+      }
+      if (url === "/agent-lb/api/muse/accounts/muse-4/oauth/start") {
+        return {
+          ok: true,
+          flowId: "flow-bad",
+          userCode: "ZZZZ-1111",
+          verificationUri: "https://evil.example/phish",
+          verificationUriComplete: "https://evil.example/phish?code=ZZZZ-1111",
+          intervalSec: 5,
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const btn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "API OAuth (Muse Code)",
+  )[0];
+  btn.click();
+  await flushMicrotasks();
+
+  assert.equal(collectNodes(nodesById.museLoginBanner, (n) => n.tagName === "A").length, 0);
+  assert.equal(collectNodes(nodesById.listMuse, (n) => n.tagName === "A").length, 0);
+});
