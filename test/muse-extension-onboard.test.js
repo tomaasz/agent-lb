@@ -317,3 +317,46 @@ test('inspectAndActOnLoginPage clicks "Użyj innego konta" on remembered wrong a
   assert.equal(res3.clicked, 'Zaloguj się');
   assert.equal(loginBtn3.clicked.length, 1);
 });
+
+test('tmailCreateSession tries /api/auth/login first and falls back to /api/mailbox/session', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const fnStart = bgSrc.indexOf('async function tmailCreateSession(');
+  const fnEnd = bgSrc.indexOf('async function tmailListEmails(');
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnSrc = bgSrc.slice(fnStart, fnEnd);
+
+  const calls = [];
+  const sandbox = {
+    AgentLbOnboardUtils: onboardUtils,
+    JSON,
+    Error,
+    fetch: async (url, opts) => {
+      calls.push({ url, method: opts.method, credentials: opts.credentials });
+      if (url.endsWith('/api/auth/login')) {
+        return { ok: true, status: 200, json: async () => ({ token: 'tok-auth-login', email: 'a@wapium.com' }) };
+      }
+      return { ok: false, status: 401, json: async () => ({ error: 'Invalid' }) };
+    },
+  };
+  vm.runInNewContext(`${fnSrc}\nthis.__tmailCreateSession = tmailCreateSession;`, sandbox);
+  const out1 = await sandbox.__tmailCreateSession('a@wapium.com', 'pw123', 'https://tmail.pk/login');
+  assert.equal(out1.token, 'tok-auth-login');
+  assert.equal(out1.authEndpoint, '/api/auth/login');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://tmailgo.com/api/auth/login');
+
+  // Fallback to /api/mailbox/session when /api/auth/login returns 401
+  calls.length = 0;
+  sandbox.fetch = async (url, opts) => {
+    calls.push({ url, method: opts.method });
+    if (url.endsWith('/api/auth/login')) {
+      return { ok: false, status: 401, json: async () => ({ error: 'Invalid' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ token: 'tok-mailbox' }) };
+  };
+  const out2 = await sandbox.__tmailCreateSession('b@wapium.com', 'pw456', 'https://tmail.pk/login');
+  assert.equal(out2.token, 'tok-mailbox');
+  assert.equal(out2.authEndpoint, '/api/mailbox/session');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, 'https://tmailgo.com/api/mailbox/session');
+});

@@ -245,35 +245,53 @@ async function tmailCreateSession(email, password, rawAccessUrl) {
   if (!email || !password) {
     throw new Error('Brak adresu email lub hasła do tmailgo.com.');
   }
-  const res = await fetch(`${resolved.apiBase}/api/mailbox/session`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
-  });
-  if (res.status === 401 || res.status === 403) {
-    throw new Error('tmailgo.com odrzucił email/hasło (401/403).');
+  const normalizedEmail = email.trim().toLowerCase();
+  const payload = JSON.stringify({ email: normalizedEmail, password });
+  const endpoints = ['/api/auth/login', '/api/mailbox/session'];
+  let lastStatus = 0;
+  let lastError = null;
+
+  for (const ep of endpoints) {
+    const res = await fetch(`${resolved.apiBase}${ep}`, {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: payload,
+    });
+    lastStatus = res.status;
+    const json = await res.json().catch(() => null);
+    if (res.ok && json && typeof json.token === 'string' && json.token) {
+      return { token: json.token, apiBase: resolved.apiBase, authEndpoint: ep };
+    }
+    if (json && typeof json.error === 'string' && json.error) {
+      lastError = json.error;
+    }
+    // If endpoint returned 401/403/404, try the next auth endpoint before failing.
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      continue;
+    }
+    throw new Error(`tmailgo.com (${ep}) zwrócił HTTP ${res.status}${lastError ? `: ${lastError}` : ''}.`);
   }
-  if (!res.ok) {
-    throw new Error(`tmailgo.com zwrócił HTTP ${res.status}.`);
+
+  if (lastStatus === 401 || lastStatus === 403) {
+    throw new Error(`tmailgo.com odrzucił email/hasło (${lastStatus}${lastError ? `: ${lastError}` : ''}).`);
   }
-  const json = await res.json().catch(() => null);
-  if (!json || typeof json.token !== 'string' || !json.token) {
-    throw new Error('tmailgo.com nie zwrócił tokena sesji.');
-  }
-  return { token: json.token, apiBase: resolved.apiBase };
+  throw new Error(`tmailgo.com nie zwrócił tokena sesji (HTTP ${lastStatus || 'net'}).`);
 }
 
 async function tmailListEmails(email, token, apiBase) {
   const url = `${apiBase}/api/emails/list?recipient=${encodeURIComponent(email.trim().toLowerCase())}`;
   const res = await fetch(url, {
     method: 'GET',
+    credentials: 'include',
     cache: 'no-store',
     headers: {
       Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {}),
     },
   });
   if (res.status === 401) {
@@ -295,10 +313,11 @@ async function tmailFetchEmailDetail(email, id, token, apiBase) {
   });
   const res = await fetch(`${apiBase}/api/emails/detail?${qs.toString()}`, {
     method: 'GET',
+    credentials: 'include',
     cache: 'no-store',
     headers: {
       Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(token ? { Authorization: `Bearer ${token}`, 'x-mailbox-token': token } : {}),
     },
   });
   if (!res.ok) return null;
@@ -544,8 +563,20 @@ function inspectAndActOnLoginPage(stepInput) {
 
   const isOtpScreen = singleCharInputs.length === 6 || Boolean(singleOtpInput);
   if (isOtpScreen) {
+    const currentOtpVal = singleCharInputs.length === 6
+      ? singleCharInputs.map((el) => String(el.value || '').trim()).join('')
+      : String(singleOtpInput?.value || '').trim();
     const otpCode = String(stepInput.otpCode || '').trim();
     if (!/^\d{6}$/.test(otpCode)) {
+      if (stepInput.lastSubmittedOtp && currentOtpVal === stepInput.lastSubmittedOtp) {
+        const clickedAfter = stepInput.canClickButton
+          ? clickPrimarySubmit(/^(continue|next|verify|log in|sign in|confirm|submit|dalej|kontynuuj|potwierd[zź]|zweryfikuj|zaloguj)/i)
+          : null;
+        if (clickedAfter) {
+          return { status: 'clicked_continue', clicked: clickedAfter, url, title };
+        }
+        return { status: 'waiting', detail: 'otp_already_submitted', url, title };
+      }
       return { status: 'needs_otp', url, title };
     }
     if (stepInput.lastSubmittedOtp === otpCode) {
