@@ -653,4 +653,40 @@ test("Muse card displays connected Google Drive email and supports Check GD acco
 
   assert.equal(apiCalls.some((c) => c.url === "/agent-lb/api/muse/accounts/muse-10/check-drive" && c.method === "POST"), true);
   assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("gotovalues@gmail.com")), true);
+
+  // Card header renders "#10" for technical ID "muse-10" with full ID in title tooltip
+  const title10 = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "STRONG" && n.textContent === "#10",
+  )[0];
+  assert.ok(title10, "expected #10 card heading for muse-10");
+  assert.equal(title10.title, "muse-10");
+});
+
+test("Muse fleet sorts muse-N accounts numerically (#1, #4, #10) while keeping custom labels and email names", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url) => {
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", country: "PL", label: "Direct" } },
+          accounts: [
+            { name: "muse-10", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+            { name: "muse-4", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+            { name: "muse-1", state: "disabled", enabled: false, vpnRegion: "direct", hasSession: true },
+            { name: "jan@example.com", state: "healthy", enabled: true, vpnRegion: "direct", hasSession: true },
+          ],
+        };
+      }
+      return { ok: true };
+    },
+  });
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const headings = collectNodes(nodesById.listMuse, (n) => n.tagName === "STRONG").map((n) => n.textContent);
+  assert.deepEqual(headings, ["#1", "#4", "#10", "jan@example.com"]);
 });

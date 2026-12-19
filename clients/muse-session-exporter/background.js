@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.3.0';
+const EXT_VERSION = '2.3.1';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -933,13 +933,39 @@ async function configureMusePermissionsInPage(opts) {
     return String(raw).replace(/\s+/g, ' ').trim();
   }
 
+  const SETTINGS_MODAL_RE = /\b(?:Przegl[aą]darka|Browser|[LŁ][aą]czniki|Connectors|Og[oó]lne|General|Portfel|Wallet|Urz[aą]dzenia|Devices|U[zż]ycie|Usage)\b/i;
+  const SETTINGS_MENU_ITEM_RE = /^(?:ustawienia|settings)(?:\s*(?:ctrl|⌘|cmd)\s*\+?\s*,)?$/i;
+
   function findSettingsDialog() {
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(isVis);
+    let best = null;
+    let bestScore = -1;
     for (const d of dialogs) {
-      const txt = String(d.innerText || d.textContent || '').slice(0, 800);
-      if (/\b(?:Ustawienia|Settings|Przegl[aą]darka|Browser|[LŁ][aą]czniki|Connectors|Og[oó]lne|General)\b/i.test(txt)) {
-        return d;
+      const txt = String(d.innerText || d.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!SETTINGS_MODAL_RE.test(txt.slice(0, 800))) continue;
+      const r = d.getBoundingClientRect();
+      const score = (r.width * r.height) + (txt.length * 10);
+      if (score > bestScore) {
+        bestScore = score;
+        best = d;
       }
+    }
+    return best;
+  }
+
+  async function clickSettingsPopoverItem() {
+    let dlg = findSettingsDialog();
+    if (dlg) return dlg;
+    const menuItems = Array.from(document.querySelectorAll(
+      '[role="menuitem"], [role="menu"] button, [role="dialog"] button, [role="dialog"] [role="button"], [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-floating-ui-portal] button',
+    )).filter((el) => isVis(el) && !el.closest('[role="log"]'));
+    const settingsItem = menuItems.find((el) => SETTINGS_MENU_ITEM_RE.test(normLabel(el)));
+    if (!settingsItem) return null;
+    settingsItem.click();
+    for (let i = 0; i < 8; i += 1) {
+      await pause(400);
+      dlg = findSettingsDialog();
+      if (dlg) return dlg;
     }
     return null;
   }
@@ -948,22 +974,22 @@ async function configureMusePermissionsInPage(opts) {
     let dlg = findSettingsDialog();
     if (dlg) return dlg;
 
-    // 1. Direct Settings / Ustawienia aria-label button
+    // 1. Direct Settings / Ustawienia aria-label button (opens either Settings modal or bottom-left popover menu)
     const directBtn = document.querySelector(
       'button[aria-label="Settings"], button[aria-label="Ustawienia"], button[aria-label*="Settings" i], button[aria-label*="Ustawienia" i]',
     );
     if (directBtn && isVis(directBtn)) {
       directBtn.click();
       await pause(700);
-      dlg = findSettingsDialog();
+      dlg = await clickSettingsPopoverItem();
       if (dlg) return dlg;
     }
 
-    // 2. Bottom-left nav rail `=` menu icon
+    // 2. Bottom-left nav rail `=` menu icon (skip if identical to directBtn so we don't toggle the popover closed)
     const vh = window.innerHeight || 960;
     const railBtns = Array.from(document.querySelectorAll('button, [role="button"]'))
       .filter((el) => {
-        if (!isVis(el)) return false;
+        if (!isVis(el) || el === directBtn) return false;
         const r = el.getBoundingClientRect();
         return r.left >= 0 && r.right <= 110 && r.bottom >= vh - 160 && r.top <= vh && r.width <= 84 && r.height <= 84;
       })
@@ -972,20 +998,8 @@ async function configureMusePermissionsInPage(opts) {
     if (railBtns.length > 0) {
       railBtns[0].click();
       await pause(700);
-      dlg = findSettingsDialog();
+      dlg = await clickSettingsPopoverItem();
       if (dlg) return dlg;
-      const menuItems = Array.from(document.querySelectorAll(
-        '[role="menu"] [role="menuitem"], [role="menu"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"], [role="menuitem"]',
-      )).filter(isVis);
-      const settingsItem = menuItems.find((el) => /^(?:ustawienia|settings)$/i.test(normLabel(el)));
-      if (settingsItem) {
-        settingsItem.click();
-        for (let i = 0; i < 8; i += 1) {
-          await pause(400);
-          dlg = findSettingsDialog();
-          if (dlg) return dlg;
-        }
-      }
     }
 
     // 3. Keyboard shortcut Control+,

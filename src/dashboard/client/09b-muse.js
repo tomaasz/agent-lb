@@ -322,6 +322,29 @@ var museFleetModule = (function () {
     banner.appendChild(btnCancel);
   }
 
+  function formatMuseDisplayName(acc) {
+    if (!acc) return 'muse';
+    var name = String(acc.name || '').trim();
+    var label = String(acc.label || '').trim();
+    if (label && label !== name) return label;
+    var m = name.match(/^muse-(\d+)$/i);
+    if (m) return '#' + m[1];
+    return name || label || 'muse';
+  }
+
+  function sortMuseAccounts(list) {
+    return list.slice().sort(function (a, b) {
+      var an = String((a && a.name) || '');
+      var bn = String((b && b.name) || '');
+      var am = an.match(/^muse-(\d+)$/i);
+      var bm = bn.match(/^muse-(\d+)$/i);
+      if (am && bm) return Number(am[1]) - Number(bm[1]);
+      if (am && !bm) return -1;
+      if (!am && bm) return 1;
+      return an.localeCompare(bn, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
   function isMuseBridgeBusy(data) {
     return Boolean(
       checkingAll
@@ -351,7 +374,7 @@ var museFleetModule = (function () {
       }
     }
 
-    var accounts = (data && Array.isArray(data.accounts)) ? data.accounts : [];
+    var accounts = sortMuseAccounts((data && Array.isArray(data.accounts)) ? data.accounts : []);
     var enabled = Boolean(data && data.enabled);
     if (!enabled && accounts.length === 0) {
       sec.classList.add('is-hidden');
@@ -431,7 +454,10 @@ var museFleetModule = (function () {
       );
       var card = el('div', cardCls);
       var head = el('div', 'row-wrap');
-      head.appendChild(el('strong', '', acc.name || acc.label || 'muse'));
+      var displayName = formatMuseDisplayName(acc);
+      var titleEl = el('strong', '', displayName);
+      if (acc.name && displayName !== acc.name) titleEl.title = acc.name;
+      head.appendChild(titleEl);
       var stateCls = acc.state === 'disabled'
         ? ''
         : (acc.state === 'healthy'

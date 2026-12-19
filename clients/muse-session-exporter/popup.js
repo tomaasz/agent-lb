@@ -63,7 +63,7 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.3.0' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.3.1' };
   let latestServerExt = null;
   let selfUpdateInFlight = false;
 
@@ -234,32 +234,57 @@
     return (elSelect.value || '').trim().toLowerCase();
   }
 
+  function formatAccountDisplayName(acc) {
+    if (!acc) return '';
+    const name = String(acc.name || '').trim();
+    const label = String(acc.label || '').trim();
+    if (label && label !== name) return label;
+    const m = name.match(/^muse-(\d+)$/i);
+    if (m) return `#${m[1]}`;
+    return name || label;
+  }
+
+  function sortMuseAccounts(accounts) {
+    return accounts.slice().sort((a, b) => {
+      const an = String(a?.name || '');
+      const bn = String(b?.name || '');
+      const am = an.match(/^muse-(\d+)$/i);
+      const bm = bn.match(/^muse-(\d+)$/i);
+      if (am && bm) return Number(am[1]) - Number(bm[1]);
+      if (am && !bm) return -1;
+      if (!am && bm) return 1;
+      return an.localeCompare(bn, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
   function populateAccountSelect(accounts, preferred) {
     elSelect.innerHTML = '';
     if (!Array.isArray(accounts) || accounts.length === 0) {
       elSelect.style.display = 'none';
       return;
     }
-    for (const acc of accounts) {
+    const sorted = sortMuseAccounts(accounts);
+    for (const acc of sorted) {
       if (!acc || !acc.name) continue;
       const opt = document.createElement('option');
       opt.value = acc.name;
+      const disp = formatAccountDisplayName(acc);
       const tags = [];
       if (acc.email && acc.email !== acc.name) tags.push(acc.email);
       if (acc.state) tags.push(acc.state);
       if (acc.hasSession) tags.push('sesja');
-      opt.textContent = tags.length ? `${acc.name} (${tags.join(' · ')})` : acc.name;
+      opt.textContent = tags.length ? `${disp} (${tags.join(' · ')})` : disp;
       elSelect.appendChild(opt);
     }
     elSelect.style.display = 'block';
     const pref = (preferred || elAccount.value || '').trim().toLowerCase();
-    const matched = accounts.find((a) => a.name === pref);
+    const matched = sorted.find((a) => a.name === pref);
     if (matched) {
       elSelect.value = matched.name;
       elAccount.value = matched.name;
-    } else if (!elAccount.value.trim() && accounts[0]?.name) {
-      elSelect.value = accounts[0].name;
-      elAccount.value = accounts[0].name;
+    } else if (!elAccount.value.trim() && sorted[0]?.name) {
+      elSelect.value = sorted[0].name;
+      elAccount.value = sorted[0].name;
     }
   }
 
@@ -467,7 +492,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.3.0';
+    const localVersion = nativeUpdaterState.version || '2.3.1';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
