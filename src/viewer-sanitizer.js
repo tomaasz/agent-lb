@@ -374,6 +374,7 @@ export function sanitizeMuseForViewer(payload) {
     viewerMode: true,
     enabled: Boolean(payload?.enabled),
     defaultRegion: payload?.defaultRegion || 'us-east',
+    bridgeBusy: Boolean(payload?.bridgeBusy),
     regions,
     summary,
     accounts: anonAccounts,

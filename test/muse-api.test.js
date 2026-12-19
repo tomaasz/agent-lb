@@ -811,4 +811,97 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       await env.close();
     }
   });
+
+  it('guards check-all, check, and check-drive with 409 muse_bridge_busy while another check is in-flight', async () => {
+    const env = await startTestServer();
+    try {
+      let releaseProbe;
+      let probeEntered;
+      const enteredPromise = new Promise((resolve) => { probeEntered = resolve; });
+      const gatePromise = new Promise((resolve) => { releaseProbe = resolve; });
+
+      env.setNextCheck(({ vpn }) => {
+        probeEntered();
+        return gatePromise.then(() => ({
+          state: 'healthy',
+          detail: 'ok',
+          tokenLimited: false,
+          tokenLimitResetAt: null,
+          tokenLimitReason: null,
+          awaitingApproval: false,
+          approvalType: null,
+          approvalPrompt: null,
+          usage: { plan: 'Free plan', weeklyUsedPct: 20, weeklyResetsText: 'Dec 24', additionalUsedPct: 0, additionalRemainingText: '4B tokens left', additionalNeverExpires: true },
+          connectors: { googleDriveConnected: true, connectedApps: ['Google Drive'] },
+          egressIp: vpn.ip,
+          egressCountry: vpn.country,
+        }));
+      });
+
+      const checkAllPromise = fetch(`${env.baseUrl}/api/muse/check-all`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      await enteredPromise;
+
+      // Admin GET reflects bridgeBusy=true + op; viewer GET exposes boolean only (no account name leak)
+      const adminSnap = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'master-admin-key-123456' },
+      }).then((r) => r.json());
+      assert.equal(adminSnap.bridgeBusy, true);
+      assert.equal(adminSnap.bridgeBusyOp, 'check-all');
+
+      const viewerSnap = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { cookie: env.viewerCookie },
+      }).then((r) => r.json());
+      assert.equal(viewerSnap.bridgeBusy, true);
+      assert.equal(viewerSnap.bridgeBusyAccount, undefined);
+
+      // Concurrent check-drive, check, and check-all all fail fast with 409 muse_bridge_busy
+      const rBusyDrive = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check-drive`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rBusyDrive.status, 409);
+      assert.equal((await rBusyDrive.json()).error, 'muse_bridge_busy');
+
+      const rBusyCheck = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rBusyCheck.status, 409);
+      assert.equal((await rBusyCheck.json()).error, 'muse_bridge_busy');
+
+      const rBusyAll = await fetch(`${env.baseUrl}/api/muse/check-all`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rBusyAll.status, 409);
+      assert.equal((await rBusyAll.json()).error, 'muse_bridge_busy');
+
+      // Release check-all -> bridgeBusy returns to false and check-drive succeeds
+      releaseProbe();
+      const checkAllRes = await checkAllPromise;
+      assert.equal(checkAllRes.status, 200);
+
+      const afterSnap = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        headers: { 'x-api-key': 'master-admin-key-123456' },
+      }).then((r) => r.json());
+      assert.equal(afterSnap.bridgeBusy, false);
+      assert.equal(afterSnap.bridgeBusyOp, null);
+
+      const rAfterDrive = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1/check-drive`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rAfterDrive.status, 200);
+    } finally {
+      await env.close();
+    }
+  });
 });

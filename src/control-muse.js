@@ -148,6 +148,36 @@ export function createMuseControlHandler({
   const oauthFlows = new Map();
   /** Track active async control operations (probe, login-session start, oauth start) per account to prevent rename races. @type {Map<string, number>} */
   const pendingAccountOps = new Map();
+  /** Single-slot bridge guard for interactive/periodic Muse check & check-drive ops to avoid 120s Chromium queue pile-ups. @type {{ token: symbol, op: string, account: string | null, startedAt: number } | null} */
+  let activeBridgeOp = null;
+
+  /**
+   * @param {string} op
+   * @param {string | null} [account]
+   * @returns {symbol | null}
+   */
+  function acquireBridgeOp(op, account = null) {
+    if (activeBridgeOp) return null;
+    const token = Symbol(op);
+    activeBridgeOp = { token, op, account, startedAt: now() };
+    return token;
+  }
+
+  /** @param {symbol | null} token */
+  function releaseBridgeOp(token) {
+    if (token && activeBridgeOp && activeBridgeOp.token === token) {
+      activeBridgeOp = null;
+    }
+  }
+
+  function buildBridgeBusyBody() {
+    return {
+      ok: false,
+      error: 'muse_bridge_busy',
+      busyOp: activeBridgeOp?.op || null,
+      busyAccount: activeBridgeOp?.account || null,
+    };
+  }
 
   function beginPendingOp(accountName) {
     pendingAccountOps.set(accountName, (pendingAccountOps.get(accountName) || 0) + 1);
@@ -569,6 +599,9 @@ export function createMuseControlHandler({
         transport: cfg?.transport || 'browser-bridge',
         defaultRegion: cfg?.defaultRegion || 'us-east',
         regions: vpnSnapshot,
+        bridgeBusy: Boolean(activeBridgeOp),
+        bridgeBusyOp: activeBridgeOp?.op || null,
+        bridgeBusyAccount: activeBridgeOp?.account || null,
         summary: store ? store.getReadOnlySummary(vpnSnapshot) : { total: 0, enabled: 0, healthy: 0, tokenLimited: 0, loginRequired: 0, vpnUnavailable: 0, vpnTotalRegions: 0, vpnHealthyRegions: 0 },
         accounts,
       };
@@ -1265,8 +1298,17 @@ export function createMuseControlHandler({
         sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
         return true;
       }
-      const out = await executeProbe(name, { includeUsage, autoApprove });
-      sendJson(res, out.status, out.body);
+      const opToken = acquireBridgeOp('check', name);
+      if (!opToken) {
+        sendJson(res, 409, buildBridgeBusyBody());
+        return true;
+      }
+      try {
+        const out = await executeProbe(name, { includeUsage, autoApprove });
+        sendJson(res, out.status, out.body);
+      } finally {
+        releaseBridgeOp(opToken);
+      }
       return true;
     }
 
@@ -1289,33 +1331,42 @@ export function createMuseControlHandler({
         sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
         return true;
       }
-      const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i dopiero po sprawdzeniu odpowiedz jedną krótką wiadomością: wyłącznie adres e-mail podpiętego konta Google (albo samo słowo BRAK_DOSTEPU jeśli nie masz dostępu). Nie wysyłaj wcześniej komunikatu „sprawdzam”.';
-      const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 35_000);
-      const out = await executeSend(name, { prompt: probePrompt, newThread: true, replyWaitMs });
-      if (!out.body?.ok) {
-        sendJson(res, out.status, out.body);
+      const opToken = acquireBridgeOp('check-drive', name);
+      if (!opToken) {
+        sendJson(res, 409, buildBridgeBusyBody());
         return true;
       }
-      const parsed = out.body.awaitingApproval
-        ? { connected: null, email: null }
-        : parseDriveAccountReply(out.body.reply, { museEmail: internal.email });
-      let updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
-      if (typeof parsed.connected === 'boolean') {
-        await store.recordDriveAccountCheck(name, {
-          connected: parsed.connected,
-          email: parsed.email,
+      try {
+        const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i dopiero po sprawdzeniu odpowiedz jedną krótką wiadomością: wyłącznie adres e-mail podpiętego konta Google (albo samo słowo BRAK_DOSTEPU jeśli nie masz dostępu). Nie wysyłaj wcześniej komunikatu „sprawdzam”.';
+        const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 35_000);
+        const out = await executeSend(name, { prompt: probePrompt, newThread: true, replyWaitMs });
+        if (!out.body?.ok) {
+          sendJson(res, out.status, out.body);
+          return true;
+        }
+        const parsed = out.body.awaitingApproval
+          ? { connected: null, email: null }
+          : parseDriveAccountReply(out.body.reply, { museEmail: internal.email });
+        let updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
+        if (typeof parsed.connected === 'boolean') {
+          await store.recordDriveAccountCheck(name, {
+            connected: parsed.connected,
+            email: parsed.email,
+          });
+          updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          account: updatedAccount,
+          driveCheck: {
+            connected: parsed.connected,
+            email: parsed.email,
+            reply: out.body.reply || null,
+          },
         });
-        updatedAccount = store.getPublic(name, { vpnStatusByRegion: vpnGuard.statusSnapshot() });
+      } finally {
+        releaseBridgeOp(opToken);
       }
-      sendJson(res, 200, {
-        ok: true,
-        account: updatedAccount,
-        driveCheck: {
-          connected: parsed.connected,
-          email: parsed.email,
-          reply: out.body.reply || null,
-        },
-      });
       return true;
     }
 
@@ -1325,29 +1376,41 @@ export function createMuseControlHandler({
         sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session probe' });
         return true;
       }
-      const allAccounts = store.listPublic();
-      const candidates = allAccounts.filter((a) => a.enabled && a.hasSession);
-      const results = [];
-      for (const acc of candidates) {
-        const out = await executeProbe(acc.name, { includeUsage: true });
-        results.push({
-          account: acc.name,
-          status: out.status,
-          ok: Boolean(out.body?.ok),
-          state: out.body?.probe?.state || out.body?.account?.state || null,
-          error: out.body?.error || null,
-          usage: out.body?.probe?.usage || null,
-          googleDriveConnected: out.body?.probe?.googleDriveConnected ?? null,
-        });
+      const opToken = acquireBridgeOp('check-all', null);
+      if (!opToken) {
+        sendJson(res, 409, buildBridgeBusyBody());
+        return true;
       }
-      const succeeded = results.filter((r) => r.ok).length;
-      sendJson(res, 200, {
-        ok: candidates.length === 0 || succeeded > 0,
-        total: candidates.length,
-        succeeded,
-        failed: results.length - succeeded,
-        results,
-      });
+      try {
+        const allAccounts = store.listPublic();
+        const candidates = allAccounts.filter((a) => a.enabled && a.hasSession);
+        const results = [];
+        for (const acc of candidates) {
+          if (activeBridgeOp && activeBridgeOp.token === opToken) {
+            activeBridgeOp.account = acc.name;
+          }
+          const out = await executeProbe(acc.name, { includeUsage: true });
+          results.push({
+            account: acc.name,
+            status: out.status,
+            ok: Boolean(out.body?.ok),
+            state: out.body?.probe?.state || out.body?.account?.state || null,
+            error: out.body?.error || null,
+            usage: out.body?.probe?.usage || null,
+            googleDriveConnected: out.body?.probe?.googleDriveConnected ?? null,
+          });
+        }
+        const succeeded = results.filter((r) => r.ok).length;
+        sendJson(res, 200, {
+          ok: candidates.length === 0 || succeeded > 0,
+          total: candidates.length,
+          succeeded,
+          failed: results.length - succeeded,
+          results,
+        });
+      } finally {
+        releaseBridgeOp(opToken);
+      }
       return true;
     }
 
@@ -1525,6 +1588,20 @@ export function createMuseControlHandler({
     pruneExpiredLoginSessions();
     return loginSessions.size > 0;
   };
-  handleMuseControl.probeAccount = (name, opts) => executeProbe(name, opts);
+  handleMuseControl.isBridgeBusy = () => Boolean(activeBridgeOp);
+  handleMuseControl.probeAccount = async (name, opts = {}) => {
+    if (opts && opts.isPeriodic) {
+      const opToken = acquireBridgeOp('periodic-check', name);
+      if (!opToken) {
+        return { status: 409, body: buildBridgeBusyBody() };
+      }
+      try {
+        return await executeProbe(name, opts);
+      } finally {
+        releaseBridgeOp(opToken);
+      }
+    }
+    return executeProbe(name, opts);
+  };
   return handleMuseControl;
 }

@@ -682,14 +682,16 @@ export function createProxyServer(
     if (museUsageProbeRunning) return;
     if (!resolveMuseConfig().enabled) return;
     if (handleMuseControl.hasActiveLoginSession?.()) return;
+    if (handleMuseControl.isBridgeBusy?.()) return;
     museUsageProbeRunning = true;
     try {
       const accounts = museStore.listPublic();
       for (const acc of accounts) {
         if (!resolveMuseConfig().enabled) break;
         if (handleMuseControl.hasActiveLoginSession?.()) break;
+        if (handleMuseControl.isBridgeBusy?.()) break;
         if (!acc.enabled || !acc.hasSession) continue;
-        await handleMuseControl.probeAccount(acc.name, { includeUsage: true }).catch(() => {});
+        await handleMuseControl.probeAccount(acc.name, { includeUsage: true, isPeriodic: true }).catch(() => {});
       }
     } finally {
       museUsageProbeRunning = false;

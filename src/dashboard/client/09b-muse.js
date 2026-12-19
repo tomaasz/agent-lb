@@ -322,6 +322,15 @@ var museFleetModule = (function () {
     banner.appendChild(btnCancel);
   }
 
+  function isMuseBridgeBusy(data) {
+    return Boolean(
+      checkingAll
+      || Object.keys(checkingAccounts).length > 0
+      || Object.keys(checkingDriveAccounts).length > 0
+      || (data && data.bridgeBusy)
+    );
+  }
+
   function renderMusePayload(data) {
     lastMuseData = data;
     var sec = byId('museFleetSection');
@@ -329,6 +338,18 @@ var museFleetModule = (function () {
     var pillsEl = byId('museVpnPills');
     var countEl = byId('countMuse');
     if (!sec || !listEl || !pillsEl) return;
+
+    var bridgeBusyNow = isMuseBridgeBusy(data);
+    var btnCheckAllTop = byId('btnMuseCheckAll');
+    if (btnCheckAllTop) {
+      btnCheckAllTop.disabled = bridgeBusyNow;
+      btnCheckAllTop.title = bridgeBusyNow ? t('museBridgeBusyHint') : '';
+      var topLbl = btnCheckAllTop.querySelector('.btn-label');
+      if (topLbl) {
+        var fleetCheckingNow = checkingAll || Boolean(data && data.bridgeBusyOp === 'check-all');
+        topLbl.textContent = fleetCheckingNow ? t('museCheckingBtn') : t('museCheckAllBtn');
+      }
+    }
 
     var accounts = (data && Array.isArray(data.accounts)) ? data.accounts : [];
     var enabled = Boolean(data && data.enabled);
@@ -744,12 +765,18 @@ var museFleetModule = (function () {
         }
 
         if (acc.hasSession) {
-          var isCheckingThis = Boolean(checkingAccounts[acc.name]) || checkingAll;
+          var isCheckingThis = Boolean(checkingAccounts[acc.name])
+            || checkingAll
+            || Boolean(data && data.bridgeBusy && data.bridgeBusyAccount === acc.name && (data.bridgeBusyOp === 'check' || data.bridgeBusyOp === 'check-all' || data.bridgeBusyOp === 'periodic-check'));
           var btnCheck = el('button', 'btn btn-xs', isCheckingThis ? t('museCheckingBtn') : t('museCheckBtn'));
           btnCheck.type = 'button';
-          btnCheck.disabled = isCheckingThis;
+          btnCheck.disabled = bridgeBusyNow;
+          if (bridgeBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeBusyHint');
           btnCheck.addEventListener('click', function () {
-            if (checkingAccounts[acc.name] || checkingAll) return;
+            if (isMuseBridgeBusy(lastMuseData)) {
+              notifyMuse(t('museBridgeBusyErr'), true);
+              return;
+            }
             checkingAccounts[acc.name] = true;
             if (lastMuseData) renderMusePayload(lastMuseData);
             apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check', 'POST', {}).then(function (r) {
@@ -764,7 +791,8 @@ var museFleetModule = (function () {
                 notifyMuse(acc.name + ': ' + pctTxt + gdTxt);
                 loadMuseFleet();
               } else {
-                notifyMuse(acc.name + ': ' + ((r && r.error) || 'check failed'), true);
+                var errTxt = (r && r.error === 'muse_bridge_busy') ? t('museBridgeBusyErr') : (acc.name + ': ' + ((r && r.error) || 'check failed'));
+                notifyMuse(errTxt, true);
                 loadMuseFleet();
               }
             }).catch(function () {
@@ -936,12 +964,17 @@ var museFleetModule = (function () {
         }
 
         if (acc.hasSession) {
-          var isCheckingDriveThis = Boolean(checkingDriveAccounts[acc.name]);
+          var isCheckingDriveThis = Boolean(checkingDriveAccounts[acc.name])
+            || Boolean(data && data.bridgeBusy && data.bridgeBusyOp === 'check-drive' && data.bridgeBusyAccount === acc.name);
           var btnCheckDrive = el('button', 'btn btn-xs', isCheckingDriveThis ? t('museCheckingDriveBtn') : t('museCheckDriveBtn'));
           btnCheckDrive.type = 'button';
-          btnCheckDrive.disabled = isCheckingDriveThis;
+          btnCheckDrive.disabled = bridgeBusyNow;
+          if (bridgeBusyNow && !isCheckingDriveThis) btnCheckDrive.title = t('museBridgeBusyHint');
           btnCheckDrive.addEventListener('click', function () {
-            if (checkingDriveAccounts[acc.name]) return;
+            if (isMuseBridgeBusy(lastMuseData)) {
+              notifyMuse(t('museBridgeBusyErr'), true);
+              return;
+            }
             checkingDriveAccounts[acc.name] = true;
             if (lastMuseData) renderMusePayload(lastMuseData);
             apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check-drive', 'POST', {}).then(function (r) {
@@ -956,7 +989,8 @@ var museFleetModule = (function () {
                 }
                 loadMuseFleet();
               } else {
-                notifyMuse(acc.name + ': ' + ((r && r.error) || 'drive check failed'), true);
+                var errTxt = (r && r.error === 'muse_bridge_busy') ? t('museBridgeBusyErr') : (acc.name + ': ' + ((r && r.error) || 'drive check failed'));
+                notifyMuse(errTxt, true);
                 loadMuseFleet();
               }
             }).catch(function () {
@@ -1244,7 +1278,10 @@ var museFleetModule = (function () {
     var btnCheckAll = byId('btnMuseCheckAll');
     if (btnCheckAll) {
       btnCheckAll.addEventListener('click', function () {
-        if (checkingAll) return;
+        if (isMuseBridgeBusy(lastMuseData)) {
+          notifyMuse(t('museBridgeBusyErr'), true);
+          return;
+        }
         checkingAll = true;
         btnCheckAll.disabled = true;
         var lbl = btnCheckAll.querySelector('.btn-label');
@@ -1252,18 +1289,15 @@ var museFleetModule = (function () {
         if (lastMuseData) renderMusePayload(lastMuseData);
         apiCall('/agent-lb/api/muse/check-all', 'POST', {}).then(function (r) {
           checkingAll = false;
-          btnCheckAll.disabled = false;
-          if (lbl) lbl.textContent = t('museCheckAllBtn');
           if (r && r.ok) {
             notifyMuse('Muse check: ' + (r.succeeded || 0) + '/' + (r.total || 0) + ' OK');
           } else {
-            notifyMuse((r && r.error) || 'Muse check failed', true);
+            var errTxt = (r && r.error === 'muse_bridge_busy') ? t('museBridgeBusyErr') : ((r && r.error) || 'Muse check failed');
+            notifyMuse(errTxt, true);
           }
           loadMuseFleet();
         }).catch(function () {
           checkingAll = false;
-          btnCheckAll.disabled = false;
-          if (lbl) lbl.textContent = t('museCheckAllBtn');
           if (lastMuseData) renderMusePayload(lastMuseData);
         });
       });
