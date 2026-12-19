@@ -1089,10 +1089,16 @@ async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false)
       }
     }
     if (!chosen) chosen = dialogs[dialogs.length - 1];
-    const root = (useTabPanel && (
-      chosen.querySelector('[role="tabpanel"]:not([hidden]):not([aria-hidden="true"])')
-      || chosen.querySelector('[role="tabpanel"]')
-    )) || chosen;
+    const visibleTabPanel = useTabPanel
+      ? Array.from(chosen.querySelectorAll('[role="tabpanel"]')).find((tp) => {
+        if (tp.hasAttribute('hidden') || tp.getAttribute('aria-hidden') === 'true') return false;
+        const r = tp.getBoundingClientRect();
+        if (r.width < 20 || r.height < 20) return false;
+        const st = window.getComputedStyle(tp);
+        return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+      })
+      : null;
+    const root = visibleTabPanel || chosen;
     return extractText(root).slice(0, limit);
   }, { limit: maxLen, useTabPanel: preferTabPanel, modalReSource: SETTINGS_MODAL_CONTENT_RE.source }).catch(() => '');
 }
@@ -1137,96 +1143,131 @@ async function findOpenSettingsDialog(page, timeoutMs = 0) {
   }
 }
 
-async function clickPopoverSettingsItem(page) {
+async function clickPopoverSettingsItem(page, diag = []) {
   const alreadyOpen = await findOpenSettingsDialog(page, 0);
-  if (alreadyOpen) return alreadyOpen;
+  if (alreadyOpen) {
+    diag.push('already_open');
+    return alreadyOpen;
+  }
+
+  let clicked = false;
+  // 1. Standard ARIA / portal menuitem or button inside popover
   const popoverMenuItem = page
     .locator('[role="menu"] [role="menuitem"], [role="menu"] button, [role="dialog"] [role="menuitem"], [role="dialog"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"]')
     .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
     .last();
-  let clicked = false;
-  if (await waitForVisibleLocator(popoverMenuItem, 1500)) {
+  if (await waitForVisibleLocator(popoverMenuItem, 1200)) {
     await popoverMenuItem.click({ timeout: 3000 }).catch(() => {});
+    diag.push('pop_aria');
     clicked = true;
-  } else {
-    const roleItem = page.getByRole('menuitem', { name: /^(?:Settings|Ustawienia)$/i }).last();
-    if (await waitForVisibleLocator(roleItem, 1000)) {
-      await roleItem.click({ timeout: 3000 }).catch(() => {});
+  }
+
+  // 2. Proven Meta Muse StyleX popover item: native Playwright getByText outside [role="log"]
+  if (!clicked) {
+    const exactMatches = page.getByText(/^(?:Settings|Ustawienia)$/i);
+    const count = await exactMatches.count().catch(() => 0);
+    for (let i = count - 1; i >= 0; i -= 1) {
+      const cand = exactMatches.nth(i);
+      if (!(await cand.isVisible().catch(() => false))) continue;
+      const inLog = await cand.evaluate((el) => Boolean(el.closest('[role="log"], [aria-hidden="true"]'))).catch(() => true);
+      if (inLog) continue;
+      await cand.click({ timeout: 3000 }).catch(() => {});
+      diag.push('pop_text');
       clicked = true;
-    } else {
-      // Meta Muse renders custom StyleX popup menus (not ARIA role="menu" / Radix),
-      // so fall back to a visible clickable "Settings" / "Ustawienia" item strictly outside [role="log"].
-      const coords = await page.evaluate(() => {
-        const re = /^(?:Settings|Ustawienia)$/i;
-        const vw = window.innerWidth || 1440;
-        const vh = window.innerHeight || 960;
-        const candidates = [];
-        const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], a, div, span'));
-        for (let domIdx = 0; domIdx < nodes.length; domIdx += 1) {
-          const el = nodes[domIdx];
-          if (el.closest('[role="log"], [aria-hidden="true"]')) continue;
-          const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!re.test(txt)) continue;
-          const r = el.getBoundingClientRect();
-          if (r.width < 20 || r.height < 14 || r.width > 360 || r.height > 72) continue;
-          if (r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh) continue;
-          const st = window.getComputedStyle(el);
-          if (st.pointerEvents === 'none') continue;
-          let hidden = false;
-          for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
-            const cst = window.getComputedStyle(cur);
-            if (cst.display === 'none' || cst.visibility === 'hidden' || Number(cst.opacity) === 0) {
-              hidden = true;
-              break;
-            }
-          }
-          if (hidden) continue;
-          const interactive = Boolean(
-            el.matches('button, [role="button"], [role="menuitem"], a')
-            || el.closest('button, [role="button"], [role="menuitem"], a')
-            || st.cursor === 'pointer',
-          );
-          candidates.push({
-            x: Math.round(r.left + r.width / 2),
-            y: Math.round(r.top + r.height / 2),
-            area: r.width * r.height,
-            domIdx,
-            interactive: interactive ? 1 : 0,
-          });
-        }
-        // Prefer interactive elements rendered latest in DOM (popover portals append at end of body), then tightest box
-        candidates.sort((a, b) => (b.interactive - a.interactive) || (b.domIdx - a.domIdx) || (a.area - b.area));
-        return candidates[0] || null;
-      }).catch(() => null);
-      if (coords) {
-        await page.mouse.click(coords.x, coords.y).catch(() => {});
-        clicked = true;
-      }
+      break;
     }
   }
-  if (!clicked) return null;
-  return findOpenSettingsDialog(page, 4000);
+
+  // 3. Fallback coordinate click on last visible interactive Settings leaf outside [role="log"]
+  if (!clicked) {
+    const coords = await page.evaluate(() => {
+      const re = /^(?:Settings|Ustawienia)$/i;
+      const vw = window.innerWidth || 1440;
+      const vh = window.innerHeight || 960;
+      const candidates = [];
+      const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], a, div, span'));
+      for (let domIdx = 0; domIdx < nodes.length; domIdx += 1) {
+        const el = nodes[domIdx];
+        if (el.closest('[role="log"], [aria-hidden="true"]')) continue;
+        const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!re.test(txt)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 20 || r.height < 14 || r.width > 360 || r.height > 72) continue;
+        if (r.left < 0 || r.top < 0 || r.right > vw || r.bottom > vh) continue;
+        const st = window.getComputedStyle(el);
+        if (st.pointerEvents === 'none') continue;
+        let hidden = false;
+        for (let cur = el; cur && cur !== document.documentElement; cur = cur.parentElement) {
+          const cst = window.getComputedStyle(cur);
+          if (cst.display === 'none' || cst.visibility === 'hidden' || Number(cst.opacity) === 0) {
+            hidden = true;
+            break;
+          }
+        }
+        if (hidden) continue;
+        const interactive = Boolean(
+          el.matches('button, [role="button"], [role="menuitem"], a')
+          || el.closest('button, [role="button"], [role="menuitem"], a')
+          || st.cursor === 'pointer',
+        );
+        candidates.push({
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          area: r.width * r.height,
+          domIdx,
+          interactive: interactive ? 1 : 0,
+        });
+      }
+      candidates.sort((a, b) => (b.interactive - a.interactive) || (b.domIdx - a.domIdx) || (a.area - b.area));
+      return candidates[0] || null;
+    }).catch(() => null);
+    if (coords) {
+      await page.mouse.click(coords.x, coords.y).catch(() => {});
+      diag.push('pop_xy');
+      clicked = true;
+    }
+  }
+
+  if (!clicked) {
+    diag.push('pop_none');
+    return null;
+  }
+  const opened = await findOpenSettingsDialog(page, 8000);
+  if (!opened) {
+    const dlgCount = await page.locator('[role="dialog"], [aria-modal="true"]').count().catch(() => 0);
+    diag.push(`no_modal(d=${dlgCount})`);
+  }
+  return opened;
 }
 
-async function openMuseSettingsDialog(page) {
+async function openMuseSettingsDialog(page, diag = []) {
   const existing = await findOpenSettingsDialog(page, 0);
-  if (existing) return existing;
+  if (existing) {
+    diag.push('s0_open');
+    return existing;
+  }
 
-  // Strategy 1: Exact Settings / Ustawienia trigger button (no broad Menu/More collisions)
-  const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 3000);
+  // Strategy 1: Exact Settings / Ustawienia trigger button (waits up to 6s for slow sidebar hydration)
+  const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 6000);
   if (trigger) {
+    diag.push('s1_trig');
     await trigger.click({ timeout: 3000 }).catch(() => {});
-    await page.waitForTimeout(700);
-    const opened = await clickPopoverSettingsItem(page);
+    await page.waitForTimeout(1000);
+    const opened = await clickPopoverSettingsItem(page, diag);
     if (opened) return opened;
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(300);
+  } else {
+    diag.push('s1_miss');
   }
 
   // Strategy 2: Keyboard shortcut Control+, (zero risk of clicking unrelated UI buttons)
   await page.keyboard.press('Control+,').catch(() => {});
   const viaShortcut = await findOpenSettingsDialog(page, 2500);
-  if (viaShortcut) return viaShortcut;
+  if (viaShortcut) {
+    diag.push('s2_key');
+    return viaShortcut;
+  }
   await page.keyboard.press('Escape').catch(() => {});
   await page.waitForTimeout(300);
 
@@ -1252,11 +1293,14 @@ async function openMuseSettingsDialog(page) {
   }).catch(() => null);
 
   if (bottomLeftBtn) {
+    diag.push('s3_bl');
     await page.mouse.click(bottomLeftBtn.x, bottomLeftBtn.y).catch(() => {});
-    await page.waitForTimeout(800);
-    const opened = await clickPopoverSettingsItem(page);
+    await page.waitForTimeout(900);
+    const opened = await clickPopoverSettingsItem(page, diag);
     if (opened) return opened;
     await page.keyboard.press('Escape').catch(() => {});
+  } else {
+    diag.push('s3_miss');
   }
 
   return null;
@@ -1265,11 +1309,13 @@ async function openMuseSettingsDialog(page) {
 async function scrapeUsageAndConnectors(page) {
   let usage = null;
   let connectors = null;
+  const diag = [];
   try {
-    const dlg = await openMuseSettingsDialog(page);
+    const dlg = await openMuseSettingsDialog(page, diag);
     if (!dlg) {
-      return { usage, connectors };
+      return { usage, connectors, diag: diag.join(',') };
     }
+    diag.push('modal_ok');
     await page.waitForTimeout(900);
 
     // Usage / Użycie is already visible on the default General / Ogólne tab, or clickable if split into a sub-tab.
@@ -1289,6 +1335,7 @@ async function scrapeUsageAndConnectors(page) {
     const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/i);
     const uIdx = uMatch ? uMatch.index : -1;
     usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 800) : rawText.slice(0, 800), bars);
+    diag.push(`u=${usage ? '1' : `0(len=${rawText.length},b=${bars.length})`}`);
 
     const connTab = dlg.getByText(/^(?:Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje)$/i).first();
     if (await waitForVisibleLocator(connTab, 3500)) {
@@ -1315,13 +1362,16 @@ async function scrapeUsageAndConnectors(page) {
           (a) => !/^(?:Google\s*Drive|Dysk\s*Google)\b/i.test(String(a)),
         );
       }
+      diag.push(`c=${connectors ? '1' : '0'}`);
+    } else {
+      diag.push('c_notab');
     }
 
     await page.keyboard.press('Escape').catch(() => {});
-  } catch {
-    // Non-fatal: keep partial results if UI layout changes
+  } catch (err) {
+    diag.push(`err=${String(err?.message || 'err').slice(0, 40)}`);
   }
-  return { usage, connectors };
+  return { usage, connectors, diag: diag.join(',') };
 }
 
 async function handleCheckSession(body) {
@@ -1424,9 +1474,13 @@ async function handleCheckSession(body) {
       }
 
       const includeUsage = body.includeUsage !== false;
-      const { usage, connectors } = includeUsage
+      const scraped = includeUsage
         ? await scrapeUsageAndConnectors(page)
-        : { usage: null, connectors: null };
+        : { usage: null, connectors: null, diag: '' };
+      const { usage, connectors } = scraped;
+      const healthyDetail = includeUsage && (!usage || !connectors) && scraped.diag
+        ? `ok|scrape:${scraped.diag.slice(0, 120)}`
+        : 'ok';
 
       const exhaustedByUsage = Boolean(
         usage
@@ -1484,7 +1538,7 @@ async function handleCheckSession(body) {
         status: 200,
         data: {
           state: 'healthy',
-          detail: 'ok',
+          detail: healthyDetail,
           tokenLimited: false,
           tokenLimitResetAt: null,
           tokenLimitReason: null,
