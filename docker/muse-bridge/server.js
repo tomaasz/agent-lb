@@ -1151,9 +1151,9 @@ async function clickPopoverSettingsItem(page, diag = []) {
   }
 
   let clicked = false;
-  // 1. Standard ARIA / portal menuitem or button inside popover
+  // 1. Standard ARIA / portal menuitem or button inside popover (Meta Comet may render [role="menuitem"] outside [role="menu"])
   const popoverMenuItem = page
-    .locator('[role="menu"] [role="menuitem"], [role="menu"] button, [role="dialog"] [role="menuitem"], [role="dialog"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-radix-popper-content-wrapper] [role="menuitem"], [data-floating-ui-portal] button, [data-floating-ui-portal] [role="menuitem"]')
+    .locator('[role="menuitem"], [role="menu"] button, [role="dialog"] button, [role="listbox"] [role="option"], [data-radix-popper-content-wrapper] button, [data-floating-ui-portal] button')
     .filter({ hasText: /^(?:Settings|Ustawienia)$/i })
     .last();
   if (await waitForVisibleLocator(popoverMenuItem, 1200)) {
@@ -1162,14 +1162,16 @@ async function clickPopoverSettingsItem(page, diag = []) {
     clicked = true;
   }
 
-  // 2. Proven Meta Muse StyleX popover item: native Playwright getByText outside [role="log"]
+  // 2. Proven Meta Muse StyleX popover item: native Playwright getByText outside [role="log"].
+  // Note: do NOT filter out `[aria-hidden="true"]` because Meta Comet places `aria-hidden="true"`
+  // on visible inner label spans inside interactive menu items.
   if (!clicked) {
     const exactMatches = page.getByText(/^(?:Settings|Ustawienia)$/i);
     const count = await exactMatches.count().catch(() => 0);
     for (let i = count - 1; i >= 0; i -= 1) {
       const cand = exactMatches.nth(i);
       if (!(await cand.isVisible().catch(() => false))) continue;
-      const inLog = await cand.evaluate((el) => Boolean(el.closest('[role="log"], [aria-hidden="true"]'))).catch(() => true);
+      const inLog = await cand.evaluate((el) => Boolean(el.closest('[role="log"]'))).catch(() => true);
       if (inLog) continue;
       await cand.click({ timeout: 3000 }).catch(() => {});
       diag.push('pop_text');
@@ -1188,7 +1190,7 @@ async function clickPopoverSettingsItem(page, diag = []) {
       const nodes = Array.from(document.querySelectorAll('button, [role="button"], [role="menuitem"], a, div, span'));
       for (let domIdx = 0; domIdx < nodes.length; domIdx += 1) {
         const el = nodes[domIdx];
-        if (el.closest('[role="log"], [aria-hidden="true"]')) continue;
+        if (el.closest('[role="log"]')) continue;
         const txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (!re.test(txt)) continue;
         const r = el.getBoundingClientRect();
@@ -1255,6 +1257,13 @@ async function openMuseSettingsDialog(page, diag = []) {
     await page.waitForTimeout(1000);
     const opened = await clickPopoverSettingsItem(page, diag);
     if (opened) return opened;
+    // Direct shortcut fallback before Escape (matches proven c17fdc6~1 behavior)
+    await page.keyboard.press('Control+,').catch(() => {});
+    const viaPostTrigKey = await findOpenSettingsDialog(page, 6000);
+    if (viaPostTrigKey) {
+      diag.push('s1_key');
+      return viaPostTrigKey;
+    }
     await page.keyboard.press('Escape').catch(() => {});
     await page.waitForTimeout(300);
   } else {
