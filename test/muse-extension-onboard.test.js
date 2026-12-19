@@ -221,3 +221,99 @@ test('content-bridge allows POST /accounts and PATCH /accounts/:name while block
   assert.equal(badTrav.ok, false);
   assert.equal(badTrav.status, 400);
 });
+
+test('inspectAndActOnLoginPage clicks "Użyj innego konta" on remembered wrong account and handles duplicate innerText/textContent', () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const fnStart = bgSrc.indexOf('function inspectAndActOnLoginPage(');
+  const fnEnd = bgSrc.indexOf('// ---------------------------------------------------------------------------\n// Background Auto-Onboard Queue');
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnSrc = bgSrc.slice(fnStart, fnEnd);
+
+  function makeDomEl({ tagName = 'BUTTON', text = '', role = null, tabindex = null }) {
+    const clicked = [];
+    const el = {
+      tagName,
+      innerText: text,
+      textContent: text,
+      disabled: false,
+      children: [],
+      getAttribute(attr) {
+        if (attr === 'role') return role;
+        if (attr === 'tabindex') return tabindex;
+        return null;
+      },
+      getBoundingClientRect() {
+        return { width: 140, height: 36 };
+      },
+      closest() {
+        return el;
+      },
+      click() {
+        clicked.push(text);
+      },
+      clicked,
+    };
+    return el;
+  }
+
+  function runInspect({ bodyText, buttons, stepInput }) {
+    const sandbox = {
+      URL, Date, Set, Map, RegExp, Number, String, Array, Object, Boolean, Math,
+      HTMLInputElement: { prototype: {} },
+      Event: class {},
+      KeyboardEvent: class {},
+      window: {
+        location: { href: 'https://muse.ai/', hostname: 'muse.ai', pathname: '/' },
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      },
+      document: {
+        title: 'Muse',
+        body: { innerText: bodyText },
+        querySelector: () => null,
+        querySelectorAll(sel) {
+          if (sel === 'input' || sel.includes('textarea')) return [];
+          return buttons;
+        },
+      },
+    };
+    vm.runInNewContext(`${fnSrc}\nthis.__run = inspectAndActOnLoginPage;`, sandbox);
+    return sandbox.__run(stepInput);
+  }
+
+  // Case 1: Remembered wrong account (tomaasz@gmail.com) while onboarding hemant.dubey@wapium.com
+  const loginBtn1 = makeDomEl({ tagName: 'BUTTON', text: 'Zaloguj się' });
+  const switchBtn1 = makeDomEl({ tagName: 'SPAN', text: 'Użyj innego konta' });
+  const res1 = runInspect({
+    bodyText: 'Zaloguj do aplikacji Muse\nMuse\ntomaasz@gmail.com\nZaloguj się\nUżyj innego konta',
+    buttons: [loginBtn1, switchBtn1],
+    stepInput: { email: 'hemant.dubey@wapium.com', canClickButton: true, emailSubmitted: false },
+  });
+  assert.equal(res1.status, 'clicked_switch_account');
+  assert.equal(res1.clicked, 'Użyj innego konta');
+  assert.equal(switchBtn1.clicked.length, 1);
+  assert.equal(loginBtn1.clicked.length, 0);
+
+  // Case 2: Remembered account matches target email -> clicks Zaloguj się
+  const loginBtn2 = makeDomEl({ tagName: 'BUTTON', text: 'Zaloguj się' });
+  const switchBtn2 = makeDomEl({ tagName: 'A', text: 'Użyj innego konta' });
+  const res2 = runInspect({
+    bodyText: 'Zaloguj do aplikacji Muse\nMuse\ntomaasz@gmail.com\nZaloguj się\nUżyj innego konta',
+    buttons: [loginBtn2, switchBtn2],
+    stepInput: { email: 'tomaasz@gmail.com', canClickButton: true, emailSubmitted: false },
+  });
+  assert.equal(res2.status, 'clicked_login');
+  assert.equal(res2.clicked, 'Zaloguj się');
+  assert.equal(loginBtn2.clicked.length, 1);
+  assert.equal(switchBtn2.clicked.length, 0);
+
+  // Case 3: Clean landing page -> clicks Zaloguj się (verifying getLabelText no longer doubles text)
+  const loginBtn3 = makeDomEl({ tagName: 'BUTTON', text: 'Zaloguj się' });
+  const res3 = runInspect({
+    bodyText: 'Muse\nZaloguj się',
+    buttons: [loginBtn3],
+    stepInput: { email: 'hemant.dubey@wapium.com', canClickButton: true, emailSubmitted: false },
+  });
+  assert.equal(res3.status, 'clicked_login');
+  assert.equal(res3.clicked, 'Zaloguj się');
+  assert.equal(loginBtn3.clicked.length, 1);
+});

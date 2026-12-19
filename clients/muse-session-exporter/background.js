@@ -443,19 +443,35 @@ function inspectAndActOnLoginPage(stepInput) {
   }
 
   function getLabelText(el) {
-    const parts = [
-      el.innerText,
-      el.textContent,
-      el.getAttribute && el.getAttribute('aria-label'),
-      el.getAttribute && el.getAttribute('title'),
-      el.value,
-    ];
-    return parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    const raw = (el.innerText && el.innerText.trim())
+      || (el.textContent && el.textContent.trim())
+      || (el.getAttribute && el.getAttribute('aria-label'))
+      || (el.getAttribute && el.getAttribute('title'))
+      || el.value
+      || '';
+    return String(raw).replace(/\s+/g, ' ').trim();
   }
 
   function findVisibleClickables() {
-    const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], input[type="submit"]'));
+    const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], [tabindex="0"], input[type="submit"]'));
     return nodes.filter((el) => isVisible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+  }
+
+  function findSwitchAccountControl() {
+    const switchRe = /^(u[zż]yj innego konta|use another account|switch account|log in(?:to)? another account|sign in with another account|zaloguj si[eę] na inne konto|not you\?|to nie ty\?)$/i;
+    const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], [tabindex="0"], span, div'));
+    for (const el of candidates) {
+      if (!isVisible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      const tag = (el.tagName || '').toLowerCase();
+      if ((tag === 'div' || tag === 'span') && el.children && el.children.length > 1) continue;
+      const lbl = getLabelText(el);
+      if (!lbl || lbl.length > 60) continue;
+      if (switchRe.test(lbl)) {
+        const target = (el.closest && el.closest('button, a, [role="button"], [tabindex]')) || el;
+        return { el: target, label: lbl };
+      }
+    }
+    return null;
   }
 
   function clickPrimarySubmit(preferRe) {
@@ -592,8 +608,27 @@ function inspectAndActOnLoginPage(stepInput) {
     return { status: 'human_gate', reason: 'password_required_no_password', url, title };
   }
 
-  // 4. Landing / method picker / consent buttons (if allowed by cooldown)
-  if (stepInput.canClickButton) {
+  // 4. Remembered-account switcher ("Użyj innego konta" / "Use another account")
+  // MUST run before clicking "Zaloguj się" / "Continue as" so we never log into the wrong remembered account!
+  const targetEmail = String(stepInput.email || '').trim().toLowerCase();
+  const bodyLower = bodyText.toLowerCase();
+  const targetEmailShown = Boolean(targetEmail && bodyLower.includes(targetEmail));
+  const shownEmails = bodyLower.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+  const wrongRememberedEmailShown = Boolean(
+    targetEmail
+    && !stepInput.emailSubmitted
+    && shownEmails.length > 0
+    && !targetEmailShown,
+  );
+  const switchCtrl = !stepInput.emailSubmitted ? findSwitchAccountControl() : null;
+
+  if (stepInput.canClickButton && switchCtrl && (!targetEmailShown || wrongRememberedEmailShown)) {
+    switchCtrl.el.click();
+    return { status: 'clicked_switch_account', clicked: switchCtrl.label, url, title };
+  }
+
+  // 5. Landing / method picker / consent buttons (if allowed by cooldown)
+  if (stepInput.canClickButton && !wrongRememberedEmailShown) {
     const clicked = clickPrimarySubmit(
       /^(log in|sign in|zaloguj si[eę]|continue with email|log in with email|email|send login code|send code|continue with meta|continue as\b|kontynuuj jako\b|kontynuuj za pomoc[aą] adresu e-mail|kontynuuj|continue|next|dalej|allow|zezw[oó]l)$/i,
     );
@@ -916,7 +951,7 @@ async function runSingleAccountOnboard(job, item, conn, options) {
       continue;
     }
 
-    if (stepRes.status === 'clicked_login' || stepRes.status === 'clicked_continue') {
+    if (stepRes.status === 'clicked_switch_account' || stepRes.status === 'clicked_login' || stepRes.status === 'clicked_continue') {
       lastButtonClickAt = Date.now();
       lastProgressAt = Date.now();
       job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: kliknięto "${stepRes.clicked}"`;
