@@ -436,6 +436,14 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
 
     assert.deepEqual(parseDriveAccountReply('BRAK_DOSTEPU'), { connected: false, email: null });
     assert.deepEqual(
+      parseDriveAccountReply('Sprawdzam połączenie z Dyskiem — podam wyłącznie adres e-mail konta albo BRAK_DOSTEPU.'),
+      { connected: null, email: null },
+    );
+    assert.deepEqual(
+      parseDriveAccountReply('Sprawdzam połączenie z Dyskiem — podam adres e-mail albo BRAK_DOSTEPU. gotovalues@gmail.com'),
+      { connected: true, email: 'gotovalues@gmail.com' },
+    );
+    assert.deepEqual(
       parseDriveAccountReply('Dysk Google jest rozłączony (błąd uwierzytelniania od 15:12).'),
       { connected: false, email: null },
     );

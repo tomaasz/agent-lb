@@ -114,12 +114,6 @@ function normalizeDriveEmail(raw) {
 export function parseDriveAccountReply(replyText, { museEmail = null } = {}) {
   const safe = String(replyText || '').replace(/\s+/g, ' ').trim();
   if (!safe) return { connected: null, email: null };
-  if (
-    replyIndicatesDriveDisconnected(safe)
-    || /\b(?:brak_dostepu|brak\s+dost[eę]pu|nie\s+mam\s+(?:teraz\s+)?dost[eę]pu|no\s+access\s+to\s+google\s+drive|cannot\s+access\s+google\s+drive)\b/i.test(safe)
-  ) {
-    return { connected: false, email: null };
-  }
 
   const museNorm = typeof museEmail === 'string' ? museEmail.trim().toLowerCase() : '';
   const found = [];
@@ -130,21 +124,31 @@ export function parseDriveAccountReply(replyText, { museEmail = null } = {}) {
     seen.add(candidate);
     found.push(candidate);
   }
-  if (found.length === 0) {
-    return { connected: null, email: null };
-  }
-
   const nonService = found.filter((e) => !e.endsWith('.gserviceaccount.com'));
-  if (nonService.length === 0) {
-    return { connected: null, email: null };
-  }
   const nonMuse = museNorm ? nonService.filter((e) => e !== museNorm) : nonService;
-  const pool = nonMuse.length > 0 ? nonMuse : nonService;
-  const gmailFirst = pool.find((e) => e.endsWith('@gmail.com') || e.endsWith('@googlemail.com'));
-  return {
-    connected: true,
-    email: gmailFirst || pool[0],
-  };
+  const emailPool = nonMuse.length > 0 ? nonMuse : nonService;
+  const gmailFirst = emailPool.find((e) => e.endsWith('@gmail.com') || e.endsWith('@googlemail.com'));
+  const detectedEmail = gmailFirst || emailPool[0] || null;
+
+  // Ignore conditional/progress preambles that merely repeat our prompt's fallback token
+  // (e.g. "Sprawdzam połączenie z Dyskiem — podam adres e-mail albo BRAK_DOSTEPU.")
+  const isProgressPreamble = /^(?:sprawdzam|ju[zż]\s+sprawdzam|chwil[eę]|momencik|checking|let\s+me\s+check|one\s+moment)\b/i.test(safe);
+  const hasExplicitSentinel = /^\s*[`*"']?BRAK_DOSTEPU[`*"']?\.?\s*$/i.test(safe)
+    || (/\bBRAK_DOSTEPU\b/i.test(safe) && !/\b(?:albo|lub|or|if|je[sś]li|podam|napisz[eę])\s+[`*"']?BRAK_DOSTEPU\b/i.test(safe));
+  const indicatesDisconnected = replyIndicatesDriveDisconnected(safe)
+    || hasExplicitSentinel
+    || /\b(?:brak\s+dost[eę]pu|nie\s+mam\s+(?:teraz\s+)?dost[eę]pu|no\s+access\s+to\s+google\s+drive|cannot\s+access\s+google\s+drive)\b/i.test(safe);
+
+  if (indicatesDisconnected && (!detectedEmail || !isProgressPreamble)) {
+    return { connected: false, email: null };
+  }
+  if (detectedEmail) {
+    return {
+      connected: true,
+      email: detectedEmail,
+    };
+  }
+  return { connected: null, email: null };
 }
 
 /**

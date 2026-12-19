@@ -519,7 +519,7 @@ async function handleSend(body) {
   }
   const regionId = String(body.regionId || 'direct');
   const mutexKey = egressMode === 'direct' ? `acct:${String(body.accountName || 'muse')}` : regionId;
-  const replyWaitMs = Math.max(2000, Math.min(30000, Number(body.replyWaitMs) || 12000));
+  const replyWaitMs = Math.max(2000, Math.min(45000, Number(body.replyWaitMs) || 12000));
   const autoApproveDriveTools = Boolean(body.autoApproveDriveTools);
   const knownWeeklyUsedPct = typeof body.knownWeeklyUsedPct === 'number' && Number.isFinite(body.knownWeeklyUsedPct)
     ? body.knownWeeklyUsedPct
@@ -925,12 +925,18 @@ async function handleSend(body) {
           const bodyTail = (document.body?.innerText || '').slice(-200);
           return ((el?.textContent || '') + ' ' + bodyTail).slice(0, 400);
         }).catch(() => '');
-        const stillWorking = /\bmuse\s+is\s+working\b/i.test(statusTail);
+        const looksLikeProgressPreamble = Boolean(
+          latestReply
+          && latestReply.length < 180
+          && !/@/.test(latestReply)
+          && /^(?:sprawdzam|ju[zż]\s+sprawdzam|chwil[eę]|momencik|checking|let\s+me\s+check|one\s+moment|looking\s+up)\b/i.test(latestReply),
+        );
+        const stillWorking = /\b(?:muse\s+is\s+working|muse\s+pracuje)\b/i.test(statusTail) || looksLikeProgressPreamble;
         if (stillWorking) sawMuseWorking = true;
         if (latestReply && !stillWorking) {
           if (latestReply === prevReply) {
             stableTicks += 1;
-            if (stableTicks >= 1) break;
+            if (stableTicks >= 2) break;
           } else {
             stableTicks = 0;
             prevReply = latestReply;
@@ -1407,16 +1413,16 @@ async function scrapeUsageAndConnectors(page) {
     }
 
     const connTab = dlg.getByText(/^(?:Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje)$/i).first();
-    if (await waitForVisibleLocator(connTab, 3500)) {
-      await connTab.click({ timeout: 3000 });
+    if (await waitForVisibleLocator(connTab, 6000)) {
+      await connTab.click({ timeout: 8000 });
       await page.waitForTimeout(1000);
       // Capture initial Connectors view (e.g. "Dostępne" showing red "Dysk Google · Wymagane zalogowanie")
       const initialConnText = await readDialogSpacedText(page, 2500, true);
       const driveNeedsReloginInitial = detectDriveAuthErrorText(initialConnText);
 
       const connectedTab = dlg.getByText(/^(?:Connected|Połączone)$/i).first();
-      if (await waitForVisibleLocator(connectedTab, 3000)) {
-        await connectedTab.click({ timeout: 3000 });
+      if (await waitForVisibleLocator(connectedTab, 6000)) {
+        await connectedTab.click({ timeout: 8000 });
         await page.waitForTimeout(1600);
         const connText = await readDialogSpacedText(page, 2500, true);
         connectors = parseConnectedApps(connText, { inConnectedTab: true });

@@ -1289,8 +1289,8 @@ export function createMuseControlHandler({
         sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
         return true;
       }
-      const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i podaj wyłącznie adres e-mail konta Google, z którym jesteś połączony. Jeśli nie masz dostępu do Dysku Google, napisz dokładnie: BRAK_DOSTEPU.';
-      const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 25_000);
+      const probePrompt = 'Tylko odczyt (nic nie modyfikuj): sprawdź połączenie z Google Drive i dopiero po sprawdzeniu odpowiedz jedną krótką wiadomością: wyłącznie adres e-mail podpiętego konta Google (albo samo słowo BRAK_DOSTEPU jeśli nie masz dostępu). Nie wysyłaj wcześniej komunikatu „sprawdzam”.';
+      const replyWaitMs = Math.max(Number(cfg?.replyWaitMs) || 12_000, 35_000);
       const out = await executeSend(name, { prompt: probePrompt, newThread: true, replyWaitMs });
       if (!out.body?.ok) {
         sendJson(res, out.status, out.body);
