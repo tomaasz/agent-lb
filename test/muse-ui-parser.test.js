@@ -6,6 +6,7 @@ import {
   detectApprovalPrompt,
   extractLatestReply,
   parseConnectedApps,
+  detectDriveAuthErrorText,
 } from '../docker/muse-bridge/ui-parser.js';
 
 describe('Muse UI parser & approval safety evaluator', () => {
@@ -295,5 +296,46 @@ describe('Muse UI parser & approval safety evaluator', () => {
 
     const inlineDisconnected = parseConnectedApps('Integrations Google Drive Connect Notion Disconnect', { allowInlineStatus: true });
     assert.equal(inlineDisconnected.googleDriveConnected, false);
+
+    // Real Muse Polish & English revoked Google Drive state ("Wymagane zalogowanie" / "Sign in required")
+    const plRelogin = parseConnectedApps('Łączniki Połączone Dysk Google Wymagane zalogowanie Wyświetl', { inConnectedTab: true });
+    assert.equal(plRelogin.googleDriveConnected, false);
+    assert.equal(plRelogin.googleDriveNeedsRelogin, true);
+    assert.equal(plRelogin.connectedApps.includes('Dysk Google'), false);
+
+    const enRelogin = parseConnectedApps('Connectors Connected Google Drive Sign in required View', { inConnectedTab: true });
+    assert.equal(enRelogin.googleDriveConnected, false);
+    assert.equal(enRelogin.googleDriveNeedsRelogin, true);
+
+    assert.equal(
+      detectDriveAuthErrorText('Produktywność Dysk Google Wymagane zalogowanie Wyświetl Dane finansowe (Plaid) Połącz'),
+      true,
+    );
+    assert.equal(
+      detectDriveAuthErrorText('Nie mam teraz dostępu: status Dysku Google to not_connected, connector is not connected; reconnect required.'),
+      true,
+    );
+    assert.equal(
+      detectDriveAuthErrorText('Sprawdziłam Dysk Google — widzę folder Genealogy i 10 plików.'),
+      false,
+    );
+    // Another connector's "Sign in required" must NOT taint Google Drive
+    assert.equal(
+      detectDriveAuthErrorText('Dysk Google Wyświetl Gmail Wymagane zalogowanie Połącz'),
+      false,
+    );
+    assert.equal(
+      detectDriveAuthErrorText('Dysk Google Wyświetl Linear Wymagane zalogowanie Połącz'),
+      false,
+    );
+    // Non-Drive "connector is not connected" or benign "expired" in genealogy prose must NOT trigger false positive
+    assert.equal(
+      detectDriveAuthErrorText('Gmail connector is not connected; reconnect required.'),
+      false,
+    );
+    assert.equal(
+      detectDriveAuthErrorText('Sprawdziłam Dysk Google — pełnomocnictwo wygasło w 2022 r., a plik ma expired records.'),
+      false,
+    );
   });
 });

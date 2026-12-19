@@ -517,15 +517,75 @@ export function extractLatestReply(beforeText, afterText, prompt) {
   return tail.slice(0, 2000);
 }
 
+const DRIVE_AUTH_ERROR_PHRASE_RE = new RegExp(
+  [
+    'wymagane\\s+(?:ponowne\\s+)?zalogowanie',
+    'wymagane\\s+ponowne\\s+po[lł][aą]czenie',
+    'wymaga\\s+(?:ponownego\\s+)?(?:zalogowania|po[lł][aą]czenia|autoryzacji)',
+    'sign\\s*in\\s+required',
+    'log\\s*in\\s+required',
+    'login\\s+required',
+    'reconnect\\s+required',
+    're-?auth(?:orize|enticate)?\\s+required',
+    '(?:authorization|session|token|connection|access)\\s+expired',
+    'wygas[lł][aoy]?\\s+(?:autoryzacj\\w*|sesj\\w*|po[lł][aą]czeni\\w*|token\\w*|dost[eę]p\\w*)',
+    '(?:autoryzacj\\w*|sesj\\w*|po[lł][aą]czeni\\w*|token\\w*)\\s+wygas[lł]\\w*',
+    'not_connected',
+    'not\\s+connected',
+    'disconnected',
+    'nie\\s*po[lł][aą]czon\\w*',
+    'od[lł][aą]czon\\w*',
+    'brak\\s+po[lł][aą]czenia',
+  ].join('|'),
+  'i',
+);
+
+const DRIVE_NAME_RE = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/i;
+
+/**
+ * Detect whether a Connectors panel text or assistant reply explicitly reports that
+ * Google Drive lost authorization ("Wymagane zalogowanie", "Sign in required",
+ * "connector is not connected; reconnect required", etc.).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function detectDriveAuthErrorText(text) {
+  const safe = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!safe) return false;
+  if (/\b(?:po[lł][aą]cz\s+dysk\s+ponownie|reconnect\s+google\s+drive)\b/i.test(safe)) {
+    return true;
+  }
+  if (/\bconnector\s+is\s+not\s+connected\b|\breconnect\s+required\b/i.test(safe)) {
+    if (DRIVE_NAME_RE.test(safe) || /\bGD\b/.test(safe)) {
+      return true;
+    }
+  }
+  const driveRe = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/gi;
+  let m;
+  while ((m = driveRe.exec(safe)) !== null) {
+    const windowAfter = safe.slice(m.index + m[0].length, m.index + m[0].length + 90);
+    // Stop at the row's action button or any other connector name so adjacent rows never taint Google Drive
+    const boundaryIdx = windowAfter.search(
+      /\b(?:View|Wyświetl|Manage|Zarządzaj|Connect|Połącz|Disconnect|Odłącz|Gmail|Notion|Slack|Calendar|Kalendarz|Instagram|GitHub|Plaid|Dane\s+finansowe|Arkusze|Sheets|Dropbox|OneDrive|Linear|Jira|Figma|Asana|Outlook|Box)\b/i,
+    );
+    const bounded = boundaryIdx >= 0 ? windowAfter.slice(0, boundaryIdx) : windowAfter;
+    if (DRIVE_AUTH_ERROR_PHRASE_RE.test(bounded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Parse connected apps (especially Google Drive) from Muse's Settings -> Connectors view.
  * Guards against false positives from "Available / Dostępne" sections, negated statuses
- * ("not connected"), and false negatives from tab bars ("Connected Available ...") or
- * per-row "Connected" badges.
+ * ("not connected", "Wymagane zalogowanie", "Sign in required"), and false negatives from
+ * tab bars ("Connected Available ...") or per-row "Connected" badges.
  *
  * @param {string} connectedText
  * @param {{ inConnectedTab?: boolean, allowInlineStatus?: boolean, nowIso?: string }} [opts]
- * @returns {{ googleDriveConnected: boolean, connectedApps: string[], checkedAt: string }}
+ * @returns {{ googleDriveConnected: boolean, googleDriveNeedsRelogin: boolean, connectedApps: string[], checkedAt: string }}
  */
 export function parseConnectedApps(
   connectedText,
@@ -572,16 +632,22 @@ export function parseConnectedApps(
     }
   }
 
+  const googleDriveNeedsRelogin = detectDriveAuthErrorText(section || inlineScope);
+
   const apps = [];
   const seen = new Set();
   if (section) {
-    for (const part of section.split(/\b(?:View|Manage|Disconnect|Connect|Connected|Połączono|Wyświetl|Zarządzaj|Odłącz|Połącz)\b/gi)) {
+    const cleanedSection = section.replace(new RegExp(DRIVE_AUTH_ERROR_PHRASE_RE.source, 'gi'), ' | ');
+    for (const part of cleanedSection.split(/(?:\s*\|\s*|\b(?:View|Manage|Disconnect|Connect|Connected|Połączono|Wyświetl|Zarządzaj|Odłącz|Połącz)\b)/gi)) {
       const cleaned = part.replace(/^[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+|[^A-Za-z0-9ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+$/g, '').trim();
       if (
         !cleaned
         || cleaned.length > 48
         || /^(?:Available|Featured|Productivity|Social|Dostępne|Wyróżnione|Produktywność|Społeczności|Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje|Settings|Ustawienia)$/i.test(cleaned)
       ) continue;
+      if (googleDriveNeedsRelogin && /^(?:Google\s*Drive|Dysk\s*Google)$/i.test(cleaned)) {
+        continue;
+      }
       const key = cleaned.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -590,26 +656,22 @@ export function parseConnectedApps(
     }
   }
 
-  const NEGATED_DRIVE_RE = /(?:Google\s*Drive|Dysk\s*Google)[^.]{0,40}\b(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*|brak\s+połączenia)\b/i;
   let googleDriveConnected = Boolean(section)
     && /(?:Google\s*Drive|Dysk\s*Google)/i.test(section)
-    && !NEGATED_DRIVE_RE.test(section);
+    && !googleDriveNeedsRelogin;
 
   // Fallback for single-page Connectors UI without a Connected heading:
   // requires Google Drive followed tightly (without crossing Connect/View/Add/another app) by Disconnect/Manage/Connected.
-  if (!googleDriveConnected && allowInlineStatus && inlineScope) {
+  if (!googleDriveConnected && !googleDriveNeedsRelogin && allowInlineStatus && inlineScope) {
     const driveRe = /(?:Google\s*Drive|Dysk\s*Google)/gi;
     let m;
     while ((m = driveRe.exec(inlineScope)) !== null) {
       const after = inlineScope.slice(m.index + m[0].length, m.index + m[0].length + 64);
-      if (/^\s*(?:is\s+)?(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*|brak\s+połączenia)\b/i.test(after)) {
-        continue;
-      }
       // Stop window at any negative/unconnected action or another connector name
-      const stopIdx = after.search(/\b(?:Connect|Połącz|View|Wyświetl|Add|Dodaj|Set\s+up|Skonfiguruj|Gmail|Notion|Slack|Calendar|GitHub|Dropbox|OneDrive|Linear|Jira)\b/i);
+      const stopIdx = after.search(/\b(?:Connect|Połącz|View|Wyświetl|Add|Dodaj|Set\s+up|Skonfiguruj|Gmail|Notion|Slack|Calendar|GitHub|Dropbox|OneDrive|Linear|Jira|Figma|Asana|Outlook|Box)\b/i);
       const bounded = stopIdx >= 0 ? after.slice(0, stopIdx) : after;
       if (
-        !/\b(?:not\s+connected|disconnected|nie\s*połączon\w*|odłączon\w*)\b/i.test(bounded)
+        !DRIVE_AUTH_ERROR_PHRASE_RE.test(bounded)
         && /\b(?:Disconnect|Manage|Connected|Odłącz|Zarządzaj|Połączono)\b/i.test(bounded)
       ) {
         googleDriveConnected = true;
@@ -621,6 +683,7 @@ export function parseConnectedApps(
 
   return {
     googleDriveConnected,
+    googleDriveNeedsRelogin,
     connectedApps: apps,
     checkedAt,
   };

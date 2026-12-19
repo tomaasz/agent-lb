@@ -12,6 +12,61 @@
 
 import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
 
+const REPLY_DRIVE_NAME_RE = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/i;
+const REPLY_DRIVE_AUTH_ERR_RE = new RegExp(
+  [
+    'wymagane\\s+(?:ponowne\\s+)?zalogowanie',
+    'wymagane\\s+ponowne\\s+po[lł][aą]czenie',
+    'wymaga\\s+(?:ponownego\\s+)?(?:zalogowania|po[lł][aą]czenia|autoryzacji)',
+    'sign\\s*in\\s+required',
+    'log\\s*in\\s+required',
+    'login\\s+required',
+    'reconnect\\s+required',
+    're-?auth(?:orize|enticate)?\\s+required',
+    '(?:authorization|session|token|connection|access)\\s+expired',
+    'wygas[lł][aoy]?\\s+(?:autoryzacj\\w*|sesj\\w*|po[lł][aą]czeni\\w*|token\\w*|dost[eę]p\\w*)',
+    '(?:autoryzacj\\w*|sesj\\w*|po[lł][aą]czeni\\w*|token\\w*)\\s+wygas[lł]\\w*',
+    'not_connected',
+    'not\\s+connected',
+    'disconnected',
+    'nie\\s*po[lł][aą]czon\\w*',
+    'od[lł][aą]czon\\w*',
+    'brak\\s+po[lł][aą]czenia',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Self-contained check (no cross-import into `docker/` so the `agent-lb` Docker image stays standalone)
+ * detecting when a live Muse reply reports revoked or disconnected Google Drive authorization.
+ *
+ * @param {string} replyText
+ * @returns {boolean}
+ */
+function replyIndicatesDriveDisconnected(replyText) {
+  const safe = String(replyText || '').replace(/\s+/g, ' ').trim();
+  if (!safe) return false;
+  if (/\b(?:po[lł][aą]cz\s+dysk\s+ponownie|reconnect\s+google\s+drive)\b/i.test(safe)) {
+    return true;
+  }
+  if (/\bconnector\s+is\s+not\s+connected\b|\breconnect\s+required\b/i.test(safe)) {
+    return REPLY_DRIVE_NAME_RE.test(safe) || /\bGD\b/.test(safe);
+  }
+  const driveRe = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/gi;
+  let m;
+  while ((m = driveRe.exec(safe)) !== null) {
+    const windowAfter = safe.slice(m.index + m[0].length, m.index + m[0].length + 90);
+    const boundaryIdx = windowAfter.search(
+      /\b(?:View|Wyświetl|Manage|Zarządzaj|Connect|Połącz|Disconnect|Odłącz|Gmail|Notion|Slack|Calendar|Kalendarz|Instagram|GitHub|Plaid|Dane\s+finansowe|Arkusze|Sheets|Dropbox|OneDrive|Linear|Jira|Figma|Asana|Outlook|Box)\b/i,
+    );
+    const bounded = boundaryIdx >= 0 ? windowAfter.slice(0, boundaryIdx) : windowAfter;
+    if (REPLY_DRIVE_AUTH_ERR_RE.test(bounded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
@@ -830,6 +885,15 @@ export class MuseAccountStore {
     if (typeof outcome.reply === 'string' && outcome.reply.trim()) {
       acc.lastReply = outcome.reply.trim().slice(0, 1000);
       acc.lastReplyAt = iso;
+      if (replyIndicatesDriveDisconnected(outcome.reply)) {
+        acc.googleDriveConnected = false;
+        acc.connectorsCheckedAt = iso;
+        if (Array.isArray(acc.connectedApps)) {
+          acc.connectedApps = acc.connectedApps.filter(
+            (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
+          );
+        }
+      }
     }
     if (Array.isArray(outcome.autoApprovedActions) && outcome.autoApprovedActions.length > 0) {
       if (!Array.isArray(acc.autoApprovalLog)) acc.autoApprovalLog = [];

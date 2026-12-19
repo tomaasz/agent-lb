@@ -386,4 +386,43 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
       /encryption key is required/i,
     );
   });
+
+  it('recordSendOutcome marks googleDriveConnected=false immediately when Muse replies with revoked Drive error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'muse-gd-revoked-'));
+    const storagePath = join(dir, 'accounts', 'muse.json');
+    const encryptionKeyPath = join(dir, 'keys', 'muse.key');
+    const store = new MuseAccountStore({
+      storagePath,
+      encryptionKeyPath,
+      regions: ['direct'],
+    });
+
+    await store.addAccount({ name: 'muse-9', vpnRegion: 'direct' });
+    await store.recordProbeResult('muse-9', {
+      state: 'healthy',
+      connectors: { googleDriveConnected: true, connectedApps: ['Google Drive', 'Notion'] },
+    });
+    assert.equal(store.getPublic('muse-9').googleDriveConnected, true);
+
+    // Benign reply mentioning "wygasło" / "expired" about historical records must NOT flip googleDriveConnected=false
+    const stillOk = await store.recordSendOutcome('muse-9', {
+      ok: true,
+      reply: 'Sprawdziłam Dysk Google — pełnomocnictwo z dokumentu wygasło w 1842 r. i plik zawiera expired records.',
+    });
+    assert.equal(stillOk.googleDriveConnected, true);
+
+    // Non-Drive connector error must NOT flip googleDriveConnected=false
+    const gmailErr = await store.recordSendOutcome('muse-9', {
+      ok: true,
+      reply: 'Gmail connector is not connected; reconnect required.',
+    });
+    assert.equal(gmailErr.googleDriveConnected, true);
+
+    const updated = await store.recordSendOutcome('muse-9', {
+      ok: true,
+      reply: 'Nie mam teraz dostępu: status Dysku Google to not_connected — connector is not connected; reconnect required. Połącz Dysk ponownie.',
+    });
+    assert.equal(updated.googleDriveConnected, false);
+    assert.deepEqual(updated.connectedApps, ['Notion']);
+  });
 });

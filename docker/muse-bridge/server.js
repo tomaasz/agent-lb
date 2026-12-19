@@ -26,6 +26,7 @@ import {
   extractLatestReply,
   sanitizeUiText,
   parseConnectedApps,
+  detectDriveAuthErrorText,
 } from './ui-parser.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -954,7 +955,10 @@ async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false)
   return page.evaluate(({ limit, useTabPanel }) => {
     const d = document.querySelector('[role="dialog"], [aria-modal="true"]');
     if (!d) return '';
-    const root = (useTabPanel && d.querySelector('[role="tabpanel"]')) || d;
+    const root = (useTabPanel && (
+      d.querySelector('[role="tabpanel"]:not([hidden]):not([aria-hidden="true"])')
+      || d.querySelector('[role="tabpanel"]')
+    )) || d;
     const parts = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
@@ -1094,17 +1098,26 @@ async function scrapeUsageAndConnectors(page) {
     if (await waitForVisibleLocator(connTab, 3500)) {
       await connTab.click({ timeout: 3000 });
       await page.waitForTimeout(1000);
+      // Capture initial Connectors view (e.g. "Dostępne" showing red "Dysk Google · Wymagane zalogowanie")
+      const initialConnText = await readDialogSpacedText(page, 2500, true);
+      const driveNeedsReloginInitial = detectDriveAuthErrorText(initialConnText);
+
       const connectedTab = dlg.getByText(/^(?:Connected|Połączone)$/i).first();
       if (await waitForVisibleLocator(connectedTab, 3000)) {
         await connectedTab.click({ timeout: 3000 });
         await page.waitForTimeout(1600);
         const connText = await readDialogSpacedText(page, 2500, true);
         connectors = parseConnectedApps(connText, { inConnectedTab: true });
-      } else {
-        const connText = await readDialogSpacedText(page, 2500, true);
-        if (/(?:Connected|Połączone|Google\s*Drive|Dysk\s*Google|Connectors|Łączniki)/i.test(connText)) {
-          connectors = parseConnectedApps(connText, { inConnectedTab: false, allowInlineStatus: true });
-        }
+      } else if (/(?:Connected|Połączone|Google\s*Drive|Dysk\s*Google|Connectors|Łączniki)/i.test(initialConnText)) {
+        connectors = parseConnectedApps(initialConnText, { inConnectedTab: false, allowInlineStatus: true });
+      }
+
+      if (connectors && driveNeedsReloginInitial) {
+        connectors.googleDriveConnected = false;
+        connectors.googleDriveNeedsRelogin = true;
+        connectors.connectedApps = (connectors.connectedApps || []).filter(
+          (a) => !/^(?:Google\s*Drive|Dysk\s*Google)$/i.test(String(a)),
+        );
       }
     }
 
