@@ -1,5 +1,6 @@
 import { hashPassword, isValidUserRole, normalizeUserRole } from './web-auth.js';
 import { readControlJson } from './control-body.js';
+import { isValidMuseAccountNameSegment } from './muse-accounts.js';
 
 const USERNAME_RE = /^[a-zA-Z0-9._-]{2,48}$/;
 export const MAX_RBAC_AUDIT_LOG = 100;
@@ -59,7 +60,7 @@ const OPERATOR_ALLOWED_POST = new Set([
   '/api/muse/check-all',
 ]);
 
-const OPERATOR_ALLOWED_MUSE_POST_RE = /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|check|token-limit|import-session|login-session(?:\/(?:complete|cancel))?|oauth\/(?:start|poll|cancel|refresh|import))$/;
+const OPERATOR_ALLOWED_MUSE_POST_SEGMENT_RE = /^\/api\/muse\/accounts\/([^/]+)\/(?:send|check|token-limit|import-session|login-session(?:\/(?:complete|cancel))?|oauth\/(?:start|poll|cancel|refresh|import))$/;
 
 /**
  * Determines whether a scoped `operator` role is permitted to invoke the
@@ -69,7 +70,11 @@ const OPERATOR_ALLOWED_MUSE_POST_RE = /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._
  */
 export function isOperatorAllowedPath(method, normApiPath) {
   if (method === 'GET') return OPERATOR_ALLOWED_GET.has(normApiPath);
-  if (method === 'POST') return OPERATOR_ALLOWED_POST.has(normApiPath) || OPERATOR_ALLOWED_MUSE_POST_RE.test(normApiPath);
+  if (method === 'POST') {
+    if (OPERATOR_ALLOWED_POST.has(normApiPath)) return true;
+    const m = normApiPath.match(OPERATOR_ALLOWED_MUSE_POST_SEGMENT_RE);
+    return Boolean(m && isValidMuseAccountNameSegment(m[1]));
+  }
   return false;
 }
 

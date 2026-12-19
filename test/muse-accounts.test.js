@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MuseAccountStore } from '../src/muse-accounts.js';
@@ -302,5 +302,88 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     fakeNow = Date.parse('2026-12-17T14:01:00.000Z');
     assert.equal(store.getPublic('muse-2').state, 'healthy');
     assert.equal(store.getPublic('muse-2').tokenLimitResetAt, null);
+  });
+
+  it('supports full email account names, encrypted passwords never leaked in public views, and atomic renameAccount', async () => {
+    const { store, storagePath, encryptionKeyPath } = makeStore();
+    const secretPwd = 'My$uperSecret!Pass2026';
+
+    const created = await store.addAccount({
+      name: 'Jan.Kowalski+1@Gmail.com',
+      password: secretPwd,
+    });
+    assert.equal(created.name, 'jan.kowalski+1@gmail.com');
+    assert.equal(created.email, 'jan.kowalski+1@gmail.com');
+    assert.equal(created.hasPassword, true);
+    assert.equal(created.password, undefined);
+    assert.equal(created.exchangeDir, '_akta_trans_exchange_jan.kowalski_1_gmail.com');
+    assert.equal(created.batchPrefix, 'batch_jan.kowalski_1_gmail.com');
+    assert.ok(!JSON.stringify(created).includes(secretPwd));
+
+    // Disk file is encrypted AES-256-GCM and NEVER contains plaintext password
+    const rawOnDisk = readFileSync(storagePath, 'utf8');
+    assert.ok(!rawOnDisk.includes(secretPwd));
+
+    await store.saveSession('jan.kowalski+1@gmail.com', { cookies: [{ name: 'sid', value: 'cookie-val' }] });
+    await store.saveMuseCodeAuth('jan.kowalski+1@gmail.com', { accessToken: 'tok-abc' });
+
+    // Rename preserves session, OAuth, password, and existing exchangeDir/batchPrefix
+    const renamed = await store.renameAccount('jan.kowalski+1@gmail.com', 'tomasz@example.com');
+    assert.equal(renamed.name, 'tomasz@example.com');
+    assert.equal(renamed.label, 'tomasz@example.com');
+    assert.equal(renamed.email, 'tomasz@example.com');
+    assert.equal(renamed.hasSession, true);
+    assert.equal(renamed.hasMuseCodeAuth, true);
+    assert.equal(renamed.hasPassword, true);
+    assert.equal(renamed.exchangeDir, '_akta_trans_exchange_jan.kowalski_1_gmail.com');
+    assert.equal(store.getPublic('jan.kowalski+1@gmail.com'), null);
+
+    // Reload from encrypted disk confirms password + rename persisted
+    const reloaded = new MuseAccountStore({
+      storagePath,
+      encryptionKeyPath,
+      regions: ['us-east', 'us-central', 'us-west'],
+    });
+    assert.equal(reloaded.getInternalAccount('tomasz@example.com').password, secretPwd);
+    assert.equal(reloaded.getPublic('tomasz@example.com').password, undefined);
+
+    // Clearing password via updateAccount(null)
+    const cleared = await reloaded.updateAccount('tomasz@example.com', { password: null });
+    assert.equal(cleared.hasPassword, false);
+    assert.equal(reloaded.getInternalAccount('tomasz@example.com').password, null);
+
+    // Refuses rename with 409 while inflight requests are active
+    reloaded.beginInflight('tomasz@example.com');
+    await assert.rejects(
+      () => reloaded.renameAccount('tomasz@example.com', 'busy@example.com'),
+      (err) => err?.statusCode === 409 && /in-flight/i.test(err?.message || ''),
+    );
+    assert.ok(reloaded.getPublic('tomasz@example.com'));
+    assert.equal(reloaded.getPublic('busy@example.com'), null);
+    reloaded.endInflight('tomasz@example.com');
+
+    // Atomic PATCH { newName, invalidField } rolls back completely without renaming
+    await assert.rejects(
+      () => reloaded.updateAccount('tomasz@example.com', { newName: 'partial@example.com', vpnRegion: 'no-such-region' }),
+      /Unknown vpnRegion/i,
+    );
+    assert.ok(reloaded.getPublic('tomasz@example.com'));
+    assert.equal(reloaded.getPublic('partial@example.com'), null);
+
+    // Rejects invalid names (traversal / double @)
+    await assert.rejects(() => reloaded.addAccount({ name: 'a..b@example.com' }));
+    await assert.rejects(() => reloaded.addAccount({ name: 'a@b@c.com' }));
+
+    // Fail-closed: cannot store password when encryptionKeyPath is not configured
+    const unencryptedRoot = mkdtempSync(join(tmpdir(), 'muse-unenc-'));
+    const unencryptedStore = new MuseAccountStore({
+      storagePath: join(unencryptedRoot, 'muse.json'),
+      encryptionKeyPath: null,
+      regions: ['us-east'],
+    });
+    await assert.rejects(
+      () => unencryptedStore.addAccount({ name: 'u@example.com', password: 'secret' }),
+      /encryption key is required/i,
+    );
   });
 });

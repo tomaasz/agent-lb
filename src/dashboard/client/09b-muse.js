@@ -332,10 +332,67 @@ var museFleetModule = (function () {
       }
       card.appendChild(head);
 
-      if (acc.email) {
-        card.appendChild(el('div', 'muse-account-email', t('museEmailLabel') + ': ' + acc.email));
-      } else if (!data.viewerMode) {
-        card.appendChild(el('div', 'muse-account-email is-unset', t('museEmailLabel') + ': ' + t('museEmailUnset')));
+      if (!data.viewerMode) {
+        var loginVal = acc.email || acc.name || '';
+        var loginRow = el('div', 'muse-cred-row');
+        loginRow.appendChild(el('span', 'muse-account-email' + (loginVal ? '' : ' is-unset'), t('museEmailLabel') + ': ' + (loginVal || t('museEmailUnset'))));
+        if (loginVal) {
+          var btnCopyLogin = el('button', 'btn btn-xs', t('museCopyLoginBtn'));
+          btnCopyLogin.type = 'button';
+          btnCopyLogin.addEventListener('click', function () {
+            copyMuseText(loginVal, t('museEmailLabel'));
+          });
+          loginRow.appendChild(btnCopyLogin);
+        }
+        card.appendChild(loginRow);
+
+        var pwdRow = el('div', 'muse-cred-row muse-admin-only');
+        pwdRow.appendChild(el(
+          'span',
+          'muse-account-email' + (acc.hasPassword ? '' : ' is-unset'),
+          t('musePasswordLabel') + ': ' + (acc.hasPassword ? '••••••••' : t('musePasswordUnset')),
+        ));
+        if (acc.hasPassword) {
+          var btnCopyPwd = el('button', 'btn btn-xs', t('museCopyPasswordBtn'));
+          btnCopyPwd.type = 'button';
+          btnCopyPwd.addEventListener('click', function () {
+            btnCopyPwd.disabled = true;
+            apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/password/reveal', 'POST', {})
+              .then(function (r) {
+                btnCopyPwd.disabled = false;
+                if (r && r.ok && typeof r.password === 'string' && r.password.length > 0) {
+                  copyMuseText(r.password, t('musePasswordLabel'));
+                } else {
+                  notifyMuse((r && r.error) || t('musePasswordRevealErr'), true);
+                }
+              })
+              .catch(function (err) {
+                btnCopyPwd.disabled = false;
+                notifyMuse((err && err.message) || t('musePasswordRevealErr'), true);
+              });
+          });
+          pwdRow.appendChild(btnCopyPwd);
+        }
+        var btnEditPwd = el('button', 'btn btn-xs', acc.hasPassword ? t('museEditPasswordBtn') : t('museSetPasswordBtn'));
+        btnEditPwd.type = 'button';
+        btnEditPwd.addEventListener('click', function () {
+          var nextPwd = window.prompt(t('musePasswordPrompt').replace('{name}', acc.name), '');
+          if (nextPwd === null) return;
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+            password: nextPwd === '' ? null : nextPwd,
+          }).then(function (r) {
+            if (r && r.ok) {
+              notifyMuse(t(nextPwd === '' ? 'musePasswordClearedMsg' : 'musePasswordSavedMsg').replace('{name}', acc.name));
+              loadMuseFleet();
+            } else {
+              notifyMuse((r && r.error) || 'Failed to update password', true);
+            }
+          }).catch(function (err) {
+            notifyMuse((err && err.message) || 'Failed to update password', true);
+          });
+        });
+        pwdRow.appendChild(btnEditPwd);
+        card.appendChild(pwdRow);
       }
 
       if (acc.hasSession) {
@@ -779,6 +836,39 @@ var museFleetModule = (function () {
         });
         actions.appendChild(btnImport);
 
+        var btnRename = el('button', 'btn btn-xs muse-admin-only', t('museRenameBtn'));
+        btnRename.type = 'button';
+        btnRename.addEventListener('click', function () {
+          var nextName = window.prompt(t('museRenamePrompt').replace('{name}', acc.name), acc.email || acc.name);
+          if (nextName === null) return;
+          var trimmedName = nextName.trim().toLowerCase();
+          if (!trimmedName || trimmedName === acc.name) return;
+          btnRename.disabled = true;
+          apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
+            newName: trimmedName,
+          }).then(function (r) {
+            btnRename.disabled = false;
+            if (r && r.ok && r.account) {
+              if (activeGuided && activeGuided.account === acc.name) {
+                activeGuided.account = r.account.name;
+                renderLoginBanner();
+              }
+              if (activeOauth && activeOauth.account === acc.name) {
+                activeOauth.account = r.account.name;
+                renderLoginBanner();
+              }
+              notifyMuse(t('museRenamedMsg').replace('{old}', acc.name).replace('{next}', r.account.name));
+              loadMuseFleet();
+            } else {
+              notifyMuse((r && r.error) || 'Failed to rename Muse account', true);
+            }
+          }).catch(function (err) {
+            btnRename.disabled = false;
+            notifyMuse((err && err.message) || 'Failed to rename Muse account', true);
+          });
+        });
+        actions.appendChild(btnRename);
+
         var btnEmail = el('button', 'btn btn-xs muse-admin-only', t('museEmailEditBtn'));
         btnEmail.type = 'button';
         btnEmail.addEventListener('click', function () {
@@ -903,11 +993,17 @@ var museFleetModule = (function () {
     var btnAdd = byId('btnMuseAdd');
     if (btnAdd) {
       btnAdd.addEventListener('click', function () {
-        var name = window.prompt('Muse account name (e.g. muse-4):', '');
+        var name = window.prompt(t('museAddNamePrompt'), '');
         if (!name || !name.trim()) return;
-        var email = window.prompt('Account email for ' + name.trim() + ' (optional):', '');
-        var payload = { name: name.trim() };
+        var cleanName = name.trim();
+        var email = cleanName.indexOf('@') >= 0
+          ? cleanName
+          : window.prompt(t('museAddEmailPrompt').replace('{name}', cleanName), '');
+        if (email === null) email = '';
+        var password = window.prompt(t('museAddPasswordPrompt').replace('{name}', cleanName), '');
+        var payload = { name: cleanName };
         if (email && email.trim()) payload.email = email.trim();
+        if (password && password.length > 0) payload.password = password;
         apiCall('/agent-lb/api/muse/accounts', 'POST', payload).then(function (r) {
           if (r && r.ok) {
             notifyMuse('Added ' + r.account.name + ' (' + r.account.vpnRegion + ')');

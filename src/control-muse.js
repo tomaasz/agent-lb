@@ -19,7 +19,7 @@ import { randomBytes } from 'node:crypto';
 import { readControlBody } from './control-body.js';
 import { SlidingWindowRpmLimiter } from './routing-policy.js';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
-import { normalizeMuseAccountName } from './muse-accounts.js';
+import { normalizeMuseAccountName, isValidMuseAccountNameSegment } from './muse-accounts.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
 import { normalizeImportedMuseSession } from './muse-session-import.js';
@@ -87,8 +87,9 @@ export function isClientKeyAllowedForMuse(entry) {
 export function isMuseAgentAllowedPath(method, normApiPath) {
   if (method === 'GET' && normApiPath === '/api/muse/accounts') return true;
   if (method === 'POST' && (normApiPath === '/api/muse/send' || normApiPath === '/api/muse/broadcast')) return true;
-  if (method === 'POST' && /^\/api\/muse\/accounts\/[a-z0-9][a-z0-9._-]{0,63}\/(?:send|check|token-limit)$/.test(normApiPath)) {
-    return true;
+  if (method === 'POST') {
+    const m = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/(?:send|check|token-limit)$/);
+    if (m && isValidMuseAccountNameSegment(m[1])) return true;
   }
   return false;
 }
@@ -144,6 +145,18 @@ export function createMuseControlHandler({
   const loginSessions = new Map();
   /** @type {Map<string, { accountName: string, deviceCode: string, userCode: string, verificationUri: string, verificationUriComplete: string, intervalSec: number, expiresAtMs: number }>} */
   const oauthFlows = new Map();
+  /** Track active async control operations (probe, login-session start, oauth start) per account to prevent rename races. @type {Map<string, number>} */
+  const pendingAccountOps = new Map();
+
+  function beginPendingOp(accountName) {
+    pendingAccountOps.set(accountName, (pendingAccountOps.get(accountName) || 0) + 1);
+  }
+
+  function endPendingOp(accountName) {
+    const next = Math.max(0, (pendingAccountOps.get(accountName) || 1) - 1);
+    if (next === 0) pendingAccountOps.delete(accountName);
+    else pendingAccountOps.set(accountName, next);
+  }
 
   function pruneExpiredLoginSessions() {
     const ts = now();
@@ -415,6 +428,7 @@ export function createMuseControlHandler({
     }
 
     const wasTokenLimited = internal.state === 'token_limited';
+    beginPendingOp(accountName);
     try {
       const probe = await transport.checkSession({
         account: internal,
@@ -481,6 +495,8 @@ export function createMuseControlHandler({
         status: 502,
         body: { ok: false, error: 'muse_probe_failed', detail: err?.message || 'probe_failed', account: accountName },
       };
+    } finally {
+      endPendingOp(accountName);
     }
   }
 
@@ -594,14 +610,61 @@ export function createMuseControlHandler({
       }
       try {
         const body = await parseJsonObject(req, 16 * 1024);
+        if (body.newName !== undefined && (pendingAccountOps.get(name) || 0) > 0) {
+          sendJson(res, 409, {
+            ok: false,
+            error: `Muse account "${name}" has active operations in progress; retry rename after completion`,
+          });
+          return true;
+        }
         const updated = await store.updateAccount(name, body);
-        sendJson(res, 200, { ok: true, account: updated });
+        const targetName = updated.name;
+        if (targetName !== name) {
+          for (const meta of loginSessions.values()) {
+            if (meta.accountName === name) meta.accountName = targetName;
+          }
+          for (const flow of oauthFlows.values()) {
+            if (flow.accountName === name) flow.accountName = targetName;
+          }
+        }
+        sendJson(res, 200, {
+          ok: true,
+          account: updated,
+          ...(targetName !== name ? { renamedFrom: name } : {}),
+        });
       } catch (err) {
         sendJson(res, /not found/i.test(err?.message) ? 404 : (err?.statusCode || 400), {
           ok: false,
           error: err?.message || 'invalid update',
         });
       }
+      return true;
+    }
+
+    // 2b. Admin-only password reveal: POST /api/muse/accounts/:name/password/reveal
+    const revealPwdMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/password\/reveal$/);
+    if (req.method === 'POST' && revealPwdMatch) {
+      if (isClientKeyCaller || !isAdmin) {
+        sendJson(res, 403, { ok: false, error: 'administrator role required' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(revealPwdMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const internal = store.getInternalAccount(name);
+      if (!internal) {
+        sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
+        return true;
+      }
+      if (!internal.password) {
+        sendJson(res, 404, { ok: false, error: 'no password saved for this account' });
+        return true;
+      }
+      sendJson(res, 200, { ok: true, account: name, password: internal.password });
       return true;
     }
 
@@ -624,6 +687,7 @@ export function createMuseControlHandler({
         sendJson(res, 404, { ok: false, error: `Muse account "${name}" not found` });
         return true;
       }
+      beginPendingOp(name);
       try {
         pruneExpiredLoginSessions();
         const body = await parseJsonObject(req, 8 * 1024);
@@ -647,6 +711,8 @@ export function createMuseControlHandler({
           return true;
         }
         sendJson(res, 502, { ok: false, error: err?.message || 'login_session_failed' });
+      } finally {
+        endPendingOp(name);
       }
       return true;
     }
@@ -804,6 +870,7 @@ export function createMuseControlHandler({
           sendJson(res, 429, { ok: false, error: 'too_many_active_oauth_flows' });
           return true;
         }
+        beginPendingOp(name);
         try {
           const flow = await startMuseCodeDeviceFlow({ fetchImpl, now });
           const flowId = randomBytes(24).toString('hex');
@@ -829,6 +896,8 @@ export function createMuseControlHandler({
           });
         } catch (err) {
           sendJson(res, 502, { ok: false, error: err?.message || 'muse_code_oauth_start_failed' });
+        } finally {
+          endPendingOp(name);
         }
         return true;
       }

@@ -618,4 +618,134 @@ describe('/api/muse/* REST API, RBAC, allowedProviders, rate limits & fail-close
       await env.close();
     }
   });
+
+  it('supports full email names, PATCH rename, and strictly admin-only password reveal (403 for operator/viewer/station)', async () => {
+    const env = await startTestServer();
+    try {
+      const secretPwd = 'Muse-Secret-Pass#99';
+
+      // Admin creates full-email account with encrypted password
+      const rAdd = await fetch(`${env.baseUrl}/api/muse/accounts`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'jan.kowalski@gmail.com', password: secretPwd }),
+      });
+      assert.equal(rAdd.status, 201);
+      const addJson = await rAdd.json();
+      assert.equal(addJson.account.name, 'jan.kowalski@gmail.com');
+      assert.equal(addJson.account.hasPassword, true);
+      assert.ok(!JSON.stringify(addJson).includes(secretPwd));
+
+      // Admin renames muse-1 -> full email keeping its session & exchangeDir
+      const rRename = await fetch(`${env.baseUrl}/api/muse/accounts/muse-1`, {
+        method: 'PATCH',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ newName: 'anna@example.com', password: secretPwd }),
+      });
+      assert.equal(rRename.status, 200);
+      const renJson = await rRename.json();
+      assert.equal(renJson.account.name, 'anna@example.com');
+      assert.equal(renJson.account.hasSession, true);
+      assert.equal(renJson.account.hasPassword, true);
+      assert.equal(renJson.account.exchangeDir, '_akta_trans_exchange');
+      assert.equal(renJson.renamedFrom, 'muse-1');
+      assert.ok(!JSON.stringify(renJson).includes(secretPwd));
+
+      // Duplicate rename -> 409
+      const rDup = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2`, {
+        method: 'PATCH',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ newName: 'anna@example.com' }),
+      });
+      assert.equal(rDup.status, 409);
+
+      // Atomic combined PATCH { newName, invalidRegion } -> 400 and original name preserved
+      const rBadCombo = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2`, {
+        method: 'PATCH',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ newName: 'never-saved@example.com', vpnRegion: 'invalid-region' }),
+      });
+      assert.equal(rBadCombo.status, 400);
+      assert.ok(env.museStore.getPublic('muse-2'));
+      assert.equal(env.museStore.getPublic('never-saved@example.com'), null);
+
+      // Rename while inflight -> 409
+      env.museStore.beginInflight('muse-2');
+      try {
+        const rBusy = await fetch(`${env.baseUrl}/api/muse/accounts/muse-2`, {
+          method: 'PATCH',
+          headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+          body: JSON.stringify({ newName: 'busy-rename@example.com' }),
+        });
+        assert.equal(rBusy.status, 409);
+      } finally {
+        env.museStore.endInflight('muse-2');
+      }
+
+      // Station key & operator can call /send on URL-encoded full email name
+      const encAnna = encodeURIComponent('anna@example.com');
+      const rSendAgent = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/send`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'hello email account' }),
+      });
+      assert.equal(rSendAgent.status, 200);
+
+      const rCheckOp = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/check`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(rCheckOp.status, 200);
+
+      // GET /api/muse/accounts NEVER exposes plaintext password (even to admin or station key)
+      for (const headers of [
+        { 'x-api-key': 'master-admin-key-123456' },
+        { 'x-api-key': 'key-muse-only-123456' },
+        { cookie: env.viewerCookie },
+      ]) {
+        const rList = await fetch(`${env.baseUrl}/api/muse/accounts`, { headers });
+        assert.equal(rList.status, 200);
+        const listTxt = await rList.text();
+        assert.ok(!listTxt.includes(secretPwd));
+      }
+
+      // POST /password/reveal: 403 for operator, viewer, and muse-authorized station key
+      const rRevOp = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/password/reveal`, {
+        method: 'POST',
+        headers: { cookie: env.opCookie, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rRevOp.status, 403);
+
+      const rRevViewer = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/password/reveal`, {
+        method: 'POST',
+        headers: { cookie: env.viewerCookie, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rRevViewer.status, 403);
+
+      const rRevStation = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/password/reveal`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'key-muse-only-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rRevStation.status, 403);
+
+      // POST /password/reveal: 200 for admin with Cache-Control: no-store
+      const rRevAdmin = await fetch(`${env.baseUrl}/api/muse/accounts/${encAnna}/password/reveal`, {
+        method: 'POST',
+        headers: { 'x-api-key': 'master-admin-key-123456', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(rRevAdmin.status, 200);
+      assert.equal(rRevAdmin.headers.get('cache-control'), 'no-store');
+      const revJson = await rRevAdmin.json();
+      assert.equal(revJson.ok, true);
+      assert.equal(revJson.account, 'anna@example.com');
+      assert.equal(revJson.password, secretPwd);
+    } finally {
+      await env.close();
+    }
+  });
 });

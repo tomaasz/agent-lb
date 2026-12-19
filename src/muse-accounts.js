@@ -12,11 +12,11 @@
 
 import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
 
-export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const MUSE_ACCOUNT_NAME_RE = /^[a-z0-9][a-z0-9._+-]{0,63}(?:@[a-z0-9][a-z0-9.-]{0,62})?$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 
 /**
- * Validate a Muse account name (`muse-1`, `muse-2`, ...).
+ * Validate a Muse account name (`muse-1`, `jan.kowalski`, `jan@example.com`, ...).
  *
  * @param {any} raw
  * @returns {string}
@@ -24,10 +24,46 @@ const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F]/;
 export function normalizeMuseAccountName(raw) {
   if (typeof raw !== 'string') throw new Error('Muse account name must be a string');
   const name = raw.trim().toLowerCase();
-  if (!MUSE_ACCOUNT_NAME_RE.test(name)) {
-    throw new Error('Muse account name must match /^[a-z0-9][a-z0-9._-]{0,63}$/');
+  if (!name || name.length > 128 || name.includes('..') || !MUSE_ACCOUNT_NAME_RE.test(name)) {
+    throw new Error('Muse account name must be a valid identifier or email (e.g. jan@gmail.com or muse-1)');
   }
   return name;
+}
+
+/**
+ * Validate a possibly URL-encoded single `:name` path segment for `/api/muse/accounts/:name/*`.
+ *
+ * @param {string} rawSegment
+ * @returns {boolean}
+ */
+export function isValidMuseAccountNameSegment(rawSegment) {
+  if (typeof rawSegment !== 'string' || !rawSegment) return false;
+  try {
+    normalizeMuseAccountName(decodeURIComponent(rawSegment));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validate an optional Muse account password. Requires AES-256-GCM encryption at rest.
+ *
+ * @param {any} raw
+ * @param {boolean} hasEncryptionKey
+ * @returns {string | null | undefined}
+ */
+function normalizeMusePassword(raw, hasEncryptionKey) {
+  if (raw === undefined) return undefined;
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') throw new Error('password must be a string');
+  if (raw.length > 256 || CONTROL_CHAR_RE.test(raw)) {
+    throw new Error('password contains invalid characters or exceeds 256 characters');
+  }
+  if (!hasEncryptionKey) {
+    throw new Error('Muse encryption key is required to store account passwords');
+  }
+  return raw;
 }
 
 /**
@@ -64,7 +100,9 @@ function normalizeVaultRef(raw) {
  */
 function normalizeExchangeDir(raw, name) {
   if (raw === undefined) {
-    return name === 'muse-1' ? '_akta_trans_exchange' : `_akta_trans_exchange_${name}`;
+    if (name === 'muse-1') return '_akta_trans_exchange';
+    const safeSlug = name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+    return `_akta_trans_exchange_${safeSlug}`;
   }
   if (raw === null || String(raw).trim() === '') return null;
   const s = String(raw).trim();
@@ -83,7 +121,9 @@ function normalizeExchangeDir(raw, name) {
  */
 function normalizeBatchPrefix(raw, name) {
   if (raw === undefined) {
-    return name === 'muse-1' ? 'batch' : `batch_${name}`;
+    if (name === 'muse-1') return 'batch';
+    const safeSlug = name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 48);
+    return `batch_${safeSlug}`;
   }
   if (raw === null || String(raw).trim() === '') return null;
   const s = String(raw).trim();
@@ -229,6 +269,7 @@ export class MuseAccountStore {
           connectedApps: normalizeConnectedApps(acc.connectedApps),
           connectorsCheckedAt: typeof acc.connectorsCheckedAt === 'string' ? acc.connectorsCheckedAt : null,
           createdAt: acc.createdAt || new Date(this._now()).toISOString(),
+          password: typeof acc.password === 'string' && acc.password.length > 0 ? acc.password : null,
           sessionBlob: acc.sessionBlob || null,
           museCodeAuth: acc.museCodeAuth && typeof acc.museCodeAuth === 'object' ? acc.museCodeAuth : null,
         });
@@ -358,10 +399,11 @@ export class MuseAccountStore {
       vpnRegion = this._pickBalancedRegion();
     }
 
-    const email = typeof input?.email === 'string' && input.email.trim()
-      ? input.email.trim().slice(0, 160)
-      : null;
+    const email = input?.email !== undefined
+      ? (typeof input.email === 'string' && input.email.trim() ? input.email.trim().slice(0, 160) : null)
+      : (name.includes('@') ? name : null);
     if (email && CONTROL_CHAR_RE.test(email)) throw new Error('email contains invalid characters');
+    const password = normalizeMusePassword(input?.password, Boolean(this._encryptionKeyPath)) ?? null;
 
     const label = typeof input?.label === 'string' && input.label.trim()
       ? input.label.trim().slice(0, 64)
@@ -407,6 +449,7 @@ export class MuseAccountStore {
       connectedApps: [],
       connectorsCheckedAt: null,
       createdAt: new Date(this._now()).toISOString(),
+      password,
       sessionBlob: null,
       museCodeAuth: null,
     };
@@ -430,70 +473,121 @@ export class MuseAccountStore {
     const name = normalizeMuseAccountName(rawName);
     const acc = this._accounts.get(name);
     if (!acc) throw new Error(`Muse account "${name}" not found`);
+
+    let targetName = name;
+    if (patch.newName !== undefined) {
+      targetName = normalizeMuseAccountName(patch.newName);
+      if (targetName !== name) {
+        if ((this._activeLoads.get(name) || 0) > 0) {
+          const err = new Error(`Muse account "${name}" has active in-flight requests; retry rename after completion`);
+          /** @type {any} */ (err).statusCode = 409;
+          throw err;
+        }
+        if (this._accounts.has(targetName)) {
+          const err = new Error(`Muse account "${targetName}" already exists`);
+          /** @type {any} */ (err).statusCode = 409;
+          throw err;
+        }
+      }
+    }
+
     const backup = structuredClone(acc);
+    const candidate = structuredClone(acc);
+
+    if (targetName !== name) {
+      candidate.name = targetName;
+      if (candidate.label === name) {
+        candidate.label = targetName;
+      }
+      if (targetName.includes('@') && (!candidate.email || candidate.email.toLowerCase() === name)) {
+        candidate.email = targetName;
+      }
+    }
 
     if (patch.label !== undefined) {
       if (typeof patch.label !== 'string') throw new Error('label must be a string');
       const lbl = patch.label.trim().slice(0, 64);
       if (!lbl || CONTROL_CHAR_RE.test(lbl)) throw new Error('label is invalid');
-      acc.label = lbl;
+      candidate.label = lbl;
     }
     if (patch.email !== undefined) {
       if (patch.email === null || patch.email === '') {
-        acc.email = null;
+        candidate.email = null;
       } else {
         if (typeof patch.email !== 'string') throw new Error('email must be a string');
         const em = patch.email.trim().slice(0, 160);
         if (CONTROL_CHAR_RE.test(em)) throw new Error('email contains invalid characters');
-        acc.email = em || null;
+        candidate.email = em || null;
       }
     }
     if (patch.vaultRef !== undefined) {
-      acc.vaultRef = normalizeVaultRef(patch.vaultRef);
+      candidate.vaultRef = normalizeVaultRef(patch.vaultRef);
     }
     if (patch.vpnRegion !== undefined) {
       const requested = String(patch.vpnRegion).trim().toLowerCase();
       if (!this._regions.includes(requested)) {
         throw new Error(`Unknown vpnRegion "${requested}"`);
       }
-      acc.vpnRegion = requested;
+      candidate.vpnRegion = requested;
     }
     if (patch.exchangeDir !== undefined) {
-      acc.exchangeDir = normalizeExchangeDir(patch.exchangeDir, name);
+      candidate.exchangeDir = normalizeExchangeDir(patch.exchangeDir, targetName);
     }
     if (patch.batchPrefix !== undefined) {
-      acc.batchPrefix = normalizeBatchPrefix(patch.batchPrefix, name);
+      candidate.batchPrefix = normalizeBatchPrefix(patch.batchPrefix, targetName);
     }
     if (patch.transport !== undefined) {
       if (patch.transport !== 'browser-bridge' && patch.transport !== 'http-api') {
         throw new Error('transport must be "browser-bridge" or "http-api"');
       }
-      acc.transport = patch.transport;
+      candidate.transport = patch.transport;
     }
     if (patch.defaultThreadId !== undefined) {
       if (patch.defaultThreadId === null || patch.defaultThreadId === '') {
-        acc.defaultThreadId = null;
+        candidate.defaultThreadId = null;
       } else {
         if (typeof patch.defaultThreadId !== 'string') throw new Error('defaultThreadId must be a string');
         const tid = patch.defaultThreadId.trim().slice(0, 128);
         if (CONTROL_CHAR_RE.test(tid)) throw new Error('defaultThreadId contains invalid characters');
-        acc.defaultThreadId = tid || null;
+        candidate.defaultThreadId = tid || null;
       }
     }
     if (patch.enabled !== undefined) {
-      acc.enabled = Boolean(patch.enabled);
+      candidate.enabled = Boolean(patch.enabled);
     }
     if (patch.autoApproveDriveTools !== undefined) {
-      acc.autoApproveDriveTools = Boolean(patch.autoApproveDriveTools);
+      candidate.autoApproveDriveTools = Boolean(patch.autoApproveDriveTools);
     }
+    if (patch.password !== undefined) {
+      candidate.password = normalizeMusePassword(patch.password, Boolean(this._encryptionKeyPath)) ?? null;
+    }
+
+    if (targetName !== name) {
+      this._accounts.delete(name);
+    }
+    this._accounts.set(targetName, candidate);
 
     try {
       await this._persist();
     } catch (err) {
+      if (targetName !== name) {
+        this._accounts.delete(targetName);
+      }
       this._accounts.set(name, backup);
       throw err;
     }
-    return this.toPublicView(acc);
+    return this.toPublicView(candidate);
+  }
+
+  /**
+   * Rename an existing Muse account preserving its encrypted session, OAuth credentials,
+   * password, exchangeDir, batchPrefix, and runtime state. Refuses with 409 if inflight.
+   *
+   * @param {string} oldRawName
+   * @param {string} newRawName
+   */
+  async renameAccount(oldRawName, newRawName) {
+    return this.updateAccount(oldRawName, { newName: newRawName });
   }
 
   /** @param {string} rawName */
@@ -1064,6 +1158,7 @@ export class MuseAccountStore {
       enabled: acc.enabled,
       state,
       hasSession: Boolean(acc.sessionBlob),
+      hasPassword: Boolean(acc.password),
       hasMuseCodeAuth: this._hasMuseCodeAuth(acc),
       museCodeConnected: this._hasMuseCodeAuth(acc),
       museCodeUpdatedAt: acc.museCodeAuth?.updatedAt || null,

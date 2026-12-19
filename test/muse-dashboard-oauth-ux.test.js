@@ -361,3 +361,85 @@ test("Active OAuth rejects non-Meta verification URLs client-side (defense-in-de
   assert.equal(collectNodes(nodesById.museLoginBanner, (n) => n.tagName === "A").length, 0);
   assert.equal(collectNodes(nodesById.listMuse, (n) => n.tagName === "A").length, 0);
 });
+
+test("Muse card supports copyable login, on-demand masked password reveal copy, and rename without leaking password into DOM", async () => {
+  const apiCalls = [];
+  const promptQueue = ["nowy@example.com"];
+  const { sandbox, nodesById, copied, notes } = loadMuseDashboardSandbox({
+    lang: "pl",
+    apiHandler: (url, method, body) => {
+      apiCalls.push({ url, method, body });
+      if (url === "/agent-lb/api/muse/accounts") {
+        return {
+          ok: true,
+          enabled: true,
+          regions: { direct: { ok: true, mode: "direct", label: "Direct" } },
+          accounts: [
+            {
+              name: "jan@gmail.com",
+              email: "jan@gmail.com",
+              state: "healthy",
+              enabled: true,
+              vpnRegion: "direct",
+              hasSession: true,
+              hasPassword: true,
+              museCodeConnected: false,
+            },
+          ],
+        };
+      }
+      if (url === `/agent-lb/api/muse/accounts/${encodeURIComponent("jan@gmail.com")}/password/reveal`) {
+        return { ok: true, account: "jan@gmail.com", password: "SecretPassword!42" };
+      }
+      if (url === `/agent-lb/api/muse/accounts/${encodeURIComponent("jan@gmail.com")}` && method === "PATCH") {
+        return { ok: true, account: { name: body.newName, email: body.newName, hasPassword: true } };
+      }
+      return { ok: true };
+    },
+  });
+  sandbox.window.prompt = () => promptQueue.shift() ?? null;
+
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  // Password must NOT be in DOM text before or after reveal
+  const domTextBefore = collectNodes(nodesById.listMuse, () => true).map((n) => n.textContent).join("\n");
+  assert.ok(!domTextBefore.includes("SecretPassword!42"));
+  assert.match(domTextBefore, /Hasło: ••••••••/);
+
+  // Copy login button copies full email
+  const copyLoginBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Kopiuj login",
+  )[0];
+  assert.ok(copyLoginBtn);
+  copyLoginBtn.click();
+  assert.equal(copied[0].text, "jan@gmail.com");
+
+  // Copy password calls admin /password/reveal and copies revealed password
+  const copyPwdBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Kopiuj hasło",
+  )[0];
+  assert.ok(copyPwdBtn);
+  copyPwdBtn.click();
+  await flushMicrotasks();
+  assert.equal(copied[1].text, "SecretPassword!42");
+
+  const domTextAfter = collectNodes(nodesById.listMuse, () => true).map((n) => n.textContent).join("\n");
+  assert.ok(!domTextAfter.includes("SecretPassword!42"));
+
+  // Rename button sends PATCH { newName }
+  const renameBtn = collectNodes(
+    nodesById.listMuse,
+    (n) => n.tagName === "BUTTON" && n.textContent === "Zmień nazwę",
+  )[0];
+  assert.ok(renameBtn);
+  renameBtn.click();
+  await flushMicrotasks();
+  assert.equal(
+    apiCalls.some((c) => c.method === "PATCH" && c.body?.newName === "nowy@example.com"),
+    true,
+  );
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("nowy@example.com")), true);
+});
