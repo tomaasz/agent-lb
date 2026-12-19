@@ -1,4 +1,4 @@
-/* global chrome, importScripts, AgentLbOnboardUtils, document, window, HTMLInputElement, Event, KeyboardEvent */
+/* global chrome, importScripts, AgentLbOnboardUtils, document, window, HTMLInputElement, KeyboardEvent */
 'use strict';
 
 importScripts('onboard-utils.js');

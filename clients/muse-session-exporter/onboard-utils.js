@@ -1,4 +1,4 @@
-/* global self, window, module */
+/* global self */
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module && module.exports) {
