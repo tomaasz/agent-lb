@@ -1080,12 +1080,18 @@ async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false)
       return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
     });
     if (dialogs.length === 0) return '';
-    // Prefer the last visible dialog matching actual Settings modal sections (never a small "Settings" menu popover)
+    // Prefer the LARGEST visible dialog matching actual Settings modal sections (so an outer full Settings modal
+    // always wins over a nested sidebar sub-dialog or small menu popover).
     let chosen = null;
-    for (let i = dialogs.length - 1; i >= 0; i -= 1) {
-      if (modalRe.test(extractText(dialogs[i]).slice(0, 800))) {
-        chosen = dialogs[i];
-        break;
+    let bestScore = -1;
+    for (const d of dialogs) {
+      const txt = extractText(d);
+      if (!modalRe.test(txt.slice(0, 800))) continue;
+      const r = d.getBoundingClientRect();
+      const score = (r.width * r.height) + (txt.length * 10);
+      if (score > bestScore) {
+        bestScore = score;
+        chosen = d;
       }
     }
     if (!chosen) chosen = dialogs[dialogs.length - 1];
@@ -1119,10 +1125,13 @@ async function findOpenSettingsDialog(page, timeoutMs = 0) {
   while (true) {
     const all = page.locator('[role="dialog"], [aria-modal="true"]');
     const count = await all.count().catch(() => 0);
-    for (let i = count - 1; i >= 0; i -= 1) {
+    let bestLoc = null;
+    let bestScore = -1;
+    for (let i = 0; i < count; i += 1) {
       const loc = all.nth(i);
       if (!(await loc.isVisible().catch(() => false))) continue;
-      const txt = await loc.evaluate((el) => {
+      const info = await loc.evaluate((el) => {
+        const r = el.getBoundingClientRect();
         const parts = [];
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
         let node;
@@ -1132,12 +1141,21 @@ async function findOpenSettingsDialog(page, timeoutMs = 0) {
           const t = (node.nodeValue || '').trim();
           if (t) parts.push(t);
         }
-        return parts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 800);
-      }).catch(() => '');
-      if (SETTINGS_MODAL_CONTENT_RE.test(txt)) {
-        return loc;
+        const txt = parts.join(' ').replace(/\s+/g, ' ').trim();
+        return {
+          head: txt.slice(0, 800),
+          len: txt.length,
+          area: Math.round(r.width * r.height),
+        };
+      }).catch(() => null);
+      if (!info || !SETTINGS_MODAL_CONTENT_RE.test(info.head)) continue;
+      const score = info.area + (info.len * 10);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLoc = loc;
       }
     }
+    if (bestLoc) return bestLoc;
     if (Date.now() >= deadline) return null;
     await page.waitForTimeout(250);
   }
@@ -1358,6 +1376,15 @@ async function scrapeUsageAndConnectors(page) {
       await usageBtn.click({ timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(900);
     }
+    // Wait briefly for Usage progressbar / plan text to hydrate inside the outer Settings modal
+    for (let w = 0; w < 6; w += 1) {
+      const hasUsage = await dlg.evaluate((d) => (
+        d.querySelectorAll('[role="progressbar"], [aria-valuenow]').length > 0
+        || /(?:Weekly\s+limit|Limit\s+tygodniowy|Free\s+plan|Plan\s+bezp[lł]atny)/i.test(d.textContent || '')
+      )).catch(() => false);
+      if (hasUsage) break;
+      await page.waitForTimeout(400);
+    }
     const rawText = await readDialogSpacedText(page, 2500);
     const bars = await dlg.evaluate((d) => (
       Array.from(d.querySelectorAll('[role="progressbar"], [aria-valuenow]')).map((el) => ({
@@ -1369,7 +1396,15 @@ async function scrapeUsageAndConnectors(page) {
     const uMatch = rawText.match(/\b(?:Usage|Użycie|Wykorzystanie|Zużycie)\b/i);
     const uIdx = uMatch ? uMatch.index : -1;
     usage = parseUsageSection(uIdx >= 0 ? rawText.slice(uIdx, uIdx + 800) : rawText.slice(0, 800), bars);
-    diag.push(`u=${usage ? '1' : `0(len=${rawText.length},b=${bars.length})`}`);
+    if (!usage) {
+      const dim = await dlg.evaluate((d) => {
+        const r = d.getBoundingClientRect();
+        return `${Math.round(r.width)}x${Math.round(r.height)}`;
+      }).catch(() => '?');
+      diag.push(`u=0(len=${rawText.length},b=${bars.length},dim=${dim})`);
+    } else {
+      diag.push('u=1');
+    }
 
     const connTab = dlg.getByText(/^(?:Connectors|Łączniki|Integrations|Integracje|Apps|Aplikacje)$/i).first();
     if (await waitForVisibleLocator(connTab, 3500)) {
@@ -1385,7 +1420,8 @@ async function scrapeUsageAndConnectors(page) {
         await page.waitForTimeout(1600);
         const connText = await readDialogSpacedText(page, 2500, true);
         connectors = parseConnectedApps(connText, { inConnectedTab: true });
-      } else if (/(?:Connected|Połączone|Google\s*Drive|Dysk\s*Google|Connectors|Łączniki)/i.test(initialConnText)) {
+      } else if (/(?:Connected|Połączone|Available|Dostępne|Google\s*Drive|Dysk\s*Google|OpenTable|Gmail)/i.test(initialConnText)) {
+        // Only parse inline connectors when actual connector content is visible (never sidebar-only "Connectors" text!)
         connectors = parseConnectedApps(initialConnText, { inConnectedTab: false, allowInlineStatus: true });
       }
 
