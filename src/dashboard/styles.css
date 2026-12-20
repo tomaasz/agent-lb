@@ -1016,9 +1016,9 @@
     border-color: var(--card-hover-border);
   }
   .status-filter-chip.active {
-    color: var(--accent);
+    color: var(--heading);
     background: var(--accent-glow);
-    border-color: var(--accent-border);
+    border-color: var(--accent);
   }
   .status-filter-count {
     font-size: var(--fs-xs);
@@ -1030,8 +1030,8 @@
     color: var(--text);
   }
   .status-filter-chip.active .status-filter-count {
-    background: var(--accent-glow);
-    color: var(--accent);
+    background: var(--panel);
+    color: var(--heading);
   }
   .accounts-density-toggle {
     display: inline-flex;
@@ -1066,9 +1066,9 @@
     background: var(--surface-hover);
   }
   .density-btn.active {
-    color: var(--accent);
+    color: var(--heading);
     background: var(--accent-glow);
-    border-color: var(--accent-border);
+    border-color: var(--accent);
   }
   .accounts-filter-empty {
     display: flex;
@@ -1142,9 +1142,9 @@
     border-color: var(--card-hover-border);
   }
   .provider-subtab.active {
-    color: var(--accent);
+    color: var(--heading);
     background: var(--accent-glow);
-    border-color: var(--accent-border);
+    border-color: var(--accent);
   }
   .provider-subtab-count {
     font-size: var(--fs-xs);
@@ -1156,8 +1156,8 @@
     color: var(--text);
   }
   .provider-subtab.active .provider-subtab-count {
-    background: var(--accent-glow);
-    color: var(--accent);
+    background: var(--panel);
+    color: var(--heading);
   }
   .provider-subtab-issue {
     font-size: var(--fs-xs);
@@ -1512,6 +1512,8 @@
     min-height: 28px;
     height: auto;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .badge-source {
     color: var(--heading);
@@ -3400,6 +3402,7 @@
     .btn-xs { min-height: 36px; }
     .btn-icon, .btn-rename, .btn-copy-name { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
     .main-nav-tab { min-height: 44px; padding: var(--space-2) var(--space-3); }
+    .policy-toggle-btn { min-height: 44px; }
     .provider-subtab { min-height: 44px; }
     .accounts-sticky-bar { position: static; }
     .accounts-sticky-row { flex-direction: column; align-items: stretch; }

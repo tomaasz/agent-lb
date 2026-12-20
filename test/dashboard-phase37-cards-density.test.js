@@ -623,14 +623,18 @@ test("CARD-37-01 (AGY & RBAC): AGY moves secondary actions to <details class='ca
   const rerenderedAgyMore = listAgy.children[2].querySelector(".card-more-menu");
   assert.equal(rerenderedAgyMore.open, true, "AGY .card-more-menu open state must survive polling");
 
-  // Operator hides delete in pool cards and copy/export in AGY cards
+  // Operator hides admin-only Relogin/Export/Delete in pool cards and copy/export in AGY cards
   const opBox = createPhase37Sandbox({ lang: "pl", role: "operator" });
   opBox.sandbox.renderAccountsGrid({
     currentByProvider: {},
-    accounts: [{ name: "c1", provider: "anthropic", type: "oauth", status: "ok", usage: {} }],
+    accounts: [
+      { name: "c1", provider: "anthropic", type: "oauth", status: "ok", usage: {} },
+      { name: "byok1", provider: "codex", type: "apikey", upstream: "https://openrouter.ai", hasBackendQuota: true, status: "ok", usage: {} },
+    ],
   });
-  const opClaudeLabels = opBox.listClaude.children[0].querySelector(".card-more-body").children.map((c) => c.textContent);
-  assert.equal(opClaudeLabels.some((t) => t.includes("Usuń")), false, "Operator must not see Delete in More menu");
+  assert.equal(opBox.listClaude.children[0].querySelector(".card-more-menu"), null, "Operator must not see empty More menu or admin-only Relogin/Export/Delete on OAuth pool card");
+  const opByokLabels = opBox.listCodex.children[0].querySelector(".card-more-body").children.map((c) => c.textContent);
+  assert.equal(opByokLabels.some((t) => t.includes("Usuń") || t.includes("Eksport")), false, "Operator must not see Export or Delete in More menu");
 
   opBox.sandbox.renderAgyAccounts(sampleAgy);
   const opAgyMore = opBox.listAgy.children[2].querySelector(".card-more-menu");
