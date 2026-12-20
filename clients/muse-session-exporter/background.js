@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.3.1';
+const EXT_VERSION = '2.4.0';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -1430,6 +1430,9 @@ async function runSingleAccountOnboard(job, item, conn, options) {
   }
 
   // 1. Create or update account record in AgentLB
+  const chosenRegion = typeof options.vpnRegion === 'string' && options.vpnRegion.trim()
+    ? options.vpnRegion.trim().toLowerCase()
+    : '';
   if (!item.existsInAgentLb) {
     const createBody = {
       name: item.accountName,
@@ -1439,17 +1442,20 @@ async function runSingleAccountOnboard(job, item, conn, options) {
       autoApproveDriveTools: options.autoApproveDriveTools !== false,
       enabled: true,
     };
+    if (chosenRegion) createBody.vpnRegion = chosenRegion;
     if (item.password) createBody.password = item.password;
     const created = await agentLbApiBg('/accounts', 'POST', createBody, conn);
     if (!created.ok) {
       throw new Error(`POST /accounts HTTP ${created.status || 'net'}: ${created.data?.error || created.error || 'create_failed'}`);
     }
-    addJobLog(job, `+ Utworzono konto ${item.accountName} (${item.email}, folder ${item.exchangeDir}).`);
+    const regNote = chosenRegion ? `, region ${chosenRegion}` : '';
+    addJobLog(job, `+ Utworzono konto ${item.accountName} (${item.email}, folder ${item.exchangeDir}${regNote}).`);
   } else {
     const patchBody = {
       email: item.email,
       autoApproveDriveTools: options.autoApproveDriveTools !== false,
     };
+    if (chosenRegion) patchBody.vpnRegion = chosenRegion;
     if (item.password) patchBody.password = item.password;
     const updated = await agentLbApiBg(`/accounts/${encodeURIComponent(item.accountName)}`, 'PATCH', patchBody, conn);
     if (!updated.ok) {

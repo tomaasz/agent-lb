@@ -6,6 +6,8 @@ import net from 'node:net';
 import { isLoopbackAddr, isTailnetAddr, maskSecret } from './access-control.js';
 import { classifyConnectIp, isForbiddenConnectHost } from './vault-provider.js';
 
+export const ALLOWED_MUSE_EGRESS_COUNTRIES = new Set(['US', 'CA']);
+
 export const DEFAULT_MUSE_REGION_IDS = Object.freeze(['direct', 'us-east', 'us-central', 'us-west']);
 
 export const DEFAULT_MUSE_REGIONS = Object.freeze({
@@ -586,8 +588,8 @@ export function validateMuseConfig(raw) {
   } else {
     assertPlainObject(raw.regions, 'muse.regions');
     const keys = Object.keys(raw.regions);
-    if (keys.length === 0 || keys.length > 10) {
-      throw new Error('muse.regions must define between 1 and 10 egress regions');
+    if (keys.length === 0 || keys.length > 25) {
+      throw new Error('muse.regions must define between 1 and 25 egress regions');
     }
     for (const regionId of keys) {
       if (!REGION_ID_RE.test(regionId)) {
@@ -650,8 +652,8 @@ export function validateMuseConfig(raw) {
         requiredCountry = entry.requiredCountry === undefined
           ? 'US'
           : String(entry.requiredCountry).trim().toUpperCase();
-        if (requiredCountry !== 'US') {
-          throw new Error(`muse.regions.${regionId}.requiredCountry must be "US" (fail-closed US-only policy)`);
+        if (!ALLOWED_MUSE_EGRESS_COUNTRIES.has(requiredCountry)) {
+          throw new Error(`muse.regions.${regionId}.requiredCountry must be "US" or "CA" (fail-closed policy)`);
         }
       }
       let controlToken = null;
@@ -737,7 +739,7 @@ export function redactMuseConfig(museConfig) {
       proxyUrl: redactProxyUrl(r.proxyUrl),
       bridgeProxyUrl: redactProxyUrl(r.bridgeProxyUrl),
       timezone: r.timezone,
-      requiredCountry: 'US',
+      requiredCountry: r.egressType === 'direct' ? null : (r.requiredCountry || 'US'),
     };
   }
   return {

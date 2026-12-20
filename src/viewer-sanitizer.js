@@ -349,6 +349,7 @@ export function sanitizeMuseForViewer(payload) {
       regionId: id,
       label: r?.label || id,
       mode: r?.mode || null,
+      requiredCountry: r?.requiredCountry || null,
       ok: Boolean(r?.ok),
       country: r?.country || null,
       stale: Boolean(r?.stale),

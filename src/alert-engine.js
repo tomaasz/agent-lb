@@ -896,7 +896,7 @@ export class AlertEngine {
   _evalMuseUsVpnDown(currentNow) {
     const muse = this._readMuseStateSafe();
     const regions = muse?.regions && typeof muse.regions === 'object' ? Object.values(muse.regions) : [];
-    const unhealthy = regions.filter((r) => !r || !r.ok || (r.mode !== 'direct' && r.country !== 'US')).map((r) => ({
+    const unhealthy = regions.filter((r) => !r || !r.ok || (r.mode !== 'direct' && r.country !== (r.requiredCountry || 'US'))).map((r) => ({
       regionId: r?.regionId || 'unknown',
       country: r?.country || null,
       reason: r?.reason || 'vpn_unavailable',

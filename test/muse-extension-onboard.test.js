@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.3.1 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.4.0 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.3.1');
+  assert.equal(manifest.version, '2.4.0');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -574,7 +574,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.3.1 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.4.0 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -585,7 +585,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.3.1' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.4.0' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -613,7 +613,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.3.1' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.4.0' };
           return [];
         },
       },
@@ -818,4 +818,18 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(r2.driveConnected, false);
   assert.equal(r2.browserChanged, 1);
   assert.equal(h2.getState().connectClicked, true);
+});
+
+test('extension v2.4.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+  const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
+  const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
+  const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+
+  assert.match(popupHtml, /<select\s+id="onboardRegion">/);
+  assert.match(popupJs, /function populateRegionSelect\(regions,\s*defaultRegion\)/);
+  assert.match(popupJs, /populateRegionSelect\(res\.data\.regions,\s*res\.data\.defaultRegion\)/);
+  assert.match(popupJs, /chrome\.storage\.local\.set\(\{\s*onboardRegion:\s*savedOnboardRegion\s*\}\)/);
+  assert.match(popupJs, /vpnRegion:\s*\(elOnboardRegion && elOnboardRegion\.value\)/);
+  assert.match(bgJs, /if \(chosenRegion\) createBody\.vpnRegion = chosenRegion;/);
+  assert.match(bgJs, /if \(chosenRegion\) patchBody\.vpnRegion = chosenRegion;/);
 });

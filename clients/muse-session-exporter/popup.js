@@ -37,6 +37,7 @@
   // Auto-onboard controls
   const elCredInput = document.getElementById('credInput');
   const elParsedPreview = document.getElementById('parsedPreview');
+  const elOnboardRegion = document.getElementById('onboardRegion');
   const optAutoLogin = document.getElementById('optAutoLogin');
   const optSkipActive = document.getElementById('optSkipActive');
   const optAutoApproveGd = document.getElementById('optAutoApproveGd');
@@ -63,7 +64,8 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.3.1' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.4.0' };
+  let savedOnboardRegion = '';
   let latestServerExt = null;
   let selfUpdateInFlight = false;
 
@@ -288,11 +290,51 @@
     }
   }
 
+  function populateRegionSelect(regions, defaultRegion) {
+    if (!elOnboardRegion) return;
+    const prev = (elOnboardRegion.value || savedOnboardRegion || '').trim();
+    elOnboardRegion.innerHTML = '';
+    const map = regions && typeof regions === 'object' ? regions : {};
+    const defKey = typeof defaultRegion === 'string' ? defaultRegion.trim() : '';
+    const defMeta = defKey && map[defKey] ? map[defKey] : null;
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = defMeta
+      ? `Domyślne (${defMeta.label || defKey})`
+      : (defKey ? `Domyślne (${defKey})` : 'Domyślne (wg AgentLB)');
+    elOnboardRegion.appendChild(defOpt);
+
+    const ids = Object.keys(map);
+    ids.sort((a, b) => {
+      if (a === 'direct') return -1;
+      if (b === 'direct') return 1;
+      return a.localeCompare(b);
+    });
+    for (const rid of ids) {
+      const r = map[rid] || {};
+      const opt = document.createElement('option');
+      opt.value = rid;
+      const isDirect = r.mode === 'direct' || rid === 'direct';
+      const country = r.country || r.requiredCountry || (isDirect ? 'PL' : 'US');
+      const ok = isDirect ? (r.ok !== false) : Boolean(r.ok && r.country === (r.requiredCountry || 'US'));
+      const statusTag = ok ? `${country} OK` : `${country} niedostępny`;
+      opt.textContent = `${r.label || rid} (${statusTag})`;
+      elOnboardRegion.appendChild(opt);
+    }
+
+    if (prev && ids.includes(prev)) {
+      elOnboardRegion.value = prev;
+    } else {
+      elOnboardRegion.value = '';
+    }
+  }
+
   async function refreshAccounts(preferred) {
     const res = await agentLbApi('/accounts', 'GET');
     if (res.ok && Array.isArray(res.data?.accounts)) {
       cachedAccounts = res.data.accounts;
       populateAccountSelect(cachedAccounts, preferred);
+      populateRegionSelect(res.data.regions, res.data.defaultRegion);
       updateParsedPreview();
       return true;
     }
@@ -492,7 +534,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.3.1';
+    const localVersion = nativeUpdaterState.version || '2.4.0';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -578,10 +620,11 @@
   }
 
   async function init() {
-    const saved = await chrome.storage.local.get(['serverUrl', 'apiKey', 'accountName']);
+    const saved = await chrome.storage.local.get(['serverUrl', 'apiKey', 'accountName', 'onboardRegion']);
     if (saved.serverUrl) elServer.value = saved.serverUrl;
     if (saved.apiKey) elKey.value = saved.apiKey;
     if (saved.accountName) elAccount.value = saved.accountName;
+    if (typeof saved.onboardRegion === 'string') savedOnboardRegion = saved.onboardRegion;
 
     const ping = await sendBg({ type: 'AGENTLB_MUSE_PING' });
     if (ping && ping.ok) {
@@ -753,6 +796,12 @@
   elCredInput.addEventListener('input', updateParsedPreview);
   optAutoLogin.addEventListener('change', updateParsedPreview);
   optSkipActive.addEventListener('change', updateParsedPreview);
+  if (elOnboardRegion) {
+    elOnboardRegion.addEventListener('change', () => {
+      savedOnboardRegion = (elOnboardRegion.value || '').trim();
+      chrome.storage.local.set({ onboardRegion: savedOnboardRegion }).catch(() => {});
+    });
+  }
 
   btnFetchOtp.addEventListener('click', async () => {
     const first = parsedPlan.find((it) => it.tmailSupported && it.password);
@@ -826,6 +875,7 @@
         autoApproveDriveTools: Boolean(optAutoApproveGd.checked),
         configureMaxPermissions: Boolean(optMaxPermissions && optMaxPermissions.checked),
         verifyOnImport: Boolean(elVerify.checked),
+        vpnRegion: (elOnboardRegion && elOnboardRegion.value) ? elOnboardRegion.value.trim() : '',
       },
     });
     if (!res || !res.ok) {

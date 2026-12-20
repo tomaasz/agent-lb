@@ -59,6 +59,11 @@ const US_COUNTRY_NAMES = new Set([
   'UNITED STATES',
   'UNITED STATES OF AMERICA',
 ]);
+const CA_COUNTRY_NAMES = new Set([
+  'CA',
+  'CAN',
+  'CANADA',
+]);
 
 export class MuseUsVpnUnavailableError extends Error {
   /**
@@ -89,7 +94,21 @@ export function normalizeCountryCode(raw) {
   const clean = raw.trim().toUpperCase();
   if (!clean) return null;
   if (US_COUNTRY_NAMES.has(clean)) return 'US';
+  if (CA_COUNTRY_NAMES.has(clean)) return 'CA';
   return clean;
+}
+
+/**
+ * Return true when a verified Muse region snapshot is healthy for its configured egress mode/country.
+ *
+ * @param {any} regionStatus
+ * @returns {boolean}
+ */
+export function isMuseRegionHealthy(regionStatus) {
+  if (!regionStatus || !regionStatus.ok) return false;
+  if (regionStatus.mode === 'direct') return true;
+  const expected = normalizeCountryCode(regionStatus.requiredCountry) || 'US';
+  return regionStatus.country === expected;
 }
 
 /**
@@ -385,11 +404,13 @@ export class MuseVpnGuard {
       const regionTtlMs = (mode === 'http-proxy' || !region.controlUrl)
         ? Math.max(ttlMs, 180_000)
         : ttlMs;
+      const expectedCountry = mode === 'direct' ? null : (normalizeCountryCode(region.requiredCountry) || 'US');
       if (!cached) {
         out[id] = {
           regionId: id,
           label: region.label || id,
           mode,
+          requiredCountry: expectedCountry,
           ok: false,
           stale: true,
           ip: null,
@@ -404,7 +425,8 @@ export class MuseVpnGuard {
           regionId: id,
           label: region.label || id,
           mode,
-          ok: Boolean(cached.ok && !stale && cached.country === 'US'),
+          requiredCountry: expectedCountry,
+          ok: Boolean(cached.ok && !stale && cached.country === expectedCountry),
           stale,
           ip: cached.ip,
           country: cached.country,
@@ -450,6 +472,9 @@ export class MuseVpnGuard {
         ok: cached.ok,
         mode: cached.mode || mode,
         regionId,
+        requiredCountry: cached.requiredCountry !== undefined
+          ? cached.requiredCountry
+          : (mode === 'direct' ? null : (normalizeCountryCode(region.requiredCountry) || 'US')),
         ip: cached.ip,
         country: cached.country,
         city: cached.city,
@@ -481,7 +506,9 @@ export class MuseVpnGuard {
       const checkedAtMs = this._now();
       const entry = {
         ok: false,
+        mode: region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun'),
         regionId,
+        requiredCountry: region.egressType === 'direct' ? null : (normalizeCountryCode(region.requiredCountry) || 'US'),
         ip,
         country,
         city,
@@ -514,7 +541,11 @@ export class MuseVpnGuard {
       return okEntry;
     }
 
-    // 0b. Direct external US HTTP proxy regions (e.g. Webshare US static proxies):
+    const expectedCountry = region.egressType === 'direct'
+      ? null
+      : (normalizeCountryCode(region.requiredCountry) || 'US');
+
+    // 0b. Direct external HTTP proxy regions (e.g. Webshare US/CA static proxies):
     //     No Gluetun control URL — verify strictly fail-closed via proxied GeoIP probe.
     if (region.egressType === 'http-proxy' || !region.controlUrl) {
       let geo;
@@ -538,8 +569,11 @@ export class MuseVpnGuard {
       if (this._disallowedHostIp && canonGeoIp === this._disallowedHostIp) {
         return recordFailure('proxy_host_ip_leak_detected', { ip: geoIp, country: geoCountry });
       }
-      if (geoCountry !== 'US') {
-        return recordFailure(`proxy_non_us_country:${geoCountry || 'unknown'}`, { ip: geoIp, country: geoCountry });
+      if (geoCountry !== expectedCountry) {
+        const reason = expectedCountry === 'US'
+          ? `proxy_non_us_country:${geoCountry || 'unknown'}`
+          : `proxy_wrong_country:${geoCountry || 'unknown'}:expected_${expectedCountry}`;
+        return recordFailure(reason, { ip: geoIp, country: geoCountry });
       }
       const checkedAtMs = this._now();
       this._lastCrossCheckAt.set(regionId, checkedAtMs);
@@ -547,8 +581,9 @@ export class MuseVpnGuard {
         ok: true,
         mode: 'http-proxy',
         regionId,
+        requiredCountry: expectedCountry,
         ip: geoIp,
-        country: 'US',
+        country: expectedCountry,
         city: region.label || null,
         reason: null,
         checkedAtMs,
@@ -584,8 +619,11 @@ export class MuseVpnGuard {
     if (this._disallowedHostIp && canonIp === this._disallowedHostIp) {
       return recordFailure('host_ip_leak_detected', { ip, country, city });
     }
-    if (country !== 'US') {
-      return recordFailure(`non_us_country:${country || 'unknown'}`, { ip, country, city });
+    if (country !== expectedCountry) {
+      const reason = expectedCountry === 'US'
+        ? `non_us_country:${country || 'unknown'}`
+        : `wrong_country:${country || 'unknown'}:expected_${expectedCountry}`;
+      return recordFailure(reason, { ip, country, city });
     }
 
     // 2. Independent proxied GeoIP cross-check (on first verify, IP change, forceRefresh, or interval)
@@ -616,8 +654,11 @@ export class MuseVpnGuard {
       if (!geoIp || !canonGeoIp) {
         return recordFailure('geoip_crosscheck_empty_ip', { ip, country: geoCountry, city });
       }
-      if (geoCountry !== 'US') {
-        return recordFailure(`geoip_crosscheck_non_us:${geoCountry || 'unknown'}`, {
+      if (geoCountry !== expectedCountry) {
+        const reason = expectedCountry === 'US'
+          ? `geoip_crosscheck_non_us:${geoCountry || 'unknown'}`
+          : `geoip_crosscheck_wrong_country:${geoCountry || 'unknown'}:expected_${expectedCountry}`;
+        return recordFailure(reason, {
           ip: geoIp,
           country: geoCountry,
           city,
@@ -634,8 +675,9 @@ export class MuseVpnGuard {
       ok: true,
       mode: 'gluetun',
       regionId,
+      requiredCountry: expectedCountry,
       ip,
-      country: 'US',
+      country: expectedCountry,
       city,
       reason: null,
       checkedAtMs,
@@ -647,8 +689,8 @@ export class MuseVpnGuard {
 
   /**
    * Egress gate:
-   * - For `direct` regions: allows direct host egress without US VPN requirement.
-   * - For `gluetun` / `http-proxy` regions: hard fail-closed 503 unless verified as US egress.
+   * - For `direct` regions: allows direct host egress without VPN requirement.
+   * - For `gluetun` / `http-proxy` regions: hard fail-closed 503 unless verified as configured country (`US` or `CA`).
    *
    * @param {string} regionId
    * @param {{ forceRefresh?: boolean }} [opts]
@@ -659,9 +701,10 @@ export class MuseVpnGuard {
     if (region?.egressType === 'direct' || result.mode === 'direct') {
       return result;
     }
-    if (!result.ok || result.country !== 'US' || !result.ip) {
+    const expectedCountry = normalizeCountryCode(region?.requiredCountry) || 'US';
+    if (!result.ok || result.country !== expectedCountry || !result.ip) {
       throw new MuseUsVpnUnavailableError(
-        `US VPN egress unavailable for region "${regionId}" (${result.reason || 'unverified'})`,
+        `${expectedCountry} VPN/proxy egress unavailable for region "${regionId}" (${result.reason || 'unverified'})`,
         {
           regionId,
           reason: result.reason || 'unverified',

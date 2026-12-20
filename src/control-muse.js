@@ -1564,7 +1564,7 @@ export function createMuseControlHandler({
         return true;
       }
       const vpnMap = await vpnGuard.probeAllRegions();
-      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US'));
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === (r.requiredCountry || 'US')));
       if (!anyUsHealthy) {
         sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
         return true;
@@ -1608,7 +1608,7 @@ export function createMuseControlHandler({
       }
 
       const vpnMap = await vpnGuard.probeAllRegions();
-      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US'));
+      const anyUsHealthy = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === (r.requiredCountry || 'US')));
       if (!anyUsHealthy) {
         sendJson(res, 503, { ok: false, error: MUSE_US_VPN_ERROR_CODE, reason: 'no_healthy_us_vpn_region' });
         return true;

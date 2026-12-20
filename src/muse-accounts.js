@@ -498,7 +498,8 @@ export class MuseAccountStore {
     if (vpnStatusByRegion) {
       const reg = vpnStatusByRegion[acc.vpnRegion];
       const isDirect = reg?.mode === 'direct' || acc.vpnRegion === 'direct';
-      if (!isDirect && (!reg || !reg.ok || reg.country !== 'US')) {
+      const expectedCountry = reg?.requiredCountry || 'US';
+      if (!isDirect && (!reg || !reg.ok || reg.country !== expectedCountry)) {
         return 'vpn_unavailable';
       }
       if (isDirect && reg && reg.ok === false) {
@@ -1448,7 +1449,7 @@ export class MuseAccountStore {
     }
     const vpnRegions = vpnStatusByRegion ? Object.values(vpnStatusByRegion) : [];
     const vpnTotalRegions = vpnRegions.length;
-    const vpnHealthyRegions = vpnRegions.filter((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US')).length;
+    const vpnHealthyRegions = vpnRegions.filter((r) => r && r.ok && (r.mode === 'direct' || r.country === (r.requiredCountry || 'US'))).length;
     return {
       total,
       enabled,

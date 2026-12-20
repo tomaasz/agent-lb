@@ -162,5 +162,22 @@ describe('muse-config fail-closed validation', () => {
       },
     });
     assert.equal(merged.regions['ws-dallas'].proxyUrl, 'http://wsuser:wspass@23.94.12.34:8080');
+
+    // Canada (CA) is also allowed as a fail-closed requiredCountry alongside US
+    const caCfg = validateMuseConfig({
+      enabled: true,
+      defaultRegion: 'ws-toronto',
+      regions: {
+        'ws-toronto': {
+          label: 'Webshare Toronto',
+          egressType: 'http-proxy',
+          proxyUrl: 'http://wsuser:wspass@23.94.12.77:8080',
+          timezone: 'America/Toronto',
+          requiredCountry: 'CA',
+        },
+      },
+    });
+    assert.equal(caCfg.regions['ws-toronto'].requiredCountry, 'CA');
+    assert.equal(redactMuseConfig(caCfg).regions['ws-toronto'].requiredCountry, 'CA');
   });
 });

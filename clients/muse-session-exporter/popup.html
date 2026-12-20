@@ -200,7 +200,7 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Bridge <span class="ver">v2.3.1</span></h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.4.0</span></h1>
   <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
   <div id="updateBanner" class="pill warn" style="display:none;">
     <div id="updateBannerText" style="margin-bottom:6px;"></div>
@@ -247,6 +247,11 @@
     <textarea id="credInput" placeholder="Email: sawera_daher@wapium.com&#10;Password: zzzzzzzzzzzzzzzz&#10;Email Access: https://tmail.pk/login"></textarea>
 
     <div id="parsedPreview" class="preview-list" style="display:none;"></div>
+
+    <label for="onboardRegion">Miejsce połączenia (Egress / Proxy)</label>
+    <select id="onboardRegion">
+      <option value="">Domyślne (wg AgentLB)</option>
+    </select>
 
     <label class="chk">
       <input id="optAutoLogin" type="checkbox" checked />

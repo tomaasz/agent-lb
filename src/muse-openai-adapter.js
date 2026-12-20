@@ -532,7 +532,7 @@ export async function handleMuseOpenAiRequest(req, res, {
   }
 
   const vpnMap = await vpnGuard.probeAllRegions();
-  const anyHealthyRegion = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === 'US'));
+  const anyHealthyRegion = Object.values(vpnMap).some((r) => r && r.ok && (r.mode === 'direct' || r.country === (r.requiredCountry || 'US')));
   if (!anyHealthyRegion) {
     sendError(503, MUSE_US_VPN_ERROR_CODE, 'No healthy Muse egress region available');
     return;

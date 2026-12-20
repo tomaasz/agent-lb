@@ -427,10 +427,13 @@ var museFleetModule = (function () {
     regionIds.forEach(function (rid) {
       var r = regions[rid] || {};
       var isDirect = r.mode === 'direct' || rid === 'direct';
-      var ok = isDirect ? (r.ok !== false) : Boolean(r.ok && r.country === 'US');
+      var expectedCountry = r.requiredCountry || 'US';
+      var ok = isDirect ? (r.ok !== false) : Boolean(r.ok && r.country === expectedCountry);
       var statusTxt = isDirect
         ? (t('museDirectOk') + (r.country ? ' (' + r.country + ')' : ''))
-        : (ok ? t('museVpnOk') : t('museVpnDown'));
+        : (ok
+          ? (expectedCountry === 'US' ? t('museVpnOk') : String(t('museVpnOk')).replace(/\bUS\b/, expectedCountry))
+          : (expectedCountry === 'US' ? t('museVpnDown') : String(t('museVpnDown')).replace(/\bUS\b/, expectedCountry)));
       var pill = el('span', 'badge ' + (ok ? 'badge-ok' : 'badge-bad'), (r.label || rid) + ': ' + statusTxt);
       pillsEl.appendChild(pill);
     });

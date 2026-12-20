@@ -186,7 +186,7 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
       config: cfg,
       disallowedHostIp: '198.51.100.77',
       controlProbe: async () => ({ public_ip: '::ffff:198.51.100.77', country: 'United States' }),
-      geoIpProbe: async () => ({ ip: '198.51.100.77', country: 'US' }),
+      geoIpProbe: async () => ({ ip: '23.94.12.77', country: 'US' }),
     });
     await assert.rejects(
       () => guardMapped.assertUsEgress('us-east'),
@@ -234,6 +234,39 @@ describe('MuseVpnGuard fail-closed US egress verification', () => {
     await assert.rejects(
       () => guardNonUs.assertUsEgress('ws-dallas'),
       (err) => err instanceof MuseUsVpnUnavailableError && /proxy_non_us_country/i.test(err.reason),
+    );
+
+    // Canada (requiredCountry: 'CA') passes on Canada/CA and fails closed on PL/US
+    const caCfg = validateMuseConfig({
+      enabled: true,
+      defaultRegion: 'ws-toronto',
+      regions: {
+        'ws-toronto': {
+          label: 'Webshare Toronto',
+          egressType: 'http-proxy',
+          proxyUrl: 'http://u:p@23.94.12.77:8080',
+          timezone: 'America/Toronto',
+          requiredCountry: 'CA',
+        },
+      },
+    });
+    const guardCaOk = new MuseVpnGuard({
+      config: caCfg,
+      geoIpProbe: async () => ({ ip: '23.94.12.77', country: 'Canada' }),
+    });
+    const caRes = await guardCaOk.assertUsEgress('ws-toronto');
+    assert.equal(caRes.ok, true);
+    assert.equal(caRes.country, 'CA');
+    assert.equal(guardCaOk.statusSnapshot()['ws-toronto'].ok, true);
+    assert.equal(guardCaOk.statusSnapshot()['ws-toronto'].requiredCountry, 'CA');
+
+    const guardCaMismatch = new MuseVpnGuard({
+      config: caCfg,
+      geoIpProbe: async () => ({ ip: '23.94.12.77', country: 'US' }),
+    });
+    await assert.rejects(
+      () => guardCaMismatch.assertUsEgress('ws-toronto'),
+      (err) => err instanceof MuseUsVpnUnavailableError && /expected_CA/i.test(err.reason),
     );
   });
 
