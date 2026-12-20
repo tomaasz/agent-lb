@@ -644,12 +644,54 @@
       prio.className = (prio.className ? prio.className + ' ' : '') + 'is-clickable';
       prio.addEventListener('click', function (e) {
         e.stopPropagation();
+        if (typeof window !== 'undefined' && typeof window.__agentLbIsAccountsFilterActive === 'function' && window.__agentLbIsAccountsFilterActive()) {
+          if (typeof note === 'function' && typeof t === 'function') note('warn', t('reorderBlockedByFilter'));
+          return;
+        }
         var next = ids.slice(); next.unshift(next.splice(i, 1)[0]);
         agyReorder(next);
       });
     }
     titleGroup.appendChild(prio);
     var planInfo = agyResolvePlan(a);
+    var agyHealthReason = a.health ? a.health.reason : null;
+    var isAgyAuthOrBlock = a.enabled !== false && (
+      diagStatus === 'auth_invalid'
+      || diagStatus === 'forbidden'
+      || diagStatus === 'validation_required'
+      || diagStatus === 'tos_violation'
+      || agyHealthReason === 'auth_required'
+      || agyHealthReason === 'access_denied'
+      || agyHealthReason === 'tos_violation'
+      || agyHealthReason === 'validation_required'
+    );
+    var isAgyLimit = a.enabled !== false && isQuotaBlocked;
+    var isAgyHealthy = a.enabled !== false && !isRestricted && !isQuotaBlocked && !catalogUnavailable && status !== 'error' && status !== 'cooldown';
+    var agyFilterFlags = [];
+    if (!a.enabled) {
+      agyFilterFlags.push('disabled');
+    } else {
+      if (isAgyAuthOrBlock) agyFilterFlags.push('expired');
+      if (isAgyLimit) agyFilterFlags.push('limit');
+      if (isAgyHealthy) agyFilterFlags.push('healthy');
+    }
+    var agyFilterText = [
+      a.name,
+      a.email,
+      a.id,
+      'agy',
+      planInfo && planInfo.text,
+      planInfo && planInfo.id,
+      a.egress && a.egress.country,
+      a.egress && a.egress.region,
+    ].filter(Boolean).join(' ').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (typeof card.setAttribute === 'function') {
+      card.setAttribute('data-filter-text', agyFilterText);
+      card.setAttribute('data-filter-flags', agyFilterFlags.join(' '));
+    } else if (card.dataset) {
+      card.dataset.filterText = agyFilterText;
+      card.dataset.filterFlags = agyFilterFlags.join(' ');
+    }
     var plan = el('span', 'badge', planInfo.text);
     plan.title = agyT('Subskrypcja Google', 'Google subscription') + (planInfo.id ? ': ' + planInfo.id : '');
     titleGroup.appendChild(plan);
@@ -1259,6 +1301,7 @@
       var empty = el('div', 'empty-list-box', t('agyEmptyList'));
       box.appendChild(empty);
       if (fg && typeof fg.restore === 'function') fg.restore(box, agyUiSnap);
+      if (typeof window !== 'undefined' && typeof window.__agentLbApplyAccountsFilters === 'function') window.__agentLbApplyAccountsFilters();
       if (typeof renderActiveProviders === 'function') renderActiveProviders();
       return;
     }
@@ -1268,6 +1311,7 @@
       box.appendChild(renderAgyCard(a, i, ids));
     });
     if (fg && typeof fg.restore === 'function') fg.restore(box, agyUiSnap);
+    if (typeof window !== 'undefined' && typeof window.__agentLbApplyAccountsFilters === 'function') window.__agentLbApplyAccountsFilters();
     if (typeof renderActiveProviders === 'function') renderActiveProviders();
   }
   // Mirrors AgyAccounts.pick(): pinned first, else the available account whose quota resets soonest, then list order.

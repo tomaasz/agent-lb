@@ -288,6 +288,7 @@
   .is-operator-mode #btnAgyRemoveBanned,
   .is-operator-mode .agy-tos-remove-btn,
   .is-operator-mode #btnFixAllExpired,
+  .is-operator-mode #btnQuickAddAccount,
   .is-operator-mode .muse-admin-only,
   .is-operator-mode .agy-relogin-btn { display: none !important; }
   .is-viewer-mode .header-group-primary,
@@ -303,6 +304,9 @@
   .is-viewer-mode #btnAddGrokCol,
   .is-viewer-mode #btnAgyLogin,
   .is-viewer-mode #btnFixAllExpired,
+  .is-viewer-mode #btnQuickAddAccount,
+  .is-viewer-mode #btnQuickCheckLimits,
+  .is-viewer-mode #accountsQuickActions,
   .is-viewer-mode .agy-pool-check,
   .is-viewer-mode .agy-hint,
   .is-viewer-mode .agy-cli-box,
@@ -897,6 +901,168 @@
     display: block;
   }
 
+  /* Sticky quick-actions, provider sub-tabs, live search & status filters */
+  .accounts-sticky-bar {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+    padding: var(--space-1) 0 var(--space-2);
+    margin-bottom: var(--space-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .accounts-sticky-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .accounts-quick-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    max-width: 100%;
+  }
+  .accounts-quick-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .accounts-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 240px;
+    min-width: 200px;
+    max-width: 360px;
+  }
+  .accounts-search-ico {
+    position: absolute;
+    left: var(--space-2);
+    color: var(--dim);
+    pointer-events: none;
+  }
+  .accounts-search-input {
+    width: 100%;
+    min-height: 36px;
+    padding: var(--space-1) var(--space-8) var(--space-1) var(--space-8);
+    background: var(--input-bg);
+    border: 1px solid var(--input-border);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font-family: inherit;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-ui);
+    box-sizing: border-box;
+  }
+  .accounts-search-input:focus {
+    border-color: var(--focus-ring);
+  }
+  .accounts-search-input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .accounts-search-wrap #btnAccountsSearchClear {
+    position: absolute;
+    right: var(--space-1);
+  }
+  .accounts-search-wrap #btnAccountsSearchClear.is-hidden {
+    display: none;
+  }
+  .accounts-status-filters {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .status-filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: 32px;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--dim);
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-label);
+    cursor: pointer;
+    white-space: nowrap;
+    user-select: none;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .status-filter-chip:hover {
+    color: var(--heading);
+    background: var(--surface-hover);
+    border-color: var(--card-hover-border);
+  }
+  .status-filter-chip.active {
+    color: var(--accent);
+    background: var(--accent-glow);
+    border-color: var(--accent-border);
+  }
+  .status-filter-count {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-regular);
+    line-height: var(--lh-label);
+    padding: 0 var(--space-1);
+    border-radius: var(--radius-pill);
+    background: var(--chip-bg);
+    color: var(--text);
+  }
+  .status-filter-chip.active .status-filter-count {
+    background: var(--accent-glow);
+    color: var(--accent);
+  }
+  .accounts-filter-empty {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    flex-wrap: wrap;
+    padding: var(--space-3) var(--space-4);
+    margin-bottom: var(--space-3);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    color: var(--dim);
+    font-size: var(--fs-sm);
+  }
+  .accounts-filter-empty.is-hidden {
+    display: none;
+  }
+  .accounts-filter-hidden {
+    display: none !important;
+  }
+  #tabAccounts.is-filter-active .drag-handle {
+    opacity: 0.35;
+    cursor: not-allowed;
+  }
+  #tabAccounts.is-filter-active .card.draggable {
+    cursor: default;
+  }
+  #tabAccounts.is-filter-active #accountsDragHint {
+    color: var(--warn);
+  }
+
   /* Provider sub-tabs & single-provider full-width grid */
   .provider-subtabs {
     display: flex;
@@ -905,6 +1071,13 @@
     flex-wrap: wrap;
     margin: var(--space-2) 0 var(--space-3);
     padding: var(--space-1) 0;
+  }
+  .accounts-sticky-bar .provider-subtabs {
+    margin: 0;
+    padding: 0;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
   }
   .provider-subtab {
     display: inline-flex;
@@ -2580,6 +2753,11 @@
     color: var(--ok);
     font-size: var(--fs-xs);
   }
+  .bulk-bar.is-hidden,
+  .v23-warn-box.is-hidden,
+  .bulk-result-banner.is-hidden {
+    display: none;
+  }
 
   /* Routing rule cards & Alert cards */
   .routing-rule-card {
@@ -3054,6 +3232,16 @@
     }
     .provider-subtabs::-webkit-scrollbar { display: none; }
     .provider-subtab { flex: 0 0 auto; }
+    .accounts-status-filters {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      overscroll-behavior-x: contain;
+      scrollbar-width: none;
+      padding: var(--space-1);
+    }
+    .accounts-status-filters::-webkit-scrollbar { display: none; }
+    .status-filter-chip { flex: 0 0 auto; }
     .v23-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .viewer-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .v23-card-grid { grid-template-columns: 1fr; }
@@ -3088,6 +3276,16 @@
     .btn-icon, .btn-rename, .btn-copy-name { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
     .main-nav-tab { min-height: 44px; padding: var(--space-2) var(--space-3); }
     .provider-subtab { min-height: 44px; }
+    .accounts-sticky-bar { position: static; }
+    .accounts-sticky-row { flex-direction: column; align-items: stretch; }
+    .accounts-quick-actions { width: 100%; }
+    .accounts-quick-actions .btn { flex: 1 1 auto; min-height: 44px; }
+    .accounts-search-wrap { flex: 1 1 100%; max-width: 100%; min-width: 0; }
+    .accounts-search-input { min-height: 44px; padding-right: var(--space-12); }
+    .accounts-search-wrap #btnAccountsSearchClear { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
+    .accounts-status-filters { width: 100%; }
+    .status-filter-chip { min-height: 44px; }
+    .accounts-filter-empty .btn { min-height: 44px; }
     #tabAccounts.provider-view-single .account-list { grid-template-columns: 1fr; }
     .sec-head { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
     .policy-grid { grid-template-columns: 1fr; }

@@ -340,13 +340,37 @@
         </div>
       </div>
 
-      <div class="provider-subtabs" id="providerSubTabs" role="tablist" aria-label="Filtry dostawców kont" data-i18n-aria-label="providerSubTabsAriaLabel">
-        <button type="button" role="tab" class="provider-subtab active" id="subtabProviderAll" data-provider-tab="all" aria-selected="true" tabindex="0"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg><span class="provider-subtab-label" data-i18n="providerSubTabAll">Wszystkie</span><span class="provider-subtab-count" id="subtabCountAll">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAll"></span></button>
-        <button type="button" role="tab" class="provider-subtab" id="subtabProviderClaude" data-provider-tab="claude" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-claude" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabClaude">Claude</span><span class="provider-subtab-count" id="subtabCountClaude">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueClaude"></span></button>
-        <button type="button" role="tab" class="provider-subtab" id="subtabProviderCodex" data-provider-tab="codex" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-codex" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabCodex">Codex</span><span class="provider-subtab-count" id="subtabCountCodex">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueCodex"></span></button>
-        <button type="button" role="tab" class="provider-subtab" id="subtabProviderAgy" data-provider-tab="agy" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-agy" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabAgy">AGY</span><span class="provider-subtab-count" id="subtabCountAgy">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAgy"></span></button>
-        <button type="button" role="tab" class="provider-subtab" id="subtabProviderGrok" data-provider-tab="grok" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-grok" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabGrok">Grok</span><span class="provider-subtab-count" id="subtabCountGrok">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueGrok"></span></button>
-        <button type="button" role="tab" class="provider-subtab" id="subtabProviderMuse" data-provider-tab="muse" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-muse" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabMuse">Muse</span><span class="provider-subtab-count" id="subtabCountMuse">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueMuse"></span></button>
+      <div class="accounts-sticky-bar" id="accountsStickyBar">
+        <div class="accounts-sticky-row">
+          <div class="provider-subtabs" id="providerSubTabs" role="tablist" aria-label="Filtry dostawców kont" data-i18n-aria-label="providerSubTabsAriaLabel">
+            <button type="button" role="tab" class="provider-subtab active" id="subtabProviderAll" data-provider-tab="all" aria-selected="true" tabindex="0"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg><span class="provider-subtab-label" data-i18n="providerSubTabAll">Wszystkie</span><span class="provider-subtab-count" id="subtabCountAll">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAll"></span></button>
+            <button type="button" role="tab" class="provider-subtab" id="subtabProviderClaude" data-provider-tab="claude" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-claude" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabClaude">Claude</span><span class="provider-subtab-count" id="subtabCountClaude">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueClaude"></span></button>
+            <button type="button" role="tab" class="provider-subtab" id="subtabProviderCodex" data-provider-tab="codex" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-codex" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabCodex">Codex</span><span class="provider-subtab-count" id="subtabCountCodex">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueCodex"></span></button>
+            <button type="button" role="tab" class="provider-subtab" id="subtabProviderAgy" data-provider-tab="agy" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-agy" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabAgy">AGY</span><span class="provider-subtab-count" id="subtabCountAgy">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAgy"></span></button>
+            <button type="button" role="tab" class="provider-subtab" id="subtabProviderGrok" data-provider-tab="grok" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-grok" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabGrok">Grok</span><span class="provider-subtab-count" id="subtabCountGrok">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueGrok"></span></button>
+            <button type="button" role="tab" class="provider-subtab" id="subtabProviderMuse" data-provider-tab="muse" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-muse" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabMuse">Muse</span><span class="provider-subtab-count" id="subtabCountMuse">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueMuse"></span></button>
+          </div>
+          <div class="accounts-quick-actions" id="accountsQuickActions">
+            <button type="button" class="btn btn-xs btn-accent" id="btnQuickAddAccount" title="Dodaj konto dla wybranego dostawcy" data-i18n-title="quickAddAccountTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddAccount">Dodaj konto</span></button>
+            <button class="btn btn-xs btn-warn is-hidden" id="btnFixAllExpired" type="button" title="Napraw kolejno wszystkie konta z wygasłą autoryzacją (401)" data-i18n-title="btnFixAllExpiredTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" id="btnFixAllExpiredLabel" data-i18n="btnFixAllExpired">Napraw wygasłe</span></button>
+            <button type="button" class="btn btn-xs" id="btnQuickCheckLimits" title="Sprawdź limity i stan kont dla bieżącego widoku" data-i18n-title="quickCheckLimitsTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"></use></svg><span class="btn-label" data-i18n="quickCheckLimitsBtn">Sprawdź limity</span></button>
+          </div>
+        </div>
+        <div class="accounts-quick-toolbar" id="accountsQuickToolbar">
+          <div class="accounts-search-wrap">
+            <svg class="ico ico-sm accounts-search-ico" aria-hidden="true"><use href="#ico-search"></use></svg>
+            <input type="search" id="accountsSearchInput" class="accounts-search-input" placeholder="Szukaj po nazwie, e-mailu, upstream lub regionie..." data-i18n-placeholder="accountsSearchPlaceholder" aria-label="Szukaj kont" data-i18n-aria-label="accountsSearchAriaLabel" autocomplete="off" spellcheck="false">
+            <button type="button" id="btnAccountsSearchClear" class="btn btn-xs btn-icon is-hidden" aria-label="Wyczyść wyszukiwanie" data-i18n-aria-label="accountsSearchClearAriaLabel" title="Wyczyść wyszukiwanie" data-i18n-title="accountsSearchClearTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+          </div>
+          <div class="accounts-status-filters" id="accountsStatusFilters" role="group" aria-label="Filtr statusu kont" data-i18n-aria-label="accountsStatusFiltersAriaLabel">
+            <button type="button" class="status-filter-chip active" id="filterChipAll" data-status-filter="all" aria-pressed="true"><span data-i18n="filterStatusAll">Wszystkie</span><span class="status-filter-count" id="filterCountAll">0</span></button>
+            <button type="button" class="status-filter-chip" id="filterChipHealthy" data-status-filter="healthy" aria-pressed="false"><span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="filterStatusHealthy">Zdrowe</span><span class="status-filter-count" id="filterCountHealthy">0</span></button>
+            <button type="button" class="status-filter-chip" id="filterChipExpired" data-status-filter="expired" aria-pressed="false"><span class="status-dot status-dot-bad" aria-hidden="true"></span><span data-i18n="filterStatusExpired">Wygasłe 401/403</span><span class="status-filter-count" id="filterCountExpired">0</span></button>
+            <button type="button" class="status-filter-chip" id="filterChipLimit" data-status-filter="limit" aria-pressed="false"><span class="status-dot status-dot-warn" aria-hidden="true"></span><span data-i18n="filterStatusLimit">Limit 100%</span><span class="status-filter-count" id="filterCountLimit">0</span></button>
+            <button type="button" class="status-filter-chip" id="filterChipNoGd" data-status-filter="no_gd" aria-pressed="false"><span data-i18n="filterStatusNoGd">Brak GD</span><span class="status-filter-count" id="filterCountNoGd">0</span></button>
+            <button type="button" class="status-filter-chip" id="filterChipDisabled" data-status-filter="disabled" aria-pressed="false"><span class="status-dot status-dot-dim" aria-hidden="true"></span><span data-i18n="filterStatusDisabled">Wyłączone</span><span class="status-filter-count" id="filterCountDisabled">0</span></button>
+          </div>
+        </div>
       </div>
 
       <div class="bulk-bar is-hidden" id="bulkActionsBar" role="region" aria-label="Akcje masowe dla kont" data-i18n-aria-label="bulkBarAriaLabel">
@@ -367,14 +391,18 @@
         <div class="bulk-result-banner is-hidden" id="bulkResultBanner" role="status"></div>
       </div>
 
+      <div class="accounts-filter-empty is-hidden" id="accountsFilterEmpty" role="status">
+        <span id="accountsFilterEmptyText" data-i18n="accountsFilterEmpty">Brak kont pasujących do aktywnego wyszukiwania lub filtra statusu.</span>
+        <button type="button" class="btn btn-xs btn-accent" id="btnClearAccountsFilters" data-i18n="btnClearAccountsFilters">Wyczyść filtry</button>
+      </div>
+
       <div class="dashboard-grid" id="accountsGrid">
         <!-- Sekcja nagłówka kont -->
         <div class="grid-head-accounts">
           <div class="sec-head mb-1">
             <h2 id="accountsHeadingTitle" data-i18n="accountsHeading">Konta Claude, Codex, AGY i Grok</h2>
             <div class="row-wrap">
-              <button class="btn btn-xs btn-warn is-hidden" id="btnFixAllExpired" type="button" title="Napraw kolejno wszystkie konta z wygasłą autoryzacją (401)" data-i18n-title="btnFixAllExpiredTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" id="btnFixAllExpiredLabel" data-i18n="btnFixAllExpired">Napraw wygasłe</span></button>
-              <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
+              <span class="col-hint"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg> <span id="accountsDragHint" data-i18n="accountsHint">Przeciągnij kartę w kolumnie, aby zmienić priorytet</span></span>
             </div>
           </div>
         </div>

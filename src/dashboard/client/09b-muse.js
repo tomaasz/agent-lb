@@ -457,6 +457,7 @@ var museFleetModule = (function () {
     if (accounts.length === 0) {
       listEl.appendChild(el('div', 'col-hint', t('museNoAccounts')));
       if (fg && typeof fg.restore === 'function') fg.restore(listEl, museUiSnap);
+      if (typeof window !== 'undefined' && typeof window.__agentLbApplyAccountsFilters === 'function') window.__agentLbApplyAccountsFilters();
       if (typeof emitDashboardHook === 'function') emitDashboardHook('museUpdated', data);
       return;
     }
@@ -513,6 +514,41 @@ var museFleetModule = (function () {
       var card = el('div', cardCls);
       var head = el('div', 'row-wrap');
       var displayName = formatMuseDisplayName(acc);
+      var isMuseAuth = acc.state === 'login_required' || acc.state === 'vpn_unavailable' || acc.state === 'awaiting_approval';
+      var isMuseLimit = acc.state !== 'disabled' && (
+        acc.state === 'token_limited'
+        || Boolean(acc.usage && typeof acc.usage.weeklyUsedPct === 'number' && acc.usage.weeklyUsedPct >= 100)
+      );
+      var isMuseNoGd = acc.googleDriveConnected === false;
+      var isMuseHealthy = acc.state === 'healthy' && !isMuseNoGd;
+      var museFlags = [];
+      if (acc.state === 'disabled') {
+        museFlags.push('disabled');
+      } else {
+        if (isMuseAuth) museFlags.push('expired');
+        if (isMuseLimit) museFlags.push('limit');
+        if (isMuseNoGd) museFlags.push('no_gd');
+        if (isMuseHealthy) museFlags.push('healthy');
+      }
+      var museFilterText = [
+        acc.name,
+        acc.email,
+        displayName,
+        acc.vpnRegion || 'direct',
+        acc.egress && acc.egress.country,
+        acc.egress && acc.egress.region,
+        acc.egress && acc.egress.ip,
+        acc.googleDriveEmail,
+        acc.exchangeDir,
+        'muse',
+      ].filter(Boolean).join(' ').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (typeof card.setAttribute === 'function') {
+        card.setAttribute('data-filter-text', museFilterText);
+        card.setAttribute('data-filter-flags', museFlags.join(' '));
+      } else if (card.dataset) {
+        card.dataset.filterText = museFilterText;
+        card.dataset.filterFlags = museFlags.join(' ');
+      }
       var titleEl = el('strong', '', displayName);
       if (acc.name && displayName !== acc.name) titleEl.title = acc.name;
       head.appendChild(titleEl);
@@ -1334,6 +1370,7 @@ var museFleetModule = (function () {
       listEl.appendChild(card);
     });
     if (fg && typeof fg.restore === 'function') fg.restore(listEl, museUiSnap);
+    if (typeof window !== 'undefined' && typeof window.__agentLbApplyAccountsFilters === 'function') window.__agentLbApplyAccountsFilters();
     if (typeof emitDashboardHook === 'function') emitDashboardHook('museUpdated', data);
   }
 

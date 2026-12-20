@@ -1230,7 +1230,25 @@
       providerIssueAuth401: '{n} wygasłe/401',
       providerIssueLimit100: '{n} limit 100%',
       providerIssueMissingGd: '{n} brak GD',
-      providerIssueTosBan: '{n} ban ToS'
+      providerIssueTosBan: '{n} ban ToS',
+      quickAddAccountTitle: 'Dodaj konto dla wybranego dostawcy',
+      quickCheckLimitsBtn: 'Sprawdź limity',
+      quickCheckLimitsTitle: 'Sprawdź limity i stan kont dla bieżącego widoku',
+      accountsSearchPlaceholder: 'Szukaj po nazwie, e-mailu, upstream lub regionie...',
+      accountsSearchAriaLabel: 'Szukaj kont',
+      accountsSearchClearAriaLabel: 'Wyczyść wyszukiwanie',
+      accountsSearchClearTitle: 'Wyczyść wyszukiwanie',
+      accountsStatusFiltersAriaLabel: 'Filtr statusu kont',
+      filterStatusAll: 'Wszystkie',
+      filterStatusHealthy: 'Zdrowe',
+      filterStatusExpired: 'Wygasłe 401/403',
+      filterStatusLimit: 'Limit 100%',
+      filterStatusNoGd: 'Brak GD',
+      filterStatusDisabled: 'Wyłączone',
+      accountsFilterEmpty: 'Brak kont pasujących do aktywnego wyszukiwania lub filtra statusu.',
+      btnClearAccountsFilters: 'Wyczyść filtry',
+      accountsHintFilterLocked: 'Zmiana kolejności (przeciągnij i upuść) jest wstrzymana podczas filtrowania',
+      reorderBlockedByFilter: 'Wyczyść filtry lub wyszukiwanie przed zmianą priorytetu kont.'
     },
     en: {
       appTitle: 'Agent LB',
@@ -2446,7 +2464,25 @@
       providerIssueAuth401: '{n} expired/401',
       providerIssueLimit100: '{n} at 100% limit',
       providerIssueMissingGd: '{n} missing GD',
-      providerIssueTosBan: '{n} ToS ban'
+      providerIssueTosBan: '{n} ToS ban',
+      quickAddAccountTitle: 'Add account for active provider',
+      quickCheckLimitsBtn: 'Check limits',
+      quickCheckLimitsTitle: 'Check limits and account health for the current view',
+      accountsSearchPlaceholder: 'Search by name, email, upstream or region...',
+      accountsSearchAriaLabel: 'Search accounts',
+      accountsSearchClearAriaLabel: 'Clear search',
+      accountsSearchClearTitle: 'Clear search',
+      accountsStatusFiltersAriaLabel: 'Account status filter',
+      filterStatusAll: 'All',
+      filterStatusHealthy: 'Healthy',
+      filterStatusExpired: 'Expired 401/403',
+      filterStatusLimit: 'Limit 100%',
+      filterStatusNoGd: 'No GD',
+      filterStatusDisabled: 'Disabled',
+      accountsFilterEmpty: 'No accounts match the active search or status filter.',
+      btnClearAccountsFilters: 'Clear filters',
+      accountsHintFilterLocked: 'Drag-and-drop priority reordering is paused while filtering',
+      reorderBlockedByFilter: 'Clear filters or search before reordering account priorities.'
     }
   };
 

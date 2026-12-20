@@ -1,8 +1,22 @@
-/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
-/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker, captureListUiState, restoreListUiState, computeProviderSubtabStats, isMuseTabVisible, selectProviderSubTab, syncProviderSubTabs */
+/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doTestFleet:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
+/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker, captureListUiState, restoreListUiState, isPoolAccountAuthOrBlocked, isPoolAccountLimit100, computeProviderSubtabStats, isMuseTabVisible, selectProviderSubTab, syncProviderSubTabs, isAccountsFilterActive, applyAccountsFilters */
   function stampFocusId(node, id) {
     if (node && typeof node.setAttribute === 'function' && id) {
       node.setAttribute('data-focus-id', id);
+    }
+    return node;
+  }
+
+  function stampFilterAttrs(node, filterText, filterFlags) {
+    if (!node) return node;
+    var textVal = String(filterText || '');
+    var flagsVal = String(filterFlags || '');
+    if (typeof node.setAttribute === 'function') {
+      node.setAttribute('data-filter-text', textVal);
+      node.setAttribute('data-filter-flags', flagsVal);
+    } else if (node.dataset) {
+      node.dataset.filterText = textVal;
+      node.dataset.filterFlags = flagsVal;
     }
     return node;
   }
@@ -198,6 +212,10 @@
 
   function attachCardDragListeners(card) {
     card.addEventListener('dragstart', function (e) {
+      if (isAccountsFilterActive()) {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        return;
+      }
       if (e.target && (e.target.tagName === 'BUTTON' || e.target.tagName === 'INPUT' || (e.target.closest && (e.target.closest('button') || e.target.closest('input'))))) {
         e.preventDefault();
         return;
@@ -282,6 +300,10 @@
   }
 
   function saveReorderedList(listEl) {
+    if (isAccountsFilterActive()) {
+      note('warn', t('reorderBlockedByFilter'));
+      return;
+    }
     var cards = Array.prototype.slice.call(listEl.querySelectorAll('.card.draggable'));
     var names = cards.map(function (c) { return c.dataset.accountName; }).filter(Boolean);
     if (!names.length) return;
@@ -328,6 +350,10 @@
   }
 
   function moveToTop(name, card) {
+    if (isAccountsFilterActive()) {
+      note('warn', t('reorderBlockedByFilter'));
+      return;
+    }
     var parent = card.parentNode;
     if (!parent) return;
     parent.insertBefore(card, parent.firstChild);
@@ -451,6 +477,46 @@
     });
   }
 
+  function isPoolAccountAuthOrBlocked(a) {
+    if (!a) return false;
+    var le = a.lastError;
+    var lt = a.lastTest;
+    var entActive = Boolean(a.entitlementDeniedUntil && parseTs(a.entitlementDeniedUntil) > Date.now());
+    var idVerActive = Boolean(a.identityVerificationUntil && parseTs(a.identityVerificationUntil) > Date.now());
+    var unavail = String(a.unavailable || '').toLowerCase();
+    var st = String(a.status || '').toLowerCase();
+    var leReason = le && le.reason ? String(le.reason).toLowerCase() : '';
+    var ltReason = lt && !lt.ok && lt.reason ? String(lt.reason).toLowerCase() : '';
+    var authReasons = ['error', 'auth', 'unauthorized', 'entitlement', 'blocked', 'org_disabled', 'forbidden', 'forbidden-403', 'identity-verification'];
+    if (a.deadRefreshToken) return true;
+    if (authReasons.indexOf(st) !== -1 || authReasons.indexOf(unavail) !== -1) return true;
+    if (entActive || idVerActive) return true;
+    if (le && (le.status === 401 || le.status === 403 || le.code === 'org_disabled' || authReasons.indexOf(leReason) !== -1)) return true;
+    if (le && typeof le.error === 'string' && /\b40[13]\b|org_disabled|organization.*disabled|entitlement/i.test(le.error)) return true;
+    if (lt && !lt.ok && (lt.status === 401 || lt.status === 403 || authReasons.indexOf(ltReason) !== -1)) return true;
+    return false;
+  }
+
+  function isPoolAccountLimit100(a) {
+    if (!a || a.disabled) return false;
+    var q = (a.quota && typeof a.quota === 'object') ? a.quota : a;
+    var u5 = q.unified5h != null ? Number(q.unified5h) : (a.unified5h != null ? Number(a.unified5h) : NaN);
+    var u7 = q.unified7d != null ? Number(q.unified7d) : (a.unified7d != null ? Number(a.unified7d) : NaN);
+    var tLim = q.tokensLimit != null ? Number(q.tokensLimit) : (a.tokensLimit != null ? Number(a.tokensLimit) : NaN);
+    var tRem = q.tokensRemaining != null ? Number(q.tokensRemaining) : (a.tokensRemaining != null ? Number(a.tokensRemaining) : NaN);
+    return (
+      a.unavailable === 'quota'
+      || a.unavailable === 'spend-limit'
+      || a.unavailable === 'exhausted'
+      || a.unavailable === 'upstream-rejected'
+      || a.unavailable === 'capped'
+      || a.unavailable === 'advisor-capped'
+      || (Number.isFinite(u5) && u5 >= 0.999)
+      || (Number.isFinite(u7) && u7 >= 0.999)
+      || (Number.isFinite(tLim) && tLim > 0 && Number.isFinite(tRem) && tRem === 0)
+    );
+  }
+
   function renderAccount(a, current, rankIndex) {
     var prov = (a.provider || 'anthropic').toLowerCase();
     var focusPrefix = prov + ':' + (a.name || a.id || '');
@@ -568,12 +634,12 @@
         badgeClass = 'error';
         badgeTone = 'bad';
         cardClass = 'card-unhealthy';
-      } else if (unavailKey === 'entitlement') {
+      } else if (unavailKey === 'entitlement' || unavailKey === 'org_disabled' || unavailKey === 'blocked') {
         badgeText = currentLang === 'pl' ? 'Blokada organizacji (OAuth 403)' : 'Org Block (OAuth 403)';
         badgeClass = 'error';
         badgeTone = 'bad';
         cardClass = 'card-unhealthy';
-      } else if (unavailKey === 'auth') {
+      } else if (unavailKey === 'auth' || unavailKey === 'unauthorized' || unavailKey === 'forbidden' || unavailKey === 'forbidden-403') {
         badgeText = currentLang === 'pl' ? 'Błąd autoryzacji (401/403)' : 'Auth Error (401/403)';
         badgeClass = 'error';
         badgeTone = 'bad';
@@ -985,6 +1051,32 @@
     meta.appendChild(usageBtn);
 
     card.appendChild(meta);
+
+    var isAuthBlocked = isPoolAccountAuthOrBlocked(a);
+    var isLimit100 = isPoolAccountLimit100(a);
+    var isHealthyFilter = !a.disabled && !isAuthBlocked && !isLimit100 && !a.unavailable && !(a.lastError && a.lastError.reason) && !(a.lastTest && !a.lastTest.ok);
+    var filterFlags = [];
+    if (a.disabled) {
+      filterFlags.push('disabled');
+    } else {
+      if (isAuthBlocked) filterFlags.push('expired');
+      if (isLimit100) filterFlags.push('limit');
+      if (isHealthyFilter) filterFlags.push('healthy');
+    }
+    var filterText = [
+      a.name,
+      a.email,
+      a.upstreamLabel,
+      a.upstream,
+      a.preset,
+      a.vpnRegion,
+      a.egress && a.egress.country,
+      a.egress && a.egress.region,
+      prov === 'anthropic' ? 'claude anthropic' : prov,
+      planName,
+    ].filter(Boolean).join(' ').toLowerCase().replace(/\s+/g, ' ').trim();
+    stampFilterAttrs(card, filterText, filterFlags.join(' '));
+
     return card;
   }
 
@@ -1523,6 +1615,7 @@
     restoreListUiState(listClaude, snapClaude);
     restoreListUiState(listCodex, snapCodex);
     if (listGrok) restoreListUiState(listGrok, snapGrok);
+    applyAccountsFilters();
   }
 
   function renderViewerStats(s) {
@@ -2107,26 +2200,8 @@
       var bucket = stats[key];
       bucket.count += 1;
 
-      var isAuth401 = Boolean(
-        a.status === 'error'
-        || a.unavailable === 'error'
-        || a.unavailable === 'auth'
-        || a.deadRefreshToken
-        || (a.lastError && a.lastError.status === 401)
-      );
-      var q = (a.quota && typeof a.quota === 'object') ? a.quota : a;
-      var u5 = q.unified5h != null ? Number(q.unified5h) : (a.unified5h != null ? Number(a.unified5h) : NaN);
-      var u7 = q.unified7d != null ? Number(q.unified7d) : (a.unified7d != null ? Number(a.unified7d) : NaN);
-      var tLim = q.tokensLimit != null ? Number(q.tokensLimit) : (a.tokensLimit != null ? Number(a.tokensLimit) : NaN);
-      var tRem = q.tokensRemaining != null ? Number(q.tokensRemaining) : (a.tokensRemaining != null ? Number(a.tokensRemaining) : NaN);
-      var isLimit100 = !a.disabled && (
-        a.unavailable === 'quota'
-        || a.unavailable === 'spend-limit'
-        || a.unavailable === 'exhausted'
-        || (Number.isFinite(u5) && u5 >= 0.999)
-        || (Number.isFinite(u7) && u7 >= 0.999)
-        || (Number.isFinite(tLim) && tLim > 0 && Number.isFinite(tRem) && tRem === 0)
-      );
+      var isAuth401 = isPoolAccountAuthOrBlocked(a);
+      var isLimit100 = isPoolAccountLimit100(a);
       if (isAuth401) bucket.auth401 += 1;
       if (isLimit100) bucket.limit100 += 1;
       if (isAuth401 || isLimit100) bucket.issues += 1;
@@ -2257,6 +2332,7 @@
         }
       }
     }
+    applyAccountsFilters();
   }
 
   function syncProviderSubTabs() {
@@ -2309,6 +2385,10 @@
       }
     }
   }
+
+  var VALID_STATUS_FILTERS = ['all', 'healthy', 'expired', 'limit', 'no_gd', 'disabled'];
+  var accountsSearchQuery = '';
+  var accountsStatusFilter = 'all';
 
   (function initProviderSubTabs() {
     var bar = document.getElementById('providerSubTabs');
@@ -2364,7 +2444,261 @@
       registerDashboardHook('logout', function () {
         lastMuseSubtabSnapshot = null;
         agySubtabVisible = true;
+        accountsSearchQuery = '';
+        accountsStatusFilter = 'all';
+        var sIn = document.getElementById('accountsSearchInput');
+        if (sIn) sIn.value = '';
         syncProviderSubTabs();
       });
     }
+  })();
+
+  function isAccountsFilterActive() {
+    var q = typeof accountsSearchQuery === 'string' ? accountsSearchQuery : '';
+    var st = typeof accountsStatusFilter === 'string' ? accountsStatusFilter : 'all';
+    return Boolean(q.trim() !== '' || st !== 'all');
+  }
+
+  function getCardAttr(node, attr, datasetKey) {
+    if (!node) return '';
+    if (typeof node.getAttribute === 'function') {
+      var v = node.getAttribute(attr);
+      if (v != null) return String(v);
+    }
+    if (node.dataset && node.dataset[datasetKey] != null) {
+      return String(node.dataset[datasetKey]);
+    }
+    return '';
+  }
+
+  function isFilterCardNode(node) {
+    if (!node) return false;
+    if (node.classList && typeof node.classList.contains === 'function') {
+      return node.classList.contains('card') || node.classList.contains('muse-card');
+    }
+    return typeof node.className === 'string' && /(?:^|\s)(?:card|muse-card)(?:\s|$)/.test(node.className);
+  }
+
+  function collectListCards(listEl) {
+    var out = [];
+    if (!listEl) return out;
+    var kids = listEl.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (isFilterCardNode(kids[i])) out.push(kids[i]);
+    }
+    return out;
+  }
+
+  function applyAccountsFilters() {
+    var searchInput = document.getElementById('accountsSearchInput');
+    if (searchInput && typeof searchInput.value === 'string' && searchInput.value !== accountsSearchQuery) {
+      accountsSearchQuery = searchInput.value;
+    }
+    var curQuery = typeof accountsSearchQuery === 'string' ? accountsSearchQuery : '';
+    var clearSearchBtn = document.getElementById('btnAccountsSearchClear');
+    if (clearSearchBtn && clearSearchBtn.classList) {
+      clearSearchBtn.classList.toggle('is-hidden', curQuery.length === 0);
+    }
+
+    var filterBar = document.getElementById('accountsStatusFilters');
+    if (filterBar && typeof filterBar.querySelectorAll === 'function') {
+      var chips = filterBar.querySelectorAll('[data-status-filter]');
+      for (var ci = 0; ci < chips.length; ci++) {
+        var chip = chips[ci];
+        var chipVal = chip.getAttribute ? chip.getAttribute('data-status-filter') : '';
+        var isChipActive = chipVal === accountsStatusFilter;
+        if (chip.classList) chip.classList.toggle('active', isChipActive);
+        if (chip.setAttribute) chip.setAttribute('aria-pressed', isChipActive ? 'true' : 'false');
+      }
+    }
+
+    var rawQuery = curQuery.trim().toLowerCase().replace(/\s+/g, ' ');
+    var queryTokens = rawQuery ? rawQuery.split(' ') : [];
+    var agyOk = agySubtabVisible && !(typeof agyData !== 'undefined' && agyData && agyData.visible === false);
+    var museOk = isMuseTabVisible();
+
+    var providerLists = [
+      { prov: 'claude', el: document.getElementById('listClaude'), inScope: activeProviderTab === 'all' || activeProviderTab === 'claude' },
+      { prov: 'codex', el: document.getElementById('listCodex'), inScope: activeProviderTab === 'all' || activeProviderTab === 'codex' },
+      { prov: 'grok', el: document.getElementById('listGrok'), inScope: activeProviderTab === 'all' || activeProviderTab === 'grok' },
+      { prov: 'agy', el: document.getElementById('listAgy'), inScope: activeProviderTab === 'agy' || (activeProviderTab === 'all' && agyOk) },
+      { prov: 'muse', el: document.getElementById('listMuse'), inScope: activeProviderTab === 'muse' || (activeProviderTab === 'all' && museOk) },
+    ];
+
+    var counts = { all: 0, healthy: 0, expired: 0, limit: 0, no_gd: 0, disabled: 0 };
+    var visibleScopeCount = 0;
+
+    for (var li = 0; li < providerLists.length; li++) {
+      var entry = providerLists[li];
+      var cards = collectListCards(entry.el);
+      for (var k = 0; k < cards.length; k++) {
+        var card = cards[k];
+        var filterText = getCardAttr(card, 'data-filter-text', 'filterText').toLowerCase();
+        var rawFlags = getCardAttr(card, 'data-filter-flags', 'filterFlags');
+        var flags = rawFlags ? rawFlags.split(/\s+/).filter(Boolean) : [];
+
+        var matchesSearch = true;
+        for (var ti = 0; ti < queryTokens.length; ti++) {
+          if (filterText.indexOf(queryTokens[ti]) === -1) {
+            matchesSearch = false;
+            break;
+          }
+        }
+        var matchesStatus = accountsStatusFilter === 'all' || flags.indexOf(accountsStatusFilter) !== -1;
+        var isVisible = matchesSearch && matchesStatus;
+
+        if (card.classList) {
+          card.classList.toggle('accounts-filter-hidden', !isVisible);
+        }
+
+        if (entry.inScope) {
+          if (matchesSearch) {
+            counts.all += 1;
+            if (flags.indexOf('healthy') !== -1) counts.healthy += 1;
+            if (flags.indexOf('expired') !== -1) counts.expired += 1;
+            if (flags.indexOf('limit') !== -1) counts.limit += 1;
+            if (flags.indexOf('no_gd') !== -1) counts.no_gd += 1;
+            if (flags.indexOf('disabled') !== -1) counts.disabled += 1;
+          }
+          if (isVisible) visibleScopeCount += 1;
+        }
+      }
+    }
+
+    var countIds = [
+      ['all', 'filterCountAll'],
+      ['healthy', 'filterCountHealthy'],
+      ['expired', 'filterCountExpired'],
+      ['limit', 'filterCountLimit'],
+      ['no_gd', 'filterCountNoGd'],
+      ['disabled', 'filterCountDisabled'],
+    ];
+    for (var m = 0; m < countIds.length; m++) {
+      var cNode = document.getElementById(countIds[m][1]);
+      if (cNode) cNode.textContent = String(counts[countIds[m][0]]);
+    }
+
+    var filterActive = isAccountsFilterActive();
+    var emptyBanner = document.getElementById('accountsFilterEmpty');
+    if (emptyBanner && emptyBanner.classList) {
+      emptyBanner.classList.toggle('is-hidden', !(filterActive && visibleScopeCount === 0));
+    }
+
+    var tabAccounts = document.getElementById('tabAccounts');
+    if (tabAccounts && tabAccounts.classList) {
+      tabAccounts.classList.toggle('is-filter-active', filterActive);
+    }
+    var dragHint = document.getElementById('accountsDragHint');
+    if (dragHint) {
+      dragHint.textContent = t(filterActive ? 'accountsHintFilterLocked' : 'accountsHint');
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__agentLbApplyAccountsFilters = applyAccountsFilters;
+    window.__agentLbIsAccountsFilterActive = isAccountsFilterActive;
+  }
+
+  (function initAccountsQuickToolbar() {
+    var searchInput = document.getElementById('accountsSearchInput');
+    if (searchInput && typeof searchInput.addEventListener === 'function') {
+      searchInput.addEventListener('input', function () {
+        accountsSearchQuery = searchInput.value || '';
+        applyAccountsFilters();
+      });
+      searchInput.addEventListener('keydown', function (e) {
+        if (e && e.key === 'Escape' && (accountsSearchQuery || searchInput.value)) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          accountsSearchQuery = '';
+          searchInput.value = '';
+          applyAccountsFilters();
+        }
+      });
+    }
+
+    var clearSearchBtn = document.getElementById('btnAccountsSearchClear');
+    if (clearSearchBtn && typeof clearSearchBtn.addEventListener === 'function') {
+      clearSearchBtn.addEventListener('click', function () {
+        accountsSearchQuery = '';
+        if (searchInput) {
+          searchInput.value = '';
+          if (typeof searchInput.focus === 'function') searchInput.focus();
+        }
+        applyAccountsFilters();
+      });
+    }
+
+    var filterBar = document.getElementById('accountsStatusFilters');
+    if (filterBar && typeof filterBar.querySelectorAll === 'function') {
+      var chips = filterBar.querySelectorAll('[data-status-filter]');
+      for (var i = 0; i < chips.length; i++) {
+        (function (chip) {
+          if (typeof chip.addEventListener !== 'function') return;
+          chip.addEventListener('click', function () {
+            var next = chip.getAttribute ? chip.getAttribute('data-status-filter') : 'all';
+            accountsStatusFilter = VALID_STATUS_FILTERS.indexOf(next) !== -1 ? next : 'all';
+            applyAccountsFilters();
+          });
+        })(chips[i]);
+      }
+    }
+
+    var clearAllBtn = document.getElementById('btnClearAccountsFilters');
+    if (clearAllBtn && typeof clearAllBtn.addEventListener === 'function') {
+      clearAllBtn.addEventListener('click', function () {
+        accountsSearchQuery = '';
+        accountsStatusFilter = 'all';
+        if (searchInput) searchInput.value = '';
+        applyAccountsFilters();
+      });
+    }
+
+    var quickAddBtn = document.getElementById('btnQuickAddAccount');
+    if (quickAddBtn && typeof quickAddBtn.addEventListener === 'function') {
+      quickAddBtn.addEventListener('click', function () {
+        var targetMap = {
+          claude: 'btnAddClaudeCol',
+          codex: 'btnAddCodexCol',
+          agy: 'btnAgyLogin',
+          grok: 'btnAddGrokCol',
+          muse: 'btnMuseAdd',
+          all: 'btnAddClaudeCol',
+        };
+        var btnId = targetMap[activeProviderTab] || 'btnAddClaudeCol';
+        var targetBtn = document.getElementById(btnId);
+        if (targetBtn && typeof targetBtn.click === 'function') targetBtn.click();
+      });
+    }
+
+    var quickCheckBtn = document.getElementById('btnQuickCheckLimits');
+    if (quickCheckBtn && typeof quickCheckBtn.addEventListener === 'function') {
+      quickCheckBtn.addEventListener('click', function () {
+        if (activeProviderTab === 'agy') {
+          var agyBox = document.getElementById('listAgy');
+          var agyPoolBtn = agyBox && typeof agyBox.querySelector === 'function'
+            ? agyBox.querySelector('.agy-pool-check')
+            : null;
+          if (agyPoolBtn && typeof agyPoolBtn.click === 'function') agyPoolBtn.click();
+          return;
+        }
+        if (activeProviderTab === 'muse') {
+          var museBtn = document.getElementById('btnMuseCheckAll');
+          if (museBtn && typeof museBtn.click === 'function') museBtn.click();
+          return;
+        }
+        if (typeof doTestFleet === 'function') {
+          quickCheckBtn.disabled = true;
+          if (quickCheckBtn.setAttribute) quickCheckBtn.setAttribute('aria-busy', 'true');
+          Promise.resolve(doTestFleet(null)).finally(function () {
+            quickCheckBtn.disabled = false;
+            if (quickCheckBtn.setAttribute) quickCheckBtn.setAttribute('aria-busy', 'false');
+          });
+        }
+      });
+    }
+
+    if (typeof registerDashboardHook === 'function') {
+      registerDashboardHook('langChange', function () { applyAccountsFilters(); });
+    }
+    applyAccountsFilters();
   })();

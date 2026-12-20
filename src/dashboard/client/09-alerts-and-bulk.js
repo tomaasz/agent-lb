@@ -1362,14 +1362,47 @@
       }
     }
 
+    function isBulkCheckboxVisible(chk, listId) {
+      if (!chk) return false;
+      var tabAccounts = byId('tabAccounts');
+      var activeProv = (tabAccounts && typeof tabAccounts.getAttribute === 'function')
+        ? (tabAccounts.getAttribute('data-active-provider') || '')
+        : '';
+      if (activeProv && activeProv !== 'all') {
+        if (activeProv === 'claude' && listId !== 'listClaude') return false;
+        if (activeProv === 'codex' && listId !== 'listCodex') return false;
+        if (activeProv === 'grok' && listId !== 'listGrok') return false;
+        if (activeProv === 'agy' || activeProv === 'muse') return false;
+      }
+      var cur = chk;
+      while (cur) {
+        if (cur.classList && typeof cur.classList.contains === 'function') {
+          if (cur.classList.contains('accounts-filter-hidden') || cur.classList.contains('provider-filter-hidden')) {
+            return false;
+          }
+        }
+        if (cur.style && cur.style.display === 'none') return false;
+        if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function' && cur.nodeType === 1) {
+          try {
+            if (window.getComputedStyle(cur).display === 'none') return false;
+          } catch (_e) {}
+        }
+        if (cur === tabAccounts) break;
+        cur = cur.parentNode || null;
+      }
+      return true;
+    }
+
     function selectAllPoolCheckboxes() {
-      var listIds = ['listClaude', 'listCodex'];
+      var listIds = ['listClaude', 'listCodex', 'listGrok'];
       for (var i = 0; i < listIds.length; i++) {
-        var listNode = byId(listIds[i]);
+        var listId = listIds[i];
+        var listNode = byId(listId);
         if (!listNode) continue;
         var boxes = listNode.querySelectorAll('.bulk-account-chk');
         for (var j = 0; j < boxes.length; j++) {
           var chk = boxes[j];
+          if (!isBulkCheckboxVisible(chk, listId)) continue;
           var target = chk.dataset ? chk.dataset.accountTarget : '';
           var name = (chk.dataset && chk.dataset.accountName) || target;
           var provider = (chk.dataset && chk.dataset.provider) || resolveProviderFallback(target);
