@@ -583,7 +583,7 @@ var museFleetModule = (function () {
         card.appendChild(loginRow);
 
         if (acc.hasPassword) {
-          var pwdRow = el('div', 'muse-cred-row muse-admin-only');
+          var pwdRow = el('div', 'muse-cred-row muse-admin-only muse-meta-secondary');
           pwdRow.appendChild(el(
             'span',
             'muse-account-email',
@@ -622,7 +622,7 @@ var museFleetModule = (function () {
         var oauthSentPart = !acc.hasSession && acc.sendCount > 0 ? ' · ' + t('museSentCount').replace('{n}', String(acc.sendCount)) : '';
         card.appendChild(el('div', 'col-hint muse-session-ok', '✓ ' + t('museOauthActiveLine') + (oauthTs ? ' (' + oauthTs + ')' : '') + oauthSentPart));
         if (!acc.hasSession) {
-          card.appendChild(el('div', 'col-hint', t('museWebSessionOptionalHint')));
+          card.appendChild(el('div', 'col-hint muse-meta-secondary', t('museWebSessionOptionalHint')));
         }
       }
       if (!acc.hasSession && !acc.museCodeConnected) {
@@ -631,13 +631,13 @@ var museFleetModule = (function () {
 
       var replyIso = acc.lastReplyAt || (acc.lastReply ? acc.lastActivityAt : null);
       if (replyIso) {
-        var replyRow = el('div', 'col-hint', t('museLastReplyLabel') + ': ' + fmtReplyTimestamp(replyIso));
+        var replyRow = el('div', 'col-hint muse-meta-secondary', t('museLastReplyLabel') + ': ' + fmtReplyTimestamp(replyIso));
         if (acc.lastReply) {
           replyRow.title = String(acc.lastReply).slice(0, 280);
         }
         card.appendChild(replyRow);
       } else if (acc.hasSession) {
-        card.appendChild(el('div', 'col-hint', t('museLastReplyLabel') + ': ' + t('museLastReplyNone')));
+        card.appendChild(el('div', 'col-hint muse-meta-secondary', t('museLastReplyLabel') + ': ' + t('museLastReplyNone')));
       }
 
       if (acc.exchangeDir || typeof acc.googleDriveConnected === 'boolean') {
@@ -657,7 +657,7 @@ var museFleetModule = (function () {
           gdRow.appendChild(el('span', 'badge', t('museGdUnknown')));
         }
         if (acc.exchangeDir) {
-          gdRow.appendChild(el('span', 'col-hint', acc.exchangeDir));
+          gdRow.appendChild(el('span', 'col-hint muse-meta-secondary', acc.exchangeDir));
         }
         card.appendChild(gdRow);
       }
@@ -697,7 +697,7 @@ var museFleetModule = (function () {
         }
         card.appendChild(uBox);
       } else if (acc.hasSession) {
-        card.appendChild(el('div', 'col-hint', t('museUsageUnknown')));
+        card.appendChild(el('div', 'col-hint muse-meta-secondary', t('museUsageUnknown')));
       }
 
       if (acc.state === 'token_limited' && (acc.tokenLimitReason || acc.tokenLimitResetAt)) {
@@ -720,7 +720,7 @@ var museFleetModule = (function () {
         if (acc.egress.country) egParts.push(acc.egress.country);
         if (acc.egress.ip) egParts.push(acc.egress.ip);
         if (egParts.length > 0) {
-          card.appendChild(el('div', 'col-hint', 'Egress: ' + egParts.join(' · ')));
+          card.appendChild(el('div', 'col-hint muse-meta-secondary', 'Egress: ' + egParts.join(' · ')));
         }
       }
 

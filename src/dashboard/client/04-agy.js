@@ -866,15 +866,84 @@
     acts.appendChild(stampAttr(agyIconButton(a.enabled ? '⏸️' : '▶️', a.enabled ? t('btnDisable') : t('btnEnable'), function () {
       agyAction('accounts/enable', { id: a.id, enabled: !a.enabled });
     }, '', a.enabled ? 'pause' : 'play'), 'data-focus-id', 'agy:' + a.id + ':toggle'));
-    if (spent || activeModelBlocks.length) acts.appendChild(stampAttr(agyIconButton('🧹', t('agyClearQuotaTitle'), function () { agyAction('accounts/clear-quota', { id: a.id }); }, '', 'broom'), 'data-focus-id', 'agy:' + a.id + ':clear-quota'));
-    var isAdminAgy = typeof dashboardRole !== 'undefined' && dashboardRole === 'admin';
-    if (isAdminAgy) {
-      acts.appendChild(stampAttr(agyIconButton('🔑', t('agyCopyRefreshTokenTitle'), function (btn) { agyCopyRefreshToken(a, btn); }, 'agy-copy-token-btn', 'key'), 'data-focus-id', 'agy:' + a.id + ':copy-token'));
-      acts.appendChild(stampAttr(agyIconButton('💾', t('agyExportTitle'), function (btn) { agyExportAccount(a, btn); }, 'agy-export-btn', 'save'), 'data-focus-id', 'agy:' + a.id + ':export'));
+    function agyMenuLabel(key, pl, en) {
+      var val = typeof t === 'function' ? t(key) : '';
+      return (val && val !== key) ? val : agyT(pl, en);
     }
-    acts.appendChild(stampAttr(agyIconButton('🗑️', t('agyRemoveTitle'), function () {
-      if (confirm(agyT('Usunąć konto ', 'Remove account ') + a.email + '?')) agyAction('accounts/remove', { id: a.id }, agyT('Usunięto ', 'Removed ') + a.email);
-    }, 'btn-icon-del', 'trash'), 'data-focus-id', 'agy:' + a.id + ':remove'));
+    function agyMenuBtn(label, title, onClick, extraClass, iconName) {
+      var b = el('button', 'btn btn-xs' + (extraClass ? ' ' + extraClass : ''), '');
+      if (iconName && typeof svgIcon === 'function') b.appendChild(svgIcon(iconName, 'ico-sm'));
+      if (typeof document !== 'undefined' && typeof document.createTextNode === 'function') {
+        b.appendChild(document.createTextNode(label));
+      } else {
+        b.textContent = label;
+      }
+      b.type = 'button';
+      if (title) {
+        b.title = title;
+        if (b.setAttribute) b.setAttribute('aria-label', title);
+      }
+      if (b.setAttribute) b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', function (e) { if (e && e.stopPropagation) e.stopPropagation(); onClick(b); });
+      return b;
+    }
+    var isAdminAgy = typeof dashboardRole !== 'undefined' && dashboardRole === 'admin';
+    var moreBody = el('div', 'card-more-body');
+    if (moreBody.setAttribute) moreBody.setAttribute('role', 'menu');
+    if (spent || activeModelBlocks.length) {
+      moreBody.appendChild(stampAttr(agyMenuBtn(
+        agyMenuLabel('agyClearQuotaLabel', 'Wyczyść limit', 'Clear quota'),
+        t('agyClearQuotaTitle'),
+        function () { agyAction('accounts/clear-quota', { id: a.id }); },
+        '',
+        'broom'
+      ), 'data-focus-id', 'agy:' + a.id + ':clear-quota'));
+    }
+    if (isAdminAgy) {
+      moreBody.appendChild(stampAttr(agyMenuBtn(
+        agyMenuLabel('agyCopyRefreshTokenLabel', 'Kopiuj token', 'Copy token'),
+        t('agyCopyRefreshTokenTitle'),
+        function (btn) { agyCopyRefreshToken(a, btn); },
+        'agy-copy-token-btn',
+        'key'
+      ), 'data-focus-id', 'agy:' + a.id + ':copy-token'));
+      moreBody.appendChild(stampAttr(agyMenuBtn(
+        agyMenuLabel('agyExportLabel', 'Eksportuj', 'Export'),
+        t('agyExportTitle'),
+        function (btn) { agyExportAccount(a, btn); },
+        'agy-export-btn',
+        'save'
+      ), 'data-focus-id', 'agy:' + a.id + ':export'));
+    }
+    moreBody.appendChild(stampAttr(agyMenuBtn(
+      agyMenuLabel('agyRemoveLabel', 'Usuń', 'Remove'),
+      t('agyRemoveTitle'),
+      function () {
+        if (confirm(agyT('Usunąć konto ', 'Remove account ') + a.email + '?')) agyAction('accounts/remove', { id: a.id }, agyT('Usunięto ', 'Removed ') + a.email);
+      },
+      'btn-icon-del',
+      'trash'
+    ), 'data-focus-id', 'agy:' + a.id + ':remove'));
+    if (!isViewerAgy && moreBody.children && moreBody.children.length > 0) {
+      var moreMenu = el('details', 'card-more-menu');
+      stampAttr(moreMenu, 'data-details-id', 'agy:' + a.id + ':more');
+      agyRememberDetails(moreMenu, a.id + ':more');
+      var moreSummary = el('summary', 'btn btn-xs card-more-summary', '');
+      if (typeof svgIcon === 'function') moreSummary.appendChild(svgIcon('chevron-down', 'ico-sm'));
+      var moreMenuTxt = agyMenuLabel('cardMoreBtn', 'Więcej', 'More');
+      if (typeof document !== 'undefined' && typeof document.createTextNode === 'function') {
+        moreSummary.appendChild(document.createTextNode(moreMenuTxt));
+      } else {
+        moreSummary.textContent = moreMenuTxt;
+      }
+      var moreMenuTitle = agyMenuLabel('cardMoreMenuTitle', 'Dodatkowe akcje dla tego konta', 'More actions for this account');
+      moreSummary.title = moreMenuTitle;
+      if (moreSummary.setAttribute) moreSummary.setAttribute('aria-label', moreMenuTitle);
+      stampAttr(moreSummary, 'data-focus-id', 'agy:' + a.id + ':more-summary');
+      moreMenu.appendChild(moreSummary);
+      moreMenu.appendChild(moreBody);
+      acts.appendChild(moreMenu);
+    }
     head.appendChild(acts);
     card.appendChild(head);
     var cardFb = (!testBusy && typeof agyCheckFeedback !== 'undefined' && agyCheckFeedback) ? agyCheckFeedback[a.id] : null;

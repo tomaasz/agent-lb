@@ -216,7 +216,15 @@
         if (e && typeof e.preventDefault === 'function') e.preventDefault();
         return;
       }
-      if (e.target && (e.target.tagName === 'BUTTON' || e.target.tagName === 'INPUT' || (e.target.closest && (e.target.closest('button') || e.target.closest('input'))))) {
+      if (e.target && (
+        e.target.tagName === 'BUTTON'
+        || e.target.tagName === 'INPUT'
+        || e.target.tagName === 'A'
+        || e.target.tagName === 'SELECT'
+        || e.target.tagName === 'DETAILS'
+        || e.target.tagName === 'SUMMARY'
+        || (e.target.closest && e.target.closest('button, input, a, select, details, summary, .card-more-menu, [role="menu"]'))
+      )) {
         e.preventDefault();
         return;
       }
@@ -589,8 +597,9 @@
     }
 
     // Custom upstream provider badge (e.g. MWAPI / api.mwapi.dev)
+    var upText = '';
     if (a.upstreamLabel || a.upstream) {
-      var upText = a.upstreamLabel || '';
+      upText = a.upstreamLabel || '';
       if (!upText && a.upstream) {
         try { upText = new URL(a.upstream).host; } catch (_u) { upText = a.upstream; }
       }
@@ -598,6 +607,28 @@
         var upBadge = el('span', 'badge badge-plan', upText);
         if (a.upstream) upBadge.title = a.upstream;
         titleGroup.appendChild(upBadge);
+      }
+    }
+
+    // Explicit BYOK / Local badge for API-key and custom upstream accounts
+    var acctTypeHeader = String(a.type || '').toLowerCase();
+    var isApiKeyHeader = acctTypeHeader === 'api' || acctTypeHeader === 'apikey' || acctTypeHeader === 'api-key' || acctTypeHeader === 'api_key';
+    var isCustomUpstreamHeader = Boolean(a.upstream || a.upstreamLabel || (a.preset && a.preset !== 'grok'));
+    if (isApiKeyHeader || isCustomUpstreamHeader) {
+      var sourceTokens = [a.upstream, a.upstreamLabel, a.preset].filter(Boolean).join(' ').toLowerCase();
+      var isLocalEndpoint = Boolean(
+        a.preset === 'ollama'
+        || /\b(localhost|127\.0\.0\.1|0\.0\.0\.0|ollama|vllm|lmstudio|lm-studio|llama\.cpp|local)\b/.test(sourceTokens)
+      );
+      var sourceLabel = isLocalEndpoint ? t('badgeSourceLocal') : t('badgeSourceByok');
+      var existingTagText = (upText || planName || '').toLowerCase();
+      var hasExplicitTag = isLocalEndpoint
+        ? existingTagText.indexOf('local') !== -1
+        : existingTagText.indexOf('byok') !== -1;
+      if (!hasExplicitTag) {
+        var sourceBadge = el('span', 'badge badge-source', sourceLabel);
+        sourceBadge.title = isLocalEndpoint ? t('badgeSourceLocalTitle') : t('badgeSourceByokTitle');
+        titleGroup.appendChild(sourceBadge);
       }
     }
 
@@ -762,8 +793,12 @@
       acts.appendChild(btnMoveTop);
     }
 
+    var isAdminCard = typeof dashboardRole === 'undefined' || dashboardRole === 'admin';
+    var moreBody = el('div', 'card-more-body');
+    if (typeof moreBody.setAttribute === 'function') moreBody.setAttribute('role', 'menu');
+
     if (a.type === 'oauth') {
-      var isErr = a.status === 'error' || a.unavailable === 'error';
+      var isErr = a.status === 'error' || a.unavailable === 'error' || isPoolAccountAuthOrBlocked(a);
       if (isErr) {
         var btnRelogin = el('button', 'btn btn-xs btn-accent');
         btnRelogin.type = 'button';
@@ -774,39 +809,20 @@
         btnRelogin.addEventListener('click', function () { startReLogin(a.name, a.priority, a.provider, { deadRefreshToken: !!a.deadRefreshToken }); });
         acts.appendChild(btnRelogin);
       } else {
-        var btnReloginIcon = el('button', 'btn-icon');
-        btnReloginIcon.type = 'button';
-        stampFocusId(btnReloginIcon, focusPrefix + ':relogin');
-        btnReloginIcon.appendChild(svgIcon('lock', 'ico-sm'));
-        btnReloginIcon.title = currentLang === 'pl' ? 'Zaloguj ponownie konto przez OAuth' : 'Re-login account via OAuth';
-        btnReloginIcon.setAttribute('aria-label', btnReloginIcon.title);
-        btnReloginIcon.addEventListener('click', function () { startReLogin(a.name, a.priority, a.provider, { deadRefreshToken: !!a.deadRefreshToken }); });
-        acts.appendChild(btnReloginIcon);
+        var btnReloginMenu = el('button', 'btn btn-xs');
+        btnReloginMenu.type = 'button';
+        stampFocusId(btnReloginMenu, focusPrefix + ':relogin');
+        btnReloginMenu.appendChild(svgIcon('lock', 'ico-sm'));
+        btnReloginMenu.appendChild(document.createTextNode(t('btnRelogin')));
+        btnReloginMenu.title = currentLang === 'pl' ? 'Zaloguj ponownie konto przez OAuth' : 'Re-login account via OAuth';
+        btnReloginMenu.setAttribute('aria-label', btnReloginMenu.title);
+        if (typeof btnReloginMenu.setAttribute === 'function') btnReloginMenu.setAttribute('role', 'menuitem');
+        btnReloginMenu.addEventListener('click', function (e) {
+          e.stopPropagation();
+          startReLogin(a.name, a.priority, a.provider, { deadRefreshToken: !!a.deadRefreshToken });
+        });
+        moreBody.appendChild(btnReloginMenu);
       }
-    }
-
-    if (!isViewerCard && a.hasBackendQuota) {
-      var btnProbeQuota = el('button', 'btn btn-xs', t('badgeCheckQuota'));
-      btnProbeQuota.type = 'button';
-      stampFocusId(btnProbeQuota, focusPrefix + ':probe');
-      btnProbeQuota.title = t('badgeCheckQuota');
-      btnProbeQuota.addEventListener('click', function (e) {
-        e.stopPropagation();
-        doProbeAccountQuota(a.id || a.name, a.name, btnProbeQuota);
-      });
-      acts.appendChild(btnProbeQuota);
-    }
-
-    if (!isViewerCard && a.quotaUrl && /^https:\/\//i.test(a.quotaUrl)) {
-      var resolvedQuotaUrl = a.quotaUrl.replace(/^https:\/\/api\.mwapi\.dev\/reseller\/?$/i, 'https://api.mwapi.dev/usage');
-      var quotaLink = el('a', 'btn btn-xs', a.hasBackendQuota ? t('btnOpenQuotaPortal') : t('badgeCheckQuota'));
-      stampFocusId(quotaLink, focusPrefix + ':portal');
-      quotaLink.href = resolvedQuotaUrl;
-      quotaLink.target = '_blank';
-      quotaLink.rel = 'noopener noreferrer';
-      quotaLink.title = resolvedQuotaUrl;
-      quotaLink.addEventListener('click', function (e) { e.stopPropagation(); });
-      acts.appendChild(quotaLink);
     }
 
     var btnToggle = el('button', 'btn-icon');
@@ -818,23 +834,85 @@
     btnToggle.addEventListener('click', function () { doToggleDisabled(a.name, !!a.disabled, btnToggle); });
     acts.appendChild(btnToggle);
 
-    var btnExport = el('button', 'btn-icon');
-    btnExport.type = 'button';
-    stampFocusId(btnExport, focusPrefix + ':export');
-    btnExport.appendChild(svgIcon('save', 'ico-sm'));
-    btnExport.title = t('btnExport');
-    btnExport.setAttribute('aria-label', btnExport.title);
-    btnExport.addEventListener('click', function () { doExportAccount(a.name); });
-    acts.appendChild(btnExport);
+    if (!isViewerCard && a.hasBackendQuota) {
+      var btnProbeQuota = el('button', 'btn btn-xs');
+      btnProbeQuota.type = 'button';
+      stampFocusId(btnProbeQuota, focusPrefix + ':probe');
+      btnProbeQuota.appendChild(svgIcon('activity', 'ico-sm'));
+      btnProbeQuota.appendChild(document.createTextNode(t('badgeCheckQuota')));
+      btnProbeQuota.title = t('badgeCheckQuota');
+      if (typeof btnProbeQuota.setAttribute === 'function') btnProbeQuota.setAttribute('role', 'menuitem');
+      btnProbeQuota.addEventListener('click', function (e) {
+        e.stopPropagation();
+        doProbeAccountQuota(a.id || a.name, a.name, btnProbeQuota);
+      });
+      moreBody.appendChild(btnProbeQuota);
+    }
 
-    var btnDel = el('button', 'btn-icon btn-icon-del');
-    btnDel.type = 'button';
-    stampFocusId(btnDel, focusPrefix + ':delete');
-    btnDel.appendChild(svgIcon('trash', 'ico-sm'));
-    btnDel.title = t('btnDelete');
-    btnDel.setAttribute('aria-label', btnDel.title);
-    btnDel.addEventListener('click', function () { doRemoveAccount(a.id || a.name, a.name, btnDel); });
-    acts.appendChild(btnDel);
+    if (!isViewerCard && a.quotaUrl && /^https:\/\//i.test(a.quotaUrl)) {
+      var resolvedQuotaUrl = a.quotaUrl.replace(/^https:\/\/api\.mwapi\.dev\/reseller\/?$/i, 'https://api.mwapi.dev/usage');
+      var quotaLink = el('a', 'btn btn-xs');
+      stampFocusId(quotaLink, focusPrefix + ':portal');
+      quotaLink.appendChild(svgIcon('external', 'ico-sm'));
+      quotaLink.appendChild(document.createTextNode(a.hasBackendQuota ? t('btnOpenQuotaPortal') : t('badgeCheckQuota')));
+      quotaLink.href = resolvedQuotaUrl;
+      quotaLink.target = '_blank';
+      quotaLink.rel = 'noopener noreferrer';
+      quotaLink.title = resolvedQuotaUrl;
+      if (typeof quotaLink.setAttribute === 'function') quotaLink.setAttribute('role', 'menuitem');
+      quotaLink.addEventListener('click', function (e) { e.stopPropagation(); });
+      moreBody.appendChild(quotaLink);
+    }
+
+    if (!isViewerCard) {
+      var btnExport = el('button', 'btn btn-xs');
+      btnExport.type = 'button';
+      stampFocusId(btnExport, focusPrefix + ':export');
+      btnExport.appendChild(svgIcon('save', 'ico-sm'));
+      btnExport.appendChild(document.createTextNode(t('btnExport')));
+      btnExport.title = t('btnExport');
+      btnExport.setAttribute('aria-label', btnExport.title);
+      if (typeof btnExport.setAttribute === 'function') btnExport.setAttribute('role', 'menuitem');
+      btnExport.addEventListener('click', function (e) {
+        e.stopPropagation();
+        doExportAccount(a.name);
+      });
+      moreBody.appendChild(btnExport);
+    }
+
+    if (!isViewerCard && isAdminCard) {
+      var btnDel = el('button', 'btn btn-xs btn-icon-del');
+      btnDel.type = 'button';
+      stampFocusId(btnDel, focusPrefix + ':delete');
+      btnDel.appendChild(svgIcon('trash', 'ico-sm'));
+      btnDel.appendChild(document.createTextNode(t('btnDelete')));
+      btnDel.title = t('btnDelete');
+      btnDel.setAttribute('aria-label', btnDel.title);
+      if (typeof btnDel.setAttribute === 'function') btnDel.setAttribute('role', 'menuitem');
+      btnDel.addEventListener('click', function (e) {
+        e.stopPropagation();
+        doRemoveAccount(a.id || a.name, a.name, btnDel);
+      });
+      moreBody.appendChild(btnDel);
+    }
+
+    if (!isViewerCard && moreBody.children && moreBody.children.length > 0) {
+      var moreDetails = el('details', 'card-more-menu');
+      if (typeof moreDetails.setAttribute === 'function') {
+        moreDetails.setAttribute('data-details-id', focusPrefix + ':more');
+      }
+      var moreSummary = el('summary', 'btn btn-xs card-more-summary');
+      stampFocusId(moreSummary, focusPrefix + ':more-summary');
+      moreSummary.title = t('cardMoreMenuTitle');
+      if (typeof moreSummary.setAttribute === 'function') {
+        moreSummary.setAttribute('aria-label', t('cardMoreMenuTitle'));
+      }
+      moreSummary.appendChild(svgIcon('chevron-down', 'ico-sm'));
+      moreSummary.appendChild(document.createTextNode(t('cardMoreBtn')));
+      moreDetails.appendChild(moreSummary);
+      moreDetails.appendChild(moreBody);
+      acts.appendChild(moreDetails);
+    }
 
     head.appendChild(acts);
     card.appendChild(head);
@@ -2594,9 +2672,47 @@
     }
   }
 
+  var ACCOUNTS_DENSITY_KEY = 'agentlb-accounts-density';
+  var accountsDensity = (function () {
+    try {
+      var saved = typeof localStorage !== 'undefined' && localStorage ? localStorage.getItem(ACCOUNTS_DENSITY_KEY) : null;
+      return saved === 'compact' ? 'compact' : 'detailed';
+    } catch (_e) {
+      return 'detailed';
+    }
+  })();
+
+  function applyAccountsDensity(mode, opts) {
+    var next = mode === 'compact' ? 'compact' : 'detailed';
+    accountsDensity = next;
+    if (!opts || opts.persist !== false) {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          localStorage.setItem(ACCOUNTS_DENSITY_KEY, next);
+        }
+      } catch (_e) {}
+    }
+    var tabAccounts = document.getElementById('tabAccounts');
+    if (tabAccounts && tabAccounts.classList) {
+      tabAccounts.classList.toggle('accounts-density-compact', next === 'compact');
+    }
+    var btnCompact = document.getElementById('btnDensityCompact');
+    if (btnCompact) {
+      if (btnCompact.classList) btnCompact.classList.toggle('active', next === 'compact');
+      if (typeof btnCompact.setAttribute === 'function') btnCompact.setAttribute('aria-pressed', next === 'compact' ? 'true' : 'false');
+    }
+    var btnDetailed = document.getElementById('btnDensityDetailed');
+    if (btnDetailed) {
+      if (btnDetailed.classList) btnDetailed.classList.toggle('active', next === 'detailed');
+      if (typeof btnDetailed.setAttribute === 'function') btnDetailed.setAttribute('aria-pressed', next === 'detailed' ? 'true' : 'false');
+    }
+  }
+
   if (typeof window !== 'undefined') {
     window.__agentLbApplyAccountsFilters = applyAccountsFilters;
     window.__agentLbIsAccountsFilterActive = isAccountsFilterActive;
+    window.__agentLbSetAccountsDensity = applyAccountsDensity;
+    window.__agentLbGetAccountsDensity = function () { return accountsDensity; };
   }
 
   (function initAccountsQuickToolbar() {
@@ -2696,6 +2812,20 @@
         }
       });
     }
+
+    var btnCompact = document.getElementById('btnDensityCompact');
+    if (btnCompact && typeof btnCompact.addEventListener === 'function') {
+      btnCompact.addEventListener('click', function () {
+        applyAccountsDensity('compact');
+      });
+    }
+    var btnDetailed = document.getElementById('btnDensityDetailed');
+    if (btnDetailed && typeof btnDetailed.addEventListener === 'function') {
+      btnDetailed.addEventListener('click', function () {
+        applyAccountsDensity('detailed');
+      });
+    }
+    applyAccountsDensity(accountsDensity, { persist: false });
 
     if (typeof registerDashboardHook === 'function') {
       registerDashboardHook('langChange', function () { applyAccountsFilters(); });

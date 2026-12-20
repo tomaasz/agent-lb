@@ -370,6 +370,10 @@
             <button type="button" class="status-filter-chip" id="filterChipNoGd" data-status-filter="no_gd" aria-pressed="false"><span data-i18n="filterStatusNoGd">Brak GD</span><span class="status-filter-count" id="filterCountNoGd">0</span></button>
             <button type="button" class="status-filter-chip" id="filterChipDisabled" data-status-filter="disabled" aria-pressed="false"><span class="status-dot status-dot-dim" aria-hidden="true"></span><span data-i18n="filterStatusDisabled">Wyłączone</span><span class="status-filter-count" id="filterCountDisabled">0</span></button>
           </div>
+          <div class="accounts-density-toggle" id="accountsDensityToggle" role="group" aria-label="Gęstość widoku kont" data-i18n-aria-label="accountsDensityAriaLabel">
+            <button type="button" class="density-btn" id="btnDensityCompact" data-density="compact" aria-pressed="false" title="Widok kompaktowy — skondensowane karty kont" data-i18n-title="densityCompactTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-list"></use></svg><span data-i18n="densityCompactLabel">Kompaktowy</span></button>
+            <button type="button" class="density-btn active" id="btnDensityDetailed" data-density="detailed" aria-pressed="true" title="Widok szczegółowy — pełna diagnostyka i metadane" data-i18n-title="densityDetailedTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg><span data-i18n="densityDetailedLabel">Szczegółowy</span></button>
+          </div>
         </div>
       </div>
 
@@ -443,7 +447,7 @@
             <button class="btn btn-xs btn-accent" id="btnAgyLogin" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-key"></use></svg><span class="btn-label" data-i18n="agyLoginBtn">Zaloguj konto Google</span></button>
           </div>
           <div class="col-active-strip is-agy" id="colActiveAgy" style="display:none"></div>
-          <div class="agy-hint" data-i18n="agyHint">Modele Gemini idą przez agent-lb: konto z góry listy (albo przypięte), a gdy limit się skończy — następne. Stacje z agybridge biorą konto stąd samo.</div>
+          <div class="agy-hint" data-i18n="agyHint">Gemini: kolejność listy (lub przypięte) z automatyczną rotacją przy limicie.</div>
           <details class="agy-cli-box" id="agyCliDetails">
             <summary class="agy-cli-summary"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-terminal"></use></svg><span data-i18n="agyCliTitle">Komendy CLI AGY</span></summary>
             <div class="agy-cli-body">
@@ -518,7 +522,7 @@
             </div>
             <button class="btn btn-xs btn-accent" id="btnAddGrokCol" type="button" title="Zaloguj konto Grok" data-i18n-title="modalAddGrokTitle"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddAccount">Dodaj konto</span></button>
           </div>
-          <p class="agy-hint" data-i18n="grokHint">Modele grok idą przez zalogowane konta. Jak limit się skończy, bierze następne.</p>
+          <p class="agy-hint" data-i18n="grokHint">Grok: automatyczna rotacja zalogowanych kont po wyczerpaniu limitu.</p>
           <div class="account-list" id="listGrok" data-provider="grok"></div>
         </div>
       </div>
@@ -537,7 +541,7 @@
             <button class="btn btn-xs btn-accent muse-admin-only" id="btnMuseAdd" type="button"><span class="btn-label" data-i18n="museAddBtn">Dodaj konto Muse</span></button>
           </div>
         </div>
-        <p class="agy-hint" data-i18n="museHint">Konta Meta Muse łączą się domyślnie bezpośrednio (Direct) z izolowanym profilem per konto oraz opcjonalnym proxy. Sesję web (Google Drive / akta-trans) dodasz przez Import sesji (wtyczka Chrome/Edge) lub noVNC; do samego API LLM (/v1) wystarczy API OAuth (Muse Code).</p>
+        <p class="agy-hint" data-i18n="museHint">Muse: izolowane profile (Direct/proxy). Web: wtyczka lub noVNC; API (/v1): Muse Code OAuth.</p>
         <div class="muse-login-banner is-hidden" id="museLoginBanner" role="status"></div>
         <div class="muse-accounts-grid" id="listMuse"></div>
       </section>
