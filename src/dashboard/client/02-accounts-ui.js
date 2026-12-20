@@ -1,5 +1,74 @@
-/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
-/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker */
+/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
+/* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker, captureListUiState, restoreListUiState, computeProviderSubtabStats, isMuseTabVisible, selectProviderSubTab, syncProviderSubTabs */
+  function stampFocusId(node, id) {
+    if (node && typeof node.setAttribute === 'function' && id) {
+      node.setAttribute('data-focus-id', id);
+    }
+    return node;
+  }
+
+  function captureListUiState(container) {
+    if (!container) return null;
+    var snap = { focusId: null, openDetailsIds: [] };
+    if (typeof container.querySelectorAll === 'function') {
+      var openNodes = container.querySelectorAll('details[data-details-id]');
+      for (var i = 0; i < openNodes.length; i++) {
+        if (openNodes[i] && openNodes[i].open && typeof openNodes[i].getAttribute === 'function') {
+          var did = openNodes[i].getAttribute('data-details-id');
+          if (did) snap.openDetailsIds.push(did);
+        }
+      }
+    }
+    if (
+      typeof document !== 'undefined'
+      && document.activeElement
+      && typeof container.contains === 'function'
+      && container.contains(document.activeElement)
+      && typeof document.activeElement.getAttribute === 'function'
+    ) {
+      snap.focusId = document.activeElement.getAttribute('data-focus-id') || null;
+    }
+    return snap;
+  }
+
+  function restoreListUiState(container, snap) {
+    if (!container || !snap) return;
+    if (snap.openDetailsIds && snap.openDetailsIds.length && typeof container.querySelectorAll === 'function') {
+      var detailsNodes = container.querySelectorAll('details[data-details-id]');
+      for (var i = 0; i < detailsNodes.length; i++) {
+        var d = detailsNodes[i];
+        if (d && typeof d.getAttribute === 'function') {
+          var did = d.getAttribute('data-details-id');
+          if (did && snap.openDetailsIds.indexOf(did) >= 0) {
+            d.open = true;
+          }
+        }
+      }
+    }
+    if (snap.focusId && typeof container.querySelectorAll === 'function') {
+      var focusNodes = container.querySelectorAll('[data-focus-id]');
+      for (var j = 0; j < focusNodes.length; j++) {
+        var node = focusNodes[j];
+        if (node && typeof node.getAttribute === 'function' && node.getAttribute('data-focus-id') === snap.focusId) {
+          if (typeof node.focus === 'function') {
+            try {
+              node.focus({ preventScroll: true });
+            } catch (_e) {
+              try { node.focus(); } catch (_e2) {}
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__agentLbFocusGuard = {
+      capture: captureListUiState,
+      restore: restoreListUiState,
+    };
+  }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -384,6 +453,7 @@
 
   function renderAccount(a, current, rankIndex) {
     var prov = (a.provider || 'anthropic').toLowerCase();
+    var focusPrefix = prov + ':' + (a.name || a.id || '');
     var card = el('div', 'card draggable');
     card.draggable = true;
     card.dataset.accountName = a.name || '';
@@ -396,6 +466,7 @@
     // Bulk selection checkbox (survives 5s poll via window.__bulkSelectedTargets)
     var bulkChk = el('input', 'bulk-account-chk');
     bulkChk.type = 'checkbox';
+    stampFocusId(bulkChk, focusPrefix + ':bulk');
     var acctTarget = a.id || a.name || '';
     bulkChk.dataset.accountTarget = acctTarget;
     bulkChk.dataset.accountName = a.name || '';
@@ -579,6 +650,7 @@
     var quickTestBusy = typeof isQuickAccountTestRunning === 'function' && isQuickAccountTestRunning(a.name);
     var btnQuickTest = el('button', 'btn btn-xs btn-outline');
     btnQuickTest.type = 'button';
+    stampFocusId(btnQuickTest, focusPrefix + ':test');
     if (quickTestBusy) {
       btnQuickTest.disabled = true;
       btnQuickTest.setAttribute('aria-busy', 'true');
@@ -615,6 +687,7 @@
     if (rankIndex > 0 && !a.disabled) {
       var btnMoveTop = el('button', 'btn btn-xs btn-accent', t('btnMoveTop'));
       btnMoveTop.type = 'button';
+      stampFocusId(btnMoveTop, focusPrefix + ':top');
       btnMoveTop.title = t('btnMoveTopTitle');
       btnMoveTop.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -628,6 +701,7 @@
       if (isErr) {
         var btnRelogin = el('button', 'btn btn-xs btn-accent');
         btnRelogin.type = 'button';
+        stampFocusId(btnRelogin, focusPrefix + ':relogin');
         btnRelogin.appendChild(svgIcon('lock', 'ico-sm'));
         btnRelogin.appendChild(document.createTextNode(t('btnRelogin')));
         btnRelogin.title = (currentLang === 'pl' ? 'Odnów sesję przez ' : 'Renew session via ') + (prov === 'codex' ? 'OpenAI Codex' : (prov === 'grok' ? 'Grok' : 'Claude')) + ' OAuth';
@@ -636,6 +710,7 @@
       } else {
         var btnReloginIcon = el('button', 'btn-icon');
         btnReloginIcon.type = 'button';
+        stampFocusId(btnReloginIcon, focusPrefix + ':relogin');
         btnReloginIcon.appendChild(svgIcon('lock', 'ico-sm'));
         btnReloginIcon.title = currentLang === 'pl' ? 'Zaloguj ponownie konto przez OAuth' : 'Re-login account via OAuth';
         btnReloginIcon.setAttribute('aria-label', btnReloginIcon.title);
@@ -647,6 +722,7 @@
     if (!isViewerCard && a.hasBackendQuota) {
       var btnProbeQuota = el('button', 'btn btn-xs', t('badgeCheckQuota'));
       btnProbeQuota.type = 'button';
+      stampFocusId(btnProbeQuota, focusPrefix + ':probe');
       btnProbeQuota.title = t('badgeCheckQuota');
       btnProbeQuota.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -658,6 +734,7 @@
     if (!isViewerCard && a.quotaUrl && /^https:\/\//i.test(a.quotaUrl)) {
       var resolvedQuotaUrl = a.quotaUrl.replace(/^https:\/\/api\.mwapi\.dev\/reseller\/?$/i, 'https://api.mwapi.dev/usage');
       var quotaLink = el('a', 'btn btn-xs', a.hasBackendQuota ? t('btnOpenQuotaPortal') : t('badgeCheckQuota'));
+      stampFocusId(quotaLink, focusPrefix + ':portal');
       quotaLink.href = resolvedQuotaUrl;
       quotaLink.target = '_blank';
       quotaLink.rel = 'noopener noreferrer';
@@ -668,6 +745,7 @@
 
     var btnToggle = el('button', 'btn-icon');
     btnToggle.type = 'button';
+    stampFocusId(btnToggle, focusPrefix + ':toggle');
     btnToggle.appendChild(svgIcon(a.disabled ? 'play' : 'pause', 'ico-sm'));
     btnToggle.title = a.disabled ? t('btnEnable') : t('btnDisable');
     btnToggle.setAttribute('aria-label', btnToggle.title);
@@ -676,6 +754,7 @@
 
     var btnExport = el('button', 'btn-icon');
     btnExport.type = 'button';
+    stampFocusId(btnExport, focusPrefix + ':export');
     btnExport.appendChild(svgIcon('save', 'ico-sm'));
     btnExport.title = t('btnExport');
     btnExport.setAttribute('aria-label', btnExport.title);
@@ -684,6 +763,7 @@
 
     var btnDel = el('button', 'btn-icon btn-icon-del');
     btnDel.type = 'button';
+    stampFocusId(btnDel, focusPrefix + ':delete');
     btnDel.appendChild(svgIcon('trash', 'ico-sm'));
     btnDel.title = t('btnDelete');
     btnDel.setAttribute('aria-label', btnDel.title);
@@ -703,6 +783,7 @@
     var nameDisplay = el('div', 'card-name-display');
     var nameText = el('button', 'card-name-text account-details-trigger', a.name || (currentLang === 'pl' ? '(bez nazwy)' : '(unnamed)'));
     nameText.type = 'button';
+    stampFocusId(nameText, focusPrefix + ':details');
     if (isViewerCard) {
       nameText.disabled = true;
     } else {
@@ -718,6 +799,7 @@
     if (a.name && !isViewerCard) {
       var btnCopy = el('button', 'btn-rename btn-copy-name');
       btnCopy.type = 'button';
+      stampFocusId(btnCopy, focusPrefix + ':copy');
       btnCopy.appendChild(svgIcon('copy', 'ico-sm'));
       btnCopy.title = t('btnCopyName');
       btnCopy.setAttribute('aria-label', t('btnCopyName') + ' ' + a.name);
@@ -735,6 +817,7 @@
 
       var btnRename = el('button', 'btn-rename');
       btnRename.type = 'button';
+      stampFocusId(btnRename, focusPrefix + ':rename');
       btnRename.appendChild(svgIcon('edit', 'ico-sm'));
       btnRename.title = t('renameAccount');
       btnRename.setAttribute('aria-label', t('renameAccount') + ' ' + a.name);
@@ -799,6 +882,9 @@
       return item;
     }
 
+    var acctType = String(a.type || '').toLowerCase();
+    var isApiKeyAcct = acctType === 'api' || acctType === 'apikey' || acctType === 'api-key' || acctType === 'api_key';
+
     // Saldo text if no limit progress bar
     if (q.spend && !(q.spend.limitMinor != null && q.spend.limitMinor > 0)) {
       var sp2 = q.spend;
@@ -816,12 +902,12 @@
       }
     } else if (q.backend && (q.backend.text || q.backend.label)) {
       meta.appendChild(metaItem('', 'credit-card', (q.backend.label || t('quotaSpendLabel')) + ': ' + q.backend.text));
-    } else if (a.type === 'api') {
+    } else if (isApiKeyAcct) {
       meta.appendChild(metaItem('', 'credit-card', prov === 'codex' ? t('cardApiKeyCodexLabel') : t('cardApiKeyLabel')));
     }
 
-    // Codex Reset Credits
-    if (prov === 'codex') {
+    // Codex Reset Credits (OAuth Codex accounts only; never BYOK/API accounts)
+    if (prov === 'codex' && acctType === 'oauth' && !a.upstream && !a.preset) {
       var rc = q.resetCredits;
       var rcAvail = rc && typeof rc.available === 'number' ? rc.available : 0;
       if (rcAvail > 0) {
@@ -831,6 +917,7 @@
         rcSpan.appendChild(el('span', '', t('cardReset5hLabel', { n: rcAvail }) + expStr + ' '));
         var btnReset = el('button', 'btn-xs btn-accent btn-reset-mini');
         btnReset.type = 'button';
+        stampFocusId(btnReset, focusPrefix + ':reset');
         btnReset.appendChild(svgIcon('refresh', 'ico-sm'));
         btnReset.appendChild(document.createTextNode(t('btnResetCredit')));
         btnReset.title = currentLang === 'pl' ? 'Zużyj kredyt resetu OpenAI i natychmiast wyzeruj limit 5h' : 'Consume OpenAI reset credit and immediately clear 5h limit';
@@ -885,6 +972,7 @@
     var last = u.lastUsed ? ' · ' + fmtAgo(u.lastUsed) : '';
     var usageBtn = el('button', 'btn btn-xs card-meta-item btn-usage-chip ml-auto');
     usageBtn.type = 'button';
+    stampFocusId(usageBtn, focusPrefix + ':usage');
     usageBtn.appendChild(svgIcon('bar-chart', 'ico-sm'));
     usageBtn.appendChild(document.createTextNode(t('cardUsageChip', { req: u.totalRequests || 0, tok: fmtNum(accountTokens(u)) }) + last));
     usageBtn.title = currentLang === 'pl'
@@ -1349,6 +1437,10 @@
     attachListDropTarget(listCodex);
     if (listGrok) attachListDropTarget(listGrok);
 
+    var snapClaude = captureListUiState(listClaude);
+    var snapCodex = captureListUiState(listCodex);
+    var snapGrok = captureListUiState(listGrok);
+
     listClaude.textContent = '';
     listCodex.textContent = '';
     if (listGrok) listGrok.textContent = '';
@@ -1427,6 +1519,10 @@
         });
       }
     }
+
+    restoreListUiState(listClaude, snapClaude);
+    restoreListUiState(listCodex, snapCodex);
+    if (listGrok) restoreListUiState(listGrok, snapGrok);
   }
 
   function renderViewerStats(s) {
@@ -1507,6 +1603,7 @@
 
     renderFleetPolicy(s);
     renderAccountsGrid(s);
+    syncProviderSubTabs();
     renderProblems(s);
     renderRoutes(s);
     renderClientKeys(s.clientKeys, s.clients);
@@ -1618,6 +1715,38 @@
         btnDrain.title = t('btnDrainModeTitle');
         badgeDrain.style.display = 'none';
       }
+    }
+
+    var pillsWrap = document.getElementById('fleetPolicySummaryPills');
+    if (pillsWrap) {
+      pillsWrap.textContent = '';
+      var affMode = (s.sessions && (s.sessions.mode || (s.sessions.distribute ? 'even' : 'off'))) || 'adaptive';
+      var affModeKey = affMode === 'even'
+        ? 'policyPillAffinityEven'
+        : (affMode === 'off' ? 'policyPillAffinityOff' : 'policyPillAffinityAdaptive');
+      pillsWrap.appendChild(el(
+        'span',
+        'policy-pill' + (affMode !== 'off' ? ' is-on' : ''),
+        t('policyPillAffinity', { mode: t(affModeKey) })
+      ));
+      var resetOn = !!(s.expiryRouting && s.expiryRouting.enabled);
+      pillsWrap.appendChild(el(
+        'span',
+        'policy-pill' + (resetOn ? ' is-on' : ''),
+        t('policyPillReset', { state: t(resetOn ? 'policyPillOn' : 'policyPillOff') })
+      ));
+      var fbOn = !!s.crossProviderFallback;
+      pillsWrap.appendChild(el(
+        'span',
+        'policy-pill' + (fbOn ? ' is-on' : ''),
+        t('policyPillFallback', { state: t(fbOn ? 'policyPillOn' : 'policyPillOff') })
+      ));
+      var healthOn = !ah || ah.enabled !== false;
+      pillsWrap.appendChild(el(
+        'span',
+        'policy-pill' + (healthOn ? ' is-on' : ''),
+        t('policyPillHealth', { state: t(healthOn ? 'policyPillOn' : 'policyPillOff') })
+      ));
     }
   }
 
@@ -1930,3 +2059,312 @@
       refresh: refresh,
     };
   }
+
+  var PROVIDER_TAB_STORAGE_KEY = 'agentlb-accounts-provider';
+  var VALID_PROVIDER_TABS = ['all', 'claude', 'codex', 'agy', 'grok', 'muse'];
+  var lastMuseSubtabSnapshot = null;
+  var agySubtabVisible = true;
+  var activeProviderTab = (function () {
+    try {
+      var saved = localStorage.getItem(PROVIDER_TAB_STORAGE_KEY);
+      return VALID_PROVIDER_TABS.indexOf(saved) !== -1 ? saved : 'all';
+    } catch (_e) {
+      return 'all';
+    }
+  })();
+
+  function isMuseTabVisible() {
+    return Boolean(
+      lastMuseSubtabSnapshot
+      && (lastMuseSubtabSnapshot.enabled
+        || (Array.isArray(lastMuseSubtabSnapshot.accounts) && lastMuseSubtabSnapshot.accounts.length > 0))
+    );
+  }
+
+  function computeProviderSubtabStats(status, agySnapshot, museSnapshot) {
+    var st = status !== undefined ? status : (typeof lastStatus !== 'undefined' ? lastStatus : null);
+    var agySnap = agySnapshot !== undefined ? agySnapshot : (typeof agyData !== 'undefined' ? agyData : null);
+    var museSnap = museSnapshot !== undefined ? museSnapshot : lastMuseSubtabSnapshot;
+
+    function emptyStat() {
+      return { count: 0, issues: 0, auth401: 0, limit100: 0, missingGd: 0, tosBan: 0 };
+    }
+    var stats = {
+      all: emptyStat(),
+      claude: emptyStat(),
+      codex: emptyStat(),
+      agy: emptyStat(),
+      grok: emptyStat(),
+      muse: emptyStat(),
+    };
+
+    var poolAccts = (st && Array.isArray(st.accounts)) ? st.accounts : [];
+    for (var i = 0; i < poolAccts.length; i++) {
+      var a = poolAccts[i];
+      if (!a) continue;
+      var rawProv = String(a.provider || 'anthropic').toLowerCase();
+      var key = rawProv === 'codex' ? 'codex' : (rawProv === 'grok' ? 'grok' : 'claude');
+      var bucket = stats[key];
+      bucket.count += 1;
+
+      var isAuth401 = Boolean(
+        a.status === 'error'
+        || a.unavailable === 'error'
+        || a.unavailable === 'auth'
+        || a.deadRefreshToken
+        || (a.lastError && a.lastError.status === 401)
+      );
+      var q = (a.quota && typeof a.quota === 'object') ? a.quota : a;
+      var u5 = q.unified5h != null ? Number(q.unified5h) : (a.unified5h != null ? Number(a.unified5h) : NaN);
+      var u7 = q.unified7d != null ? Number(q.unified7d) : (a.unified7d != null ? Number(a.unified7d) : NaN);
+      var tLim = q.tokensLimit != null ? Number(q.tokensLimit) : (a.tokensLimit != null ? Number(a.tokensLimit) : NaN);
+      var tRem = q.tokensRemaining != null ? Number(q.tokensRemaining) : (a.tokensRemaining != null ? Number(a.tokensRemaining) : NaN);
+      var isLimit100 = !a.disabled && (
+        a.unavailable === 'quota'
+        || a.unavailable === 'spend-limit'
+        || a.unavailable === 'exhausted'
+        || (Number.isFinite(u5) && u5 >= 0.999)
+        || (Number.isFinite(u7) && u7 >= 0.999)
+        || (Number.isFinite(tLim) && tLim > 0 && Number.isFinite(tRem) && tRem === 0)
+      );
+      if (isAuth401) bucket.auth401 += 1;
+      if (isLimit100) bucket.limit100 += 1;
+      if (isAuth401 || isLimit100) bucket.issues += 1;
+    }
+
+    var agyAccts = (agySnap && Array.isArray(agySnap.accounts)) ? agySnap.accounts : [];
+    for (var j = 0; j < agyAccts.length; j++) {
+      var ag = agyAccts[j];
+      if (!ag) continue;
+      stats.agy.count += 1;
+      var diagSt = ag.diagnostics ? (ag.diagnostics.routingStatus || ag.diagnostics.status) : null;
+      var agSt = ag.routingStatus || ag.status || diagSt || null;
+      var hReason = ag.health ? ag.health.reason : null;
+      var isTosBan = agSt === 'tos_violation' || diagSt === 'tos_violation' || hReason === 'tos_violation';
+      var isAgyAuth = !isTosBan && (
+        agSt === 'auth_invalid'
+        || agSt === 'forbidden'
+        || agSt === 'validation_required'
+        || diagSt === 'auth_invalid'
+        || diagSt === 'forbidden'
+        || diagSt === 'validation_required'
+        || hReason === 'auth_required'
+        || hReason === 'access_denied'
+      );
+      var isAgyLimit = ag.enabled !== false && (
+        ag.status === 'quota'
+        || ag.routingStatus === 'quota'
+        || (typeof ag.quotaUntil === 'number' && ag.quotaUntil > Date.now())
+        || Boolean(ag.modelQuotas && Object.keys(ag.modelQuotas).length > 0 && ag.available === false)
+        || Boolean(ag.quotaSummary && ag.quotaSummary.exhausted === true)
+      );
+      if (isTosBan) stats.agy.tosBan += 1;
+      if (isAgyAuth) stats.agy.auth401 += 1;
+      if (isAgyLimit) stats.agy.limit100 += 1;
+      if (isTosBan || isAgyAuth || isAgyLimit) stats.agy.issues += 1;
+    }
+
+    var museAccts = (museSnap && Array.isArray(museSnap.accounts)) ? museSnap.accounts : [];
+    for (var m = 0; m < museAccts.length; m++) {
+      var ma = museAccts[m];
+      if (!ma) continue;
+      stats.muse.count += 1;
+      var isMuseAuth = ma.state === 'login_required' || ma.state === 'vpn_unavailable';
+      var isMissingGd = ma.googleDriveConnected === false;
+      var isMuseLimit = ma.state !== 'disabled' && (
+        ma.state === 'token_limited'
+        || Boolean(ma.usage && typeof ma.usage.weeklyUsedPct === 'number' && ma.usage.weeklyUsedPct >= 100)
+      );
+      if (isMuseAuth) stats.muse.auth401 += 1;
+      if (isMissingGd) stats.muse.missingGd += 1;
+      if (isMuseLimit) stats.muse.limit100 += 1;
+      if (isMuseAuth || isMissingGd || isMuseLimit) stats.muse.issues += 1;
+    }
+
+    var agyIsVisible = agySubtabVisible && !(agySnap && agySnap.visible === false);
+    var museIsVisible = Boolean(museSnap && (museSnap.enabled || museAccts.length > 0));
+    var visibleBuckets = ['claude', 'codex', 'grok'];
+    if (agyIsVisible) visibleBuckets.push('agy');
+    if (museIsVisible) visibleBuckets.push('muse');
+    visibleBuckets.forEach(function (k) {
+      var src = stats[k];
+      stats.all.count += src.count;
+      stats.all.issues += src.issues;
+      stats.all.auth401 += src.auth401;
+      stats.all.limit100 += src.limit100;
+      stats.all.missingGd += src.missingGd;
+      stats.all.tosBan += src.tosBan;
+    });
+
+    return stats;
+  }
+
+  function formatProviderIssueTitle(stat) {
+    if (!stat || !stat.issues) return '';
+    var parts = [];
+    if (stat.auth401 > 0) parts.push(t('providerIssueAuth401', { n: stat.auth401 }));
+    if (stat.limit100 > 0) parts.push(t('providerIssueLimit100', { n: stat.limit100 }));
+    if (stat.missingGd > 0) parts.push(t('providerIssueMissingGd', { n: stat.missingGd }));
+    if (stat.tosBan > 0) parts.push(t('providerIssueTosBan', { n: stat.tosBan }));
+    return t('providerIssueSummaryTitle', { n: stat.issues, details: parts.join(', ') });
+  }
+
+  function selectProviderSubTab(nextTab, opts) {
+    var target = VALID_PROVIDER_TABS.indexOf(nextTab) !== -1 ? nextTab : 'all';
+    if (target === 'agy' && !agySubtabVisible) target = 'all';
+    if (target === 'muse' && lastMuseSubtabSnapshot !== null && !isMuseTabVisible()) target = 'all';
+
+    activeProviderTab = target;
+    if (!(opts && opts.skipPersist)) {
+      try { localStorage.setItem(PROVIDER_TAB_STORAGE_KEY, target); } catch (_e) {}
+    }
+
+    var tabAccounts = document.getElementById('tabAccounts');
+    if (tabAccounts) {
+      if (tabAccounts.setAttribute) tabAccounts.setAttribute('data-active-provider', target);
+      if (tabAccounts.classList) {
+        if (target === 'all') tabAccounts.classList.remove('provider-view-single');
+        else tabAccounts.classList.add('provider-view-single');
+      }
+    }
+
+    var grid = document.getElementById('accountsGrid');
+    if (grid && grid.classList) {
+      if (target === 'muse') grid.classList.add('provider-filter-hidden');
+      else grid.classList.remove('provider-filter-hidden');
+    }
+
+    var museSec = document.getElementById('museFleetSection');
+    if (museSec && museSec.classList) {
+      if (target !== 'all' && target !== 'muse') museSec.classList.add('provider-filter-hidden');
+      else museSec.classList.remove('provider-filter-hidden');
+    }
+
+    var bar = document.getElementById('providerSubTabs');
+    if (bar && typeof bar.querySelectorAll === 'function') {
+      var btns = bar.querySelectorAll('[role="tab"]');
+      for (var i = 0; i < btns.length; i++) {
+        var btn = btns[i];
+        var p = btn.getAttribute ? btn.getAttribute('data-provider-tab') : '';
+        var selected = p === target;
+        if (btn.classList) {
+          if (selected) btn.classList.add('active');
+          else btn.classList.remove('active');
+        }
+        if (btn.setAttribute) {
+          btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+          btn.setAttribute('tabindex', selected ? '0' : '-1');
+        }
+      }
+    }
+  }
+
+  function syncProviderSubTabs() {
+    var agyBtn = document.getElementById('subtabProviderAgy');
+    if (agyBtn && agyBtn.classList) {
+      if (agySubtabVisible) agyBtn.classList.remove('is-hidden');
+      else agyBtn.classList.add('is-hidden');
+    }
+
+    var museBtn = document.getElementById('subtabProviderMuse');
+    if (museBtn && museBtn.classList) {
+      var hideMuse = lastMuseSubtabSnapshot !== null ? !isMuseTabVisible() : activeProviderTab !== 'muse';
+      if (hideMuse) museBtn.classList.add('is-hidden');
+      else museBtn.classList.remove('is-hidden');
+    }
+
+    if (activeProviderTab === 'agy' && !agySubtabVisible) {
+      selectProviderSubTab('all', { skipPersist: false });
+    } else if (activeProviderTab === 'muse' && lastMuseSubtabSnapshot !== null && !isMuseTabVisible()) {
+      selectProviderSubTab('all', { skipPersist: false });
+    } else {
+      selectProviderSubTab(activeProviderTab, { skipPersist: true });
+    }
+
+    var stats = computeProviderSubtabStats();
+    var mappings = [
+      ['all', 'subtabCountAll', 'subtabIssueAll'],
+      ['claude', 'subtabCountClaude', 'subtabIssueClaude'],
+      ['codex', 'subtabCountCodex', 'subtabIssueCodex'],
+      ['agy', 'subtabCountAgy', 'subtabIssueAgy'],
+      ['grok', 'subtabCountGrok', 'subtabIssueGrok'],
+      ['muse', 'subtabCountMuse', 'subtabIssueMuse'],
+    ];
+    for (var i = 0; i < mappings.length; i++) {
+      var key = mappings[i][0];
+      var countEl = document.getElementById(mappings[i][1]);
+      var issueEl = document.getElementById(mappings[i][2]);
+      var st = stats[key];
+      if (countEl) countEl.textContent = String(st.count);
+      if (issueEl) {
+        if (st.issues > 0) {
+          issueEl.textContent = String(st.issues);
+          issueEl.title = formatProviderIssueTitle(st);
+          if (issueEl.classList) issueEl.classList.remove('is-hidden');
+        } else {
+          issueEl.textContent = '';
+          issueEl.title = '';
+          if (issueEl.classList) issueEl.classList.add('is-hidden');
+        }
+      }
+    }
+  }
+
+  (function initProviderSubTabs() {
+    var bar = document.getElementById('providerSubTabs');
+    if (bar && typeof bar.querySelectorAll === 'function') {
+      var btns = bar.querySelectorAll('[role="tab"]');
+      var getVisibleBtns = function () {
+        var visible = [];
+        for (var j = 0; j < btns.length; j++) {
+          if (!(btns[j].classList && btns[j].classList.contains('is-hidden'))) visible.push(btns[j]);
+        }
+        return visible;
+      };
+      for (var i = 0; i < btns.length; i++) {
+        (function (btn) {
+          if (typeof btn.addEventListener !== 'function') return;
+          btn.addEventListener('click', function () {
+            var prov = btn.getAttribute ? btn.getAttribute('data-provider-tab') : 'all';
+            selectProviderSubTab(prov);
+          });
+          btn.addEventListener('keydown', function (e) {
+            var key = e && e.key;
+            if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
+            var visible = getVisibleBtns();
+            if (!visible.length) return;
+            var idx = visible.indexOf(btn);
+            if (idx === -1) idx = 0;
+            var nextIdx = idx;
+            if (key === 'ArrowRight') nextIdx = (idx + 1) % visible.length;
+            else if (key === 'ArrowLeft') nextIdx = (idx - 1 + visible.length) % visible.length;
+            else if (key === 'Home') nextIdx = 0;
+            else if (key === 'End') nextIdx = visible.length - 1;
+            if (typeof e.preventDefault === 'function') e.preventDefault();
+            var nextBtn = visible[nextIdx];
+            var nextProv = nextBtn && nextBtn.getAttribute ? nextBtn.getAttribute('data-provider-tab') : 'all';
+            selectProviderSubTab(nextProv);
+            if (nextBtn && typeof nextBtn.focus === 'function') nextBtn.focus();
+          });
+        })(btns[i]);
+      }
+    }
+    syncProviderSubTabs();
+    if (typeof registerDashboardHook === 'function') {
+      registerDashboardHook('accountsUpdated', function () { syncProviderSubTabs(); });
+      registerDashboardHook('agyVisibility', function (p) {
+        agySubtabVisible = !(p && p.visible === false);
+        syncProviderSubTabs();
+      });
+      registerDashboardHook('museUpdated', function (d) {
+        lastMuseSubtabSnapshot = d || { enabled: false, accounts: [] };
+        syncProviderSubTabs();
+      });
+      registerDashboardHook('langChange', function () { syncProviderSubTabs(); });
+      registerDashboardHook('logout', function () {
+        lastMuseSubtabSnapshot = null;
+        agySubtabVisible = true;
+        syncProviderSubTabs();
+      });
+    }
+  })();

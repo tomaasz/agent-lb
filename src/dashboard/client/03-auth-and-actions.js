@@ -1,15 +1,20 @@
 /* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, selectTab:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
 /* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
-  var dashboardHooks = { logout: [], authed: [], visibility: [], tabChange: [], bulkSelection: [], langChange: [], accountsUpdated: [] };
+  var dashboardHooks = dashboardHooks || {};
+  ['logout', 'authed', 'visibility', 'tabChange', 'bulkSelection', 'langChange', 'accountsUpdated', 'museUpdated', 'agyVisibility'].forEach(function (k) {
+    if (!Array.isArray(dashboardHooks[k])) dashboardHooks[k] = [];
+  });
   function registerDashboardHook(name, fn) {
     if (!name || typeof fn !== 'function') return;
-    if (!Object.prototype.hasOwnProperty.call(dashboardHooks, name)) dashboardHooks[name] = [];
+    if (!dashboardHooks) dashboardHooks = {};
+    if (!Array.isArray(dashboardHooks[name])) dashboardHooks[name] = [];
     if (dashboardHooks[name].indexOf(fn) === -1) dashboardHooks[name].push(fn);
   }
   function emitDashboardHook(name, payload) {
-    var list = Object.prototype.hasOwnProperty.call(dashboardHooks, name) ? dashboardHooks[name] : null;
-    if (!list || !list.length) return;
+    if (!dashboardHooks || !Object.prototype.hasOwnProperty.call(dashboardHooks, name)) return;
+    var list = dashboardHooks[name];
+    if (!Array.isArray(list) || !list.length) return;
     list.slice().forEach(function (fn) {
       try { fn(payload); } catch (_e) {}
     });

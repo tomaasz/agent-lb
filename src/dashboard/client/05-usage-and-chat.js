@@ -1361,6 +1361,38 @@
     }
   });
 
+  // Fleet policy panel collapse toggle (collapsed by default)
+  var POLICY_COLLAPSED_KEY = 'agentlb-policy-collapsed';
+  var policyPanelEl = document.getElementById('fleetPolicyPanel');
+  var btnTogglePolicyPanel = document.getElementById('btnTogglePolicyPanel');
+  function applyPolicyPanelCollapsed(collapsed) {
+    if (!policyPanelEl) return;
+    if (policyPanelEl.classList && typeof policyPanelEl.classList.toggle === 'function') {
+      policyPanelEl.classList.toggle('policy-collapsed', collapsed);
+    }
+    if (btnTogglePolicyPanel) {
+      if (typeof btnTogglePolicyPanel.setAttribute === 'function') {
+        btnTogglePolicyPanel.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        btnTogglePolicyPanel.setAttribute('aria-label', t(collapsed ? 'btnPolicyToggleAriaExpand' : 'btnPolicyToggleAriaCollapse'));
+      }
+      var lbl = typeof btnTogglePolicyPanel.querySelector === 'function' ? btnTogglePolicyPanel.querySelector('.btn-label') : null;
+      if (lbl) lbl.textContent = t(collapsed ? 'btnPolicyExpand' : 'btnPolicyCollapse');
+    }
+  }
+  if (policyPanelEl) {
+    var storedPolicyCollapsed = null;
+    try { storedPolicyCollapsed = localStorage.getItem(POLICY_COLLAPSED_KEY); } catch (_e) {}
+    applyPolicyPanelCollapsed(storedPolicyCollapsed !== 'false');
+    if (btnTogglePolicyPanel) {
+      btnTogglePolicyPanel.addEventListener('click', function () {
+        var isCurrentlyCollapsed = policyPanelEl.classList && policyPanelEl.classList.contains('policy-collapsed');
+        var nextCollapsed = !isCurrentlyCollapsed;
+        applyPolicyPanelCollapsed(nextCollapsed);
+        try { localStorage.setItem(POLICY_COLLAPSED_KEY, nextCollapsed ? 'true' : 'false'); } catch (_e) {}
+      });
+    }
+  }
+
   // Fleet policy help / explanations toggle
   var btnTogglePolicyHelp = document.getElementById('btnTogglePolicyHelp');
   if (btnTogglePolicyHelp) {

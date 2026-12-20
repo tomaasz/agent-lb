@@ -83,6 +83,9 @@
       if (heading.setAttribute) heading.setAttribute('data-i18n', hKey);
       if (typeof t === 'function') heading.textContent = t(hKey);
     }
+    if (typeof emitDashboardHook === 'function') {
+      emitDashboardHook('agyVisibility', { visible: show });
+    }
   }
   function startAgyPolling() {
     if (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed) return;
@@ -521,10 +524,15 @@
     details.addEventListener('toggle', function () { agyDetailExpanded[key] = details.open; });
   }
   function agyModelReadings(measurement, accountId) {
+    function stampAttr(node, attr, val) {
+      if (node && typeof node.setAttribute === 'function' && val) node.setAttribute(attr, val);
+      return node;
+    }
     var section = el('details', 'agy-model-readings');
+    stampAttr(section, 'data-details-id', 'agy:' + accountId + ':models');
     agyRememberDetails(section, accountId + ':readings');
     var models = measurement.data || [];
-    section.appendChild(el('summary', '', agyT('Odczyty techniczne Google', 'Technical Google readings') + ' (' + models.length + ')'));
+    section.appendChild(stampAttr(el('summary', '', agyT('Odczyty techniczne Google', 'Technical Google readings') + ' (' + models.length + ')'), 'data-focus-id', 'agy:' + accountId + ':summary:models'));
     section.appendChild(el('div', 'dim', agyT('Sprawdzono: ', 'Checked: ') + new Date(measurement.observedAt).toLocaleString() + (measurement.stale ? agyT(' · dane mogą być nieaktualne', ' · data may be stale') : '')));
     section.appendChild(el('div', 'dim', agyT('Razem pokazujemy wpisy z takim samym zapasem i terminem odnowienia. Nie wiemy, czy korzystają ze wspólnego limitu.', 'Entries with the same remaining quota and reset time are shown together. We do not know whether they share a quota.')));
     var groups = {};
@@ -536,11 +544,13 @@
     Object.keys(groups).forEach(function (key) {
       var entries = groups[key], first = entries[0];
       var group = el('details');
+      var stableGroupKey = entries.map(function (m) { return m.id; }).sort().join(',');
+      stampAttr(group, 'data-details-id', 'agy:' + accountId + ':group:' + stableGroupKey);
       agyRememberDetails(group, accountId + ':group:' + JSON.stringify(entries.map(function (m) { return m.id; }).sort()));
       var names = [];
       entries.forEach(function (m) { var name = m.displayName || m.id; if (names.indexOf(name) < 0) names.push(name); });
       var left = typeof first.remainingFraction === 'number' ? Math.round(first.remainingFraction * 100) + '% ' + agyT('pozostało', 'left') : agyT('Zapas nieznany', 'Remaining quota unknown');
-      group.appendChild(el('summary', '', left + ' · ' + agyT('wpisów: ', 'entries: ') + entries.length));
+      group.appendChild(stampAttr(el('summary', '', left + ' · ' + agyT('wpisów: ', 'entries: ') + entries.length), 'data-focus-id', 'agy:' + accountId + ':summary:group:' + stableGroupKey));
       // The reset remains visible without expanding all of the model identifiers.
       var block = el('div', 'agy-model-group');
       block.appendChild(group);
@@ -566,6 +576,10 @@
     return re.test(url) ? url : null;
   }
   function renderAgyCard(a, i, ids) {
+    function stampAttr(node, attr, val) {
+      if (node && typeof node.setAttribute === 'function' && val) node.setAttribute(attr, val);
+      return node;
+    }
     var now = Date.now();
     var status = agyAccountStatus(a, agyData.events, agyTests[a.id], now);
     var spent = a.quotaUntil > now;
@@ -593,6 +607,7 @@
     var titleGroup = el('div', 'card-title-group');
     var bulkChk = el('input', 'bulk-account-chk');
     bulkChk.type = 'checkbox';
+    stampAttr(bulkChk, 'data-focus-id', 'agy:' + a.id + ':bulk');
     bulkChk.dataset.accountTarget = a.id;
     bulkChk.dataset.accountName = a.name || a.email || a.id;
     bulkChk.dataset.provider = 'agy';
@@ -714,9 +729,10 @@
     }
     // One collapsed "Details" block per card; problems stay visible on top.
     var more = el('details', 'agy-details');
+    stampAttr(more, 'data-details-id', 'agy:' + a.id + ':details');
     more.open = !!agyCheckExpanded[a.id];
     more.addEventListener('toggle', function () { agyCheckExpanded[a.id] = more.open; });
-    more.appendChild(el('summary', '', agyT('Szczegóły', 'Details')));
+    more.appendChild(stampAttr(el('summary', '', agyT('Szczegóły', 'Details')), 'data-focus-id', 'agy:' + a.id + ':summary:details'));
     if (a.diagnostics) {
       var diagnostic = el('div', 'agy-diag');
       var labels = {
@@ -755,8 +771,9 @@
       var windows = a.diagnostics.telemetry && a.diagnostics.telemetry.quotaSummary;
       if (windows) {
         var windowBox = el('details');
+        stampAttr(windowBox, 'data-details-id', 'agy:' + a.id + ':windows');
         agyRememberDetails(windowBox, a.id + ':windows');
-        windowBox.appendChild(el('summary', '', agyT('Pozostałe limity Google (bez przypisania do modeli)', 'Other Google quotas (not mapped to models)')));
+        windowBox.appendChild(stampAttr(el('summary', '', agyT('Pozostałe limity Google (bez przypisania do modeli)', 'Other Google quotas (not mapped to models)')), 'data-focus-id', 'agy:' + a.id + ':summary:windows'));
         (windows.data || []).forEach(function (m) {
           if (m && typeof m.remainingFraction === 'number' && isFinite(m.remainingFraction)) {
             windowBox.appendChild(agyQuotaRow({
@@ -798,23 +815,24 @@
       btnTest.setAttribute('aria-busy', testBusy ? 'true' : 'false');
       btnTest.setAttribute('data-agy-check-account', a.id);
     }
+    stampAttr(btnTest, 'data-focus-id', 'agy:' + a.id + ':test');
     btnTest.addEventListener('click', function (e) { e.stopPropagation(); agyTestAccount(a); });
     acts.appendChild(btnTest);
-    acts.appendChild(a.pinned
+    acts.appendChild(stampAttr(a.pinned
       ? agyIconButton('📍', t('agyUnpinTitle'), function () { agyAction('accounts/pin', { id: null }); }, 'is-pinned', 'pin')
-      : agyIconButton('📌', t('agyPinTitle'), function () { agyAction('accounts/pin', { id: a.id }, agyT('Przypięto ', 'Pinned ') + a.email); }, '', 'pin'));
-    acts.appendChild(agyIconButton(a.enabled ? '⏸️' : '▶️', a.enabled ? t('btnDisable') : t('btnEnable'), function () {
+      : agyIconButton('📌', t('agyPinTitle'), function () { agyAction('accounts/pin', { id: a.id }, agyT('Przypięto ', 'Pinned ') + a.email); }, '', 'pin'), 'data-focus-id', 'agy:' + a.id + ':pin'));
+    acts.appendChild(stampAttr(agyIconButton(a.enabled ? '⏸️' : '▶️', a.enabled ? t('btnDisable') : t('btnEnable'), function () {
       agyAction('accounts/enable', { id: a.id, enabled: !a.enabled });
-    }, '', a.enabled ? 'pause' : 'play'));
-    if (spent || activeModelBlocks.length) acts.appendChild(agyIconButton('🧹', t('agyClearQuotaTitle'), function () { agyAction('accounts/clear-quota', { id: a.id }); }, '', 'broom'));
+    }, '', a.enabled ? 'pause' : 'play'), 'data-focus-id', 'agy:' + a.id + ':toggle'));
+    if (spent || activeModelBlocks.length) acts.appendChild(stampAttr(agyIconButton('🧹', t('agyClearQuotaTitle'), function () { agyAction('accounts/clear-quota', { id: a.id }); }, '', 'broom'), 'data-focus-id', 'agy:' + a.id + ':clear-quota'));
     var isAdminAgy = typeof dashboardRole !== 'undefined' && dashboardRole === 'admin';
     if (isAdminAgy) {
-      acts.appendChild(agyIconButton('🔑', t('agyCopyRefreshTokenTitle'), function (btn) { agyCopyRefreshToken(a, btn); }, 'agy-copy-token-btn', 'key'));
-      acts.appendChild(agyIconButton('💾', t('agyExportTitle'), function (btn) { agyExportAccount(a, btn); }, 'agy-export-btn', 'save'));
+      acts.appendChild(stampAttr(agyIconButton('🔑', t('agyCopyRefreshTokenTitle'), function (btn) { agyCopyRefreshToken(a, btn); }, 'agy-copy-token-btn', 'key'), 'data-focus-id', 'agy:' + a.id + ':copy-token'));
+      acts.appendChild(stampAttr(agyIconButton('💾', t('agyExportTitle'), function (btn) { agyExportAccount(a, btn); }, 'agy-export-btn', 'save'), 'data-focus-id', 'agy:' + a.id + ':export'));
     }
-    acts.appendChild(agyIconButton('🗑️', t('agyRemoveTitle'), function () {
+    acts.appendChild(stampAttr(agyIconButton('🗑️', t('agyRemoveTitle'), function () {
       if (confirm(agyT('Usunąć konto ', 'Remove account ') + a.email + '?')) agyAction('accounts/remove', { id: a.id }, agyT('Usunięto ', 'Removed ') + a.email);
-    }, 'btn-icon-del', 'trash'));
+    }, 'btn-icon-del', 'trash'), 'data-focus-id', 'agy:' + a.id + ':remove'));
     head.appendChild(acts);
     card.appendChild(head);
     var cardFb = (!testBusy && typeof agyCheckFeedback !== 'undefined' && agyCheckFeedback) ? agyCheckFeedback[a.id] : null;
@@ -845,6 +863,7 @@
     var nameDisplay = el('div', 'card-name-display');
     var nameText = el('button', 'card-name-text account-details-trigger', a.name || a.email);
     nameText.type = 'button';
+    stampAttr(nameText, 'data-focus-id', 'agy:' + a.id + ':details');
     if (isViewerAgy) {
       nameText.disabled = true;
     } else {
@@ -859,6 +878,7 @@
     var rename = el('button', 'btn-rename', typeof svgIcon === 'function' ? '' : '✏️');
     if (typeof svgIcon === 'function') rename.appendChild(svgIcon('edit', 'ico-sm'));
     rename.type = 'button';
+    stampAttr(rename, 'data-focus-id', 'agy:' + a.id + ':rename');
     rename.title = t('renameAccount');
     if (rename.setAttribute) rename.setAttribute('aria-label', t('renameAccount'));
     function startRename(e) { e.stopPropagation(); agyRenameAccount(a, nameRow, card); }
@@ -872,10 +892,11 @@
 
     if (a.modelCatalog) {
       var modelBox = el('details', 'agy-model-catalog');
+      stampAttr(modelBox, 'data-details-id', 'agy:' + a.id + ':catalog');
       agyRememberDetails(modelBox, a.id + ':catalog');
       var modelIds = a.modelCatalog.models || [];
-      modelBox.appendChild(el('summary', '', agyT('Modele do wysyłania zapytań', 'Models for sending requests') + ' (' + modelIds.length + ')' +
-        (a.modelCatalog.stale ? agyT(' · ostatnia znana lista', ' · last known list') : '')));
+      modelBox.appendChild(stampAttr(el('summary', '', agyT('Modele do wysyłania zapytań', 'Models for sending requests') + ' (' + modelIds.length + ')' +
+        (a.modelCatalog.stale ? agyT(' · ostatnia znana lista', ' · last known list') : '')), 'data-focus-id', 'agy:' + a.id + ':summary:catalog'));
       modelBox.appendChild(el('div', 'dim', agyT('Nazwy używane przy wyborze modelu. Mogą różnić się od nazw na liście limitów Google.', 'Names used when selecting a model. They may differ from names in Google’s quota list.')));
       if (modelIds.length) modelIds.forEach(function (id) { modelBox.appendChild(el('code', 'agy-model-id', id)); });
       else if (a.modelCatalog.error) modelBox.appendChild(el('div', 'agy-state-line spent', agyT('Błąd odczytu katalogu: ', 'Catalog error: ') + a.modelCatalog.error));
@@ -952,6 +973,7 @@
         }
         reloginBtn.type = 'button';
         if (reloginBtn.setAttribute) reloginBtn.setAttribute('data-agy-relogin', a.id);
+        stampAttr(reloginBtn, 'data-focus-id', 'agy:' + a.id + ':relogin');
         reloginBtn.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
           agyStartLogin(a.email || a.name || '');
@@ -962,6 +984,7 @@
         var removeTosBtn = el('button', 'btn btn-xs btn-bad agy-tos-remove-btn', agyT('Usuń konto', 'Remove account'));
         removeTosBtn.type = 'button';
         if (removeTosBtn.setAttribute) removeTosBtn.setAttribute('data-agy-remove-tos', a.id);
+        stampAttr(removeTosBtn, 'data-focus-id', 'agy:' + a.id + ':remove-tos');
         removeTosBtn.addEventListener('click', function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
           agyAction('accounts/remove', { id: a.id }, agyT('Usunięto zbanowane konto: ', 'Removed banned account: ') + (a.email || a.id));
@@ -969,7 +992,7 @@
         errBox.appendChild(removeTosBtn);
       }
       if (!isViewerAgy && a.health && a.health.requiresReview) {
-        errBox.appendChild(agyIconButton('↻', agyT('Ponów po sprawdzeniu konta', 'Retry after reviewing account'), function () { agyAction('accounts/clear-health', { id: a.id }); }, '', 'refresh'));
+        errBox.appendChild(stampAttr(agyIconButton('↻', agyT('Ponów po sprawdzeniu konta', 'Retry after reviewing account'), function () { agyAction('accounts/clear-health', { id: a.id }); }, '', 'refresh'), 'data-focus-id', 'agy:' + a.id + ':clear-health'));
       }
       body.appendChild(errBox);
     } else {
@@ -1168,6 +1191,8 @@
     }
     var box = document.getElementById('listAgy');
     if (!box) return;
+    var fg = (typeof window !== 'undefined' && window.__agentLbFocusGuard) ? window.__agentLbFocusGuard : null;
+    var agyUiSnap = fg && typeof fg.capture === 'function' ? fg.capture(box) : null;
     attachListDropTarget(box);
     var count = document.getElementById('countAgy');
     if (count) count.textContent = t('agyCount', { n: list.length });
@@ -1178,6 +1203,7 @@
     if (poolCheck.setAttribute) {
       poolCheck.setAttribute('aria-busy', agyCheckPending ? 'true' : 'false');
       poolCheck.setAttribute('data-agy-check-pool', 'true');
+      poolCheck.setAttribute('data-focus-id', 'agy:__pool__:check');
     }
     box.appendChild(poolCheck);
     var poolFb = (!agyCheckPending && typeof agyCheckFeedback !== 'undefined' && agyCheckFeedback) ? agyCheckFeedback.__pool__ : null;
@@ -1192,8 +1218,10 @@
     }
     var history = document.createElement('details');
     history.className = 'agy-details';
+    if (history.setAttribute) history.setAttribute('data-details-id', 'agy:__history__');
     var historyTitle = document.createElement('summary');
     historyTitle.textContent = agyT('Historia sprawdzeń', 'Check history');
+    if (historyTitle.setAttribute) historyTitle.setAttribute('data-focus-id', 'agy:__history__:toggle');
     history.appendChild(historyTitle);
     function renderHistoryEntries(batches) {
       var existing = history.querySelector ? history.querySelector('div') : null;
@@ -1230,6 +1258,7 @@
       agyNextId = null;
       var empty = el('div', 'empty-list-box', t('agyEmptyList'));
       box.appendChild(empty);
+      if (fg && typeof fg.restore === 'function') fg.restore(box, agyUiSnap);
       if (typeof renderActiveProviders === 'function') renderActiveProviders();
       return;
     }
@@ -1238,6 +1267,7 @@
     list.forEach(function (a, i) {
       box.appendChild(renderAgyCard(a, i, ids));
     });
+    if (fg && typeof fg.restore === 'function') fg.restore(box, agyUiSnap);
     if (typeof renderActiveProviders === 'function') renderActiveProviders();
   }
   // Mirrors AgyAccounts.pick(): pinned first, else the available account whose quota resets soonest, then list order.

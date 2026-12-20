@@ -246,9 +246,11 @@
             <div>
               <div class="policy-title-row">
                 <h3 class="policy-title" data-i18n="policyTitle">Polityka routingu i działania floty</h3>
+                <button class="btn btn-xs policy-toggle-btn" id="btnTogglePolicyPanel" type="button" aria-expanded="false" aria-controls="fleetPolicyBody"><svg class="ico ico-sm policy-toggle-chevron" aria-hidden="true"><use href="#ico-chevron-down"></use></svg><span class="btn-label" data-i18n="btnPolicyExpand">Rozwiń</span></button>
                 <button class="btn btn-xs" id="btnTogglePolicyHelp" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-info"></use></svg><span class="btn-label" data-i18n="btnPolicyHelp">Wyjaśnienia</span></button>
               </div>
               <p class="policy-subtitle" data-i18n="policySubtitle">Inteligentny podział obciążenia, pamięć podręczna promptów i odporność na limity API.</p>
+              <div id="fleetPolicySummaryPills" class="policy-summary-pills" aria-live="polite"></div>
             </div>
           </div>
           <div class="policy-head-right">
@@ -260,7 +262,7 @@
           </div>
         </div>
 
-        <div class="policy-grid">
+        <div class="policy-grid" id="fleetPolicyBody">
           <!-- Card 1: Session Affinity (Prompt Cache) -->
           <div class="policy-card">
             <div class="policy-card-top">
@@ -336,6 +338,15 @@
             </details>
           </div>
         </div>
+      </div>
+
+      <div class="provider-subtabs" id="providerSubTabs" role="tablist" aria-label="Filtry dostawców kont" data-i18n-aria-label="providerSubTabsAriaLabel">
+        <button type="button" role="tab" class="provider-subtab active" id="subtabProviderAll" data-provider-tab="all" aria-selected="true" tabindex="0"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-grid"></use></svg><span class="provider-subtab-label" data-i18n="providerSubTabAll">Wszystkie</span><span class="provider-subtab-count" id="subtabCountAll">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAll"></span></button>
+        <button type="button" role="tab" class="provider-subtab" id="subtabProviderClaude" data-provider-tab="claude" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-claude" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabClaude">Claude</span><span class="provider-subtab-count" id="subtabCountClaude">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueClaude"></span></button>
+        <button type="button" role="tab" class="provider-subtab" id="subtabProviderCodex" data-provider-tab="codex" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-codex" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabCodex">Codex</span><span class="provider-subtab-count" id="subtabCountCodex">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueCodex"></span></button>
+        <button type="button" role="tab" class="provider-subtab" id="subtabProviderAgy" data-provider-tab="agy" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-agy" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabAgy">AGY</span><span class="provider-subtab-count" id="subtabCountAgy">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueAgy"></span></button>
+        <button type="button" role="tab" class="provider-subtab" id="subtabProviderGrok" data-provider-tab="grok" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-grok" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabGrok">Grok</span><span class="provider-subtab-count" id="subtabCountGrok">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueGrok"></span></button>
+        <button type="button" role="tab" class="provider-subtab" id="subtabProviderMuse" data-provider-tab="muse" aria-selected="false" tabindex="-1"><span class="status-dot status-dot-muse" aria-hidden="true"></span><span class="provider-subtab-label" data-i18n="providerSubTabMuse">Muse</span><span class="provider-subtab-count" id="subtabCountMuse">0</span><span class="provider-subtab-issue is-hidden" id="subtabIssueMuse"></span></button>
       </div>
 
       <div class="bulk-bar is-hidden" id="bulkActionsBar" role="region" aria-label="Akcje masowe dla kont" data-i18n-aria-label="bulkBarAriaLabel">

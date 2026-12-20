@@ -1,4 +1,4 @@
-/* global apiCall:readonly, copyToClipboard:readonly, dashboardAuthed:readonly, el:readonly, loadTestModels:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
+/* global apiCall:readonly, copyToClipboard:readonly, dashboardAuthed:readonly, el:readonly, emitDashboardHook:readonly, loadTestModels:readonly, note:readonly, registerDashboardHook:readonly, t:readonly */
 /* exported loadMuseFleet */
 var museFleetModule = (function () {
   var activeGuided = null;
@@ -18,6 +18,13 @@ var museFleetModule = (function () {
   var serverExtChecked = false;
   var extReqSeq = 0;
   var extPending = Object.create(null);
+
+  function stampMuseFocusId(node, id) {
+    if (node && typeof node.setAttribute === 'function' && id) {
+      node.setAttribute('data-focus-id', id);
+    }
+    return node;
+  }
 
   function compareSemver(a, b) {
     var pa = String(a || '').split('-')[0].split('.').map(function (n) { return Number(n) || 0; });
@@ -416,6 +423,7 @@ var museFleetModule = (function () {
     var enabled = Boolean(data && data.enabled);
     if (!enabled && accounts.length === 0) {
       sec.classList.add('is-hidden');
+      if (typeof emitDashboardHook === 'function') emitDashboardHook('museUpdated', data);
       return;
     }
     sec.classList.remove('is-hidden');
@@ -443,9 +451,13 @@ var museFleetModule = (function () {
       pillsEl.appendChild(busyPill);
     }
 
+    var fg = (typeof window !== 'undefined' && window.__agentLbFocusGuard) ? window.__agentLbFocusGuard : null;
+    var museUiSnap = fg && typeof fg.capture === 'function' ? fg.capture(listEl) : null;
     clearEl(listEl);
     if (accounts.length === 0) {
       listEl.appendChild(el('div', 'col-hint', t('museNoAccounts')));
+      if (fg && typeof fg.restore === 'function') fg.restore(listEl, museUiSnap);
+      if (typeof emitDashboardHook === 'function') emitDashboardHook('museUpdated', data);
       return;
     }
 
@@ -680,6 +692,9 @@ var museFleetModule = (function () {
         var actions = el('div', 'muse-card-actions');
         var moreDetails = document.createElement('details');
         moreDetails.className = 'muse-more-menu';
+        if (typeof moreDetails.setAttribute === 'function') {
+          moreDetails.setAttribute('data-details-id', 'muse:' + acc.name + ':more');
+        }
         if (expandedMoreAccounts[acc.name]) {
           moreDetails.open = true;
         }
@@ -690,6 +705,7 @@ var museFleetModule = (function () {
         var moreSummary = document.createElement('summary');
         moreSummary.className = 'btn btn-xs muse-more-summary';
         moreSummary.textContent = t('museMoreBtn');
+        stampMuseFocusId(moreSummary, 'muse:' + acc.name + ':more-summary');
         moreDetails.appendChild(moreSummary);
         var moreActions = el('div', 'muse-more-body');
         moreDetails.appendChild(moreActions);
@@ -712,10 +728,12 @@ var museFleetModule = (function () {
             cardLink.rel = 'noopener noreferrer';
             cardLink.className = 'btn btn-xs btn-accent';
             cardLink.textContent = 'Otwórz noVNC (' + activeGuided.regionId + ')';
+            stampMuseFocusId(cardLink, 'muse:' + acc.name + ':novnc-open');
             actions.appendChild(cardLink);
           }
           var cardSave = el('button', 'btn btn-xs btn-ok', t('museLoginComplete'));
           cardSave.type = 'button';
+          stampMuseFocusId(cardSave, 'muse:' + acc.name + ':novnc-save');
           cardSave.addEventListener('click', function () {
             var cur = activeGuided;
             if (!cur) return;
@@ -750,10 +768,12 @@ var museFleetModule = (function () {
             cardOauthLink.rel = 'noopener noreferrer';
             cardOauthLink.className = 'btn btn-xs btn-accent';
             cardOauthLink.textContent = t('museOauthOpenLink');
+            stampMuseFocusId(cardOauthLink, 'muse:' + acc.name + ':oauth-open');
             actions.appendChild(cardOauthLink);
 
             var cardCopyOauth = el('button', 'btn btn-xs', t('museOauthCopyLink'));
             cardCopyOauth.type = 'button';
+            stampMuseFocusId(cardCopyOauth, 'muse:' + acc.name + ':oauth-copy');
             cardCopyOauth.addEventListener('click', function () {
               copyMuseText(cardOauthHref, 'auth.meta.com');
             });
@@ -761,6 +781,7 @@ var museFleetModule = (function () {
           }
           var cardCancelOauth = el('button', 'btn btn-xs', t('museOauthCancelBtn'));
           cardCancelOauth.type = 'button';
+          stampMuseFocusId(cardCancelOauth, 'muse:' + acc.name + ':oauth-cancel');
           cardCancelOauth.addEventListener('click', cancelActiveOauth);
           actions.appendChild(cardCancelOauth);
         }
@@ -770,6 +791,7 @@ var museFleetModule = (function () {
           if (acc.hasSession) {
             var btnExtOpen = el('button', 'btn btn-xs btn-accent muse-admin-only', t('museExtOpenTabBtn'));
             btnExtOpen.type = 'button';
+            stampMuseFocusId(btnExtOpen, 'muse:' + acc.name + ':ext-open');
             btnExtOpen.addEventListener('click', function () {
               btnExtOpen.disabled = true;
               btnExtOpen.textContent = t('museExtOpeningTabBtn');
@@ -803,6 +825,7 @@ var museFleetModule = (function () {
 
           var btnExtSave = el('button', 'btn btn-xs btn-ok', t('museExtSaveBrowserBtn'));
           btnExtSave.type = 'button';
+          stampMuseFocusId(btnExtSave, 'muse:' + acc.name + ':ext-save');
           btnExtSave.addEventListener('click', function () {
             btnExtSave.disabled = true;
             btnExtSave.textContent = t('museExtSavingBrowserBtn');
@@ -842,6 +865,7 @@ var museFleetModule = (function () {
             || Boolean(data && data.bridgeBusy && data.bridgeBusyAccount === acc.name && (data.bridgeBusyOp === 'check' || data.bridgeBusyOp === 'check-all' || data.bridgeBusyOp === 'periodic-check'));
           var btnCheck = el('button', 'btn btn-xs', isCheckingThis ? t('museCheckingBtn') : t('museCheckBtn'));
           btnCheck.type = 'button';
+          stampMuseFocusId(btnCheck, 'muse:' + acc.name + ':check');
           btnCheck.disabled = manualBusyNow || isCheckingThis;
           if (manualBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeBusyHint');
           else if (autoBusyNow && !isCheckingThis) btnCheck.title = t('museBridgeAutoPriorityHint');
@@ -878,6 +902,7 @@ var museFleetModule = (function () {
 
         var btnImport = el('button', 'btn btn-xs', t('museImportSessionBtn'));
         btnImport.type = 'button';
+        stampMuseFocusId(btnImport, 'muse:' + acc.name + ':import');
         btnImport.addEventListener('click', function () {
           var raw = window.prompt(t('museImportSessionPrompt').replace('{name}', acc.name), '');
           if (raw === null || !raw.trim()) return;
@@ -918,6 +943,7 @@ var museFleetModule = (function () {
         if (!isOauthActiveThis) {
           var btnOauth = el('button', 'btn btn-xs btn-accent', acc.museCodeConnected ? t('museOauthReconnectBtn') : t('museOauthBtn'));
           btnOauth.type = 'button';
+          stampMuseFocusId(btnOauth, 'muse:' + acc.name + ':oauth-start');
           btnOauth.disabled = Boolean(startingAccount);
           btnOauth.addEventListener('click', function () {
             if (startingAccount) return;
@@ -971,6 +997,7 @@ var museFleetModule = (function () {
         if (acc.museCodeConnected) {
           var btnRefreshOauth = el('button', 'btn btn-xs', t('museOauthRefreshBtn'));
           btnRefreshOauth.type = 'button';
+          stampMuseFocusId(btnRefreshOauth, 'muse:' + acc.name + ':oauth-refresh');
           btnRefreshOauth.addEventListener('click', function () {
             btnRefreshOauth.disabled = true;
             apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/oauth/refresh', 'POST', {}).then(function (r) {
@@ -994,6 +1021,7 @@ var museFleetModule = (function () {
         if (!isActiveThis) {
           var btnLogin = el('button', 'btn btn-xs', isStartingThis ? 'Uruchamianie noVNC...' : (acc.hasSession ? t('museReloginBtn') : t('museLoginBtn')));
           btnLogin.type = 'button';
+          stampMuseFocusId(btnLogin, 'muse:' + acc.name + ':login');
           btnLogin.disabled = Boolean(startingAccount);
           btnLogin.addEventListener('click', function () {
             if (startingAccount) return;
@@ -1041,6 +1069,7 @@ var museFleetModule = (function () {
             || Boolean(data && data.bridgeBusy && data.bridgeBusyOp === 'check-drive' && data.bridgeBusyAccount === acc.name);
           var btnCheckDrive = el('button', 'btn btn-xs', isCheckingDriveThis ? t('museCheckingDriveBtn') : t('museCheckDriveBtn'));
           btnCheckDrive.type = 'button';
+          stampMuseFocusId(btnCheckDrive, 'muse:' + acc.name + ':check-drive');
           btnCheckDrive.disabled = manualBusyNow;
           if (manualBusyNow && !isCheckingDriveThis) btnCheckDrive.title = t('museBridgeBusyHint');
           else if (autoBusyNow) btnCheckDrive.title = t('museBridgeAutoPriorityHint');
@@ -1077,6 +1106,7 @@ var museFleetModule = (function () {
 
         var btnWake = el('button', 'btn btn-xs', t('museWakeBtn'));
         btnWake.type = 'button';
+        stampMuseFocusId(btnWake, 'muse:' + acc.name + ':wake');
         btnWake.addEventListener('click', function () {
           var promptText = window.prompt('Prompt for ' + acc.name + ':', 'Sprawdź inbox/ i przerób nowe paczki.');
           if (!promptText || !promptText.trim()) return;
@@ -1095,6 +1125,7 @@ var museFleetModule = (function () {
         var isLimited = acc.state === 'token_limited';
         var btnLimit = el('button', 'btn btn-xs', isLimited ? t('museTokenLimitClear') : t('museTokenLimitReport'));
         btnLimit.type = 'button';
+        stampMuseFocusId(btnLimit, 'muse:' + acc.name + ':token-limit');
         btnLimit.addEventListener('click', function () {
           apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/token-limit', 'POST', {
             action: isLimited ? 'clear' : 'report',
@@ -1112,6 +1143,7 @@ var museFleetModule = (function () {
           acc.autoApproveDriveTools ? t('museAutoDriveOn') : t('museAutoDriveOff'),
         );
         btnAutoDrive.type = 'button';
+        stampMuseFocusId(btnAutoDrive, 'muse:' + acc.name + ':auto-drive');
         btnAutoDrive.addEventListener('click', function () {
           var nextVal = !acc.autoApproveDriveTools;
           apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name), 'PATCH', {
@@ -1130,6 +1162,7 @@ var museFleetModule = (function () {
         if (regionIds.length > 1) {
           var selEgress = document.createElement('select');
           selEgress.className = 'btn btn-xs muse-admin-only';
+          stampMuseFocusId(selEgress, 'muse:' + acc.name + ':egress');
           selEgress.title = t('museEgressChangeBtn');
           selEgress.setAttribute('aria-label', t('museEgressChangeBtn') + ' ' + acc.name);
           regionIds.forEach(function (rid) {
@@ -1158,6 +1191,7 @@ var museFleetModule = (function () {
 
         var btnRename = el('button', 'btn btn-xs muse-admin-only', t('museRenameBtn'));
         btnRename.type = 'button';
+        stampMuseFocusId(btnRename, 'muse:' + acc.name + ':rename');
         btnRename.addEventListener('click', function () {
           var nextName = window.prompt(t('museRenamePrompt').replace('{name}', acc.name), acc.email || acc.name);
           if (nextName === null) return;
@@ -1195,6 +1229,7 @@ var museFleetModule = (function () {
 
         var btnEmail = el('button', 'btn btn-xs muse-admin-only', t('museEmailEditBtn'));
         btnEmail.type = 'button';
+        stampMuseFocusId(btnEmail, 'muse:' + acc.name + ':email');
         btnEmail.addEventListener('click', function () {
           var nextEmail = window.prompt(t('museEmailLabel') + ' (' + acc.name + '):', acc.email || '');
           if (nextEmail === null) return;
@@ -1214,6 +1249,7 @@ var museFleetModule = (function () {
 
         var btnEditPwd = el('button', 'btn btn-xs muse-admin-only', acc.hasPassword ? t('museEditPasswordBtn') : t('museSetPasswordBtn'));
         btnEditPwd.type = 'button';
+        stampMuseFocusId(btnEditPwd, 'muse:' + acc.name + ':password');
         btnEditPwd.addEventListener('click', function () {
           var nextPwd = window.prompt(t('musePasswordPrompt').replace('{name}', acc.name), '');
           if (nextPwd === null) return;
@@ -1239,6 +1275,7 @@ var museFleetModule = (function () {
           isEnabled ? t('museDisableBtn') : t('museEnableBtn'),
         );
         btnToggleEnable.type = 'button';
+        stampMuseFocusId(btnToggleEnable, 'muse:' + acc.name + ':toggle');
         btnToggleEnable.addEventListener('click', function () {
           var nextEnabled = !isEnabled;
           btnToggleEnable.disabled = true;
@@ -1260,6 +1297,7 @@ var museFleetModule = (function () {
 
         var btnDelete = el('button', 'btn btn-xs btn-bad muse-admin-only', t('museDeleteBtn'));
         btnDelete.type = 'button';
+        stampMuseFocusId(btnDelete, 'muse:' + acc.name + ':delete');
         btnDelete.addEventListener('click', function () {
           var confirmMsg = t('museDeleteConfirm').replace('{name}', acc.name);
           if (!window.confirm(confirmMsg)) return;
@@ -1295,6 +1333,8 @@ var museFleetModule = (function () {
       }
       listEl.appendChild(card);
     });
+    if (fg && typeof fg.restore === 'function') fg.restore(listEl, museUiSnap);
+    if (typeof emitDashboardHook === 'function') emitDashboardHook('museUpdated', data);
   }
 
   function loadMuseFleet() {

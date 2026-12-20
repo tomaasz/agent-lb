@@ -1348,16 +1348,28 @@ test("Phase 14 Chromium CDP E2E: all 14 UI-SPEC backstops (A11Y-01..A11Y-05) wit
         "#btnOpenTestChat",
         "#tabBtnAccounts",
         "#routesDetails > summary",
+        "#btnTogglePolicyPanel",
         "#selDistributeSessions",
         "#chkExpiryRouting",
         "#listClaude .card .btn-icon",
       ];
 
+      let expandedPolicyForA11y = false;
       try {
         for (const theme of ["dark", "light"]) {
           await page.evaluate(`document.documentElement.setAttribute("data-theme", ${JSON.stringify(theme)})`);
           const expectedBodyBg = theme === "light" ? "rgb(246, 248, 250)" : "rgb(13, 17, 23)";
           await page.waitFor(`getComputedStyle(document.body).backgroundColor === ${JSON.stringify(expectedBodyBg)}`);
+
+          expandedPolicyForA11y = await page.evaluate(`(() => {
+            const p = document.getElementById("fleetPolicyPanel");
+            const btn = document.getElementById("btnTogglePolicyPanel");
+            if (p && p.classList.contains("policy-collapsed") && btn) {
+              btn.click();
+              return true;
+            }
+            return false;
+          })()`);
 
           for (const selector of controlSelectors) {
             await focusViaTabToElement(page, selector);
@@ -1372,6 +1384,17 @@ test("Phase 14 Chromium CDP E2E: all 14 UI-SPEC backstops (A11Y-01..A11Y-05) wit
               ringContrast >= 3.0,
               `${selector} focus-ring contrast ${ringContrast.toFixed(2)}:1 must be >= 3.0:1 in ${theme} theme`,
             );
+          }
+
+          if (expandedPolicyForA11y) {
+            await page.evaluate(`(() => {
+              const p = document.getElementById("fleetPolicyPanel");
+              const btn = document.getElementById("btnTogglePolicyPanel");
+              if (p && !p.classList.contains("policy-collapsed") && btn) {
+                btn.click();
+              }
+            })()`);
+            expandedPolicyForA11y = false;
           }
 
           // Also verify modal .modal-close + textarea (.chat-textarea) + link (a[href] inside #modalAgyLogin) via real CDP Tab
@@ -1403,6 +1426,15 @@ test("Phase 14 Chromium CDP E2E: all 14 UI-SPEC backstops (A11Y-01..A11Y-05) wit
           await page.waitFor("getComputedStyle(document.getElementById('modalAgyLogin')).display === 'none'");
         }
       } finally {
+        if (expandedPolicyForA11y) {
+          await page.evaluate(`(() => {
+            const p = document.getElementById("fleetPolicyPanel");
+            const btn = document.getElementById("btnTogglePolicyPanel");
+            if (p && !p.classList.contains("policy-collapsed") && btn) {
+              btn.click();
+            }
+          })()`).catch(() => {});
+        }
         // Reset AGY cancel request tracker & counter after Subtest A link check so Subtest D starts clean
         state.agyCancelRequests.length = 0;
         state.agyLoginCounter = 0;

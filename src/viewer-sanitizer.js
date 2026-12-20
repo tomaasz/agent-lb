@@ -100,10 +100,16 @@ function buildViewerOwnUsage(clientUsage, config, viewerUser) {
 export function sanitizeStatusForViewer(status, { clientUsage = null, config = null, viewerUser = null } = {}) {
   const srcAccounts = Array.isArray(status?.accounts) ? status.accounts : [];
   const claude = srcAccounts
-    .filter((a) => (a.provider || 'anthropic').toLowerCase() !== 'codex')
+    .filter((a) => {
+      const p = (a.provider || 'anthropic').toLowerCase();
+      return p !== 'codex' && p !== 'grok';
+    })
     .sort((a, b) => (a.priority || 0) - (b.priority || 0));
   const codex = srcAccounts
     .filter((a) => (a.provider || '').toLowerCase() === 'codex')
+    .sort((a, b) => (a.priority || 0) - (b.priority || 0));
+  const grok = srcAccounts
+    .filter((a) => (a.provider || '').toLowerCase() === 'grok')
     .sort((a, b) => (a.priority || 0) - (b.priority || 0));
 
   const nameMap = new Map();
@@ -149,19 +155,24 @@ export function sanitizeStatusForViewer(status, { clientUsage = null, config = n
 
   pushProviderList(claude, 'Claude', 'claude');
   pushProviderList(codex, 'Codex', 'codex');
+  pushProviderList(grok, 'Grok', 'grok');
 
   const mapName = (realName) => (realName && nameMap.has(realName) ? nameMap.get(realName) : null);
   const viewerUsage = buildViewerOwnUsage(clientUsage, config, viewerUser);
+  const currentByProvider = {
+    anthropic: mapName(status?.currentByProvider?.anthropic),
+    codex: mapName(status?.currentByProvider?.codex),
+  };
+  if (grok.length > 0 || status?.currentByProvider?.grok != null) {
+    currentByProvider.grok = mapName(status?.currentByProvider?.grok);
+  }
 
   return {
     viewerMode: true,
     viewerUser: viewerUser?.username || null,
     viewerUsage,
     currentAccount: mapName(status?.currentAccount),
-    currentByProvider: {
-      anthropic: mapName(status?.currentByProvider?.anthropic),
-      codex: mapName(status?.currentByProvider?.codex),
-    },
+    currentByProvider,
     defaultTarget: mapName(status?.defaultTarget),
     sessions: {
       active: Number(status?.sessions?.active) || 0,

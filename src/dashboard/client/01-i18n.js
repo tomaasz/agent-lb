@@ -62,6 +62,19 @@
       routesHideTable: 'Ukryj tabelę',
       policyTitle: 'Polityka routingu i działania floty',
       policySubtitle: 'Inteligentny podział obciążenia, pamięć podręczna promptów i odporność na limity API.',
+      btnPolicyExpand: 'Rozwiń',
+      btnPolicyCollapse: 'Zwiń',
+      btnPolicyToggleAriaExpand: 'Rozwiń panel polityki floty',
+      btnPolicyToggleAriaCollapse: 'Zwiń panel polityki floty',
+      policyPillAffinity: 'Cache: {mode}',
+      policyPillAffinityAdaptive: 'Adaptacyjny',
+      policyPillAffinityEven: 'Równomierny',
+      policyPillAffinityOff: 'Wyłączony',
+      policyPillReset: 'Earliest-Reset: {state}',
+      policyPillFallback: 'Fallback: {state}',
+      policyPillHealth: 'Auto-Health: {state}',
+      policyPillOn: 'ON',
+      policyPillOff: 'OFF',
       btnPolicyHelp: 'Wyjaśnienia',
       btnPolicyHelpCompact: 'Zwiń opisy',
       btnSetDefaults: 'Ustaw domyślne',
@@ -1205,7 +1218,19 @@
       routingPoolMoveDownTitle: 'Przesuń pulę zapasową niżej',
       btnLangToggleAria: 'Przełącz język interfejsu na angielski',
       btnPrevPage: 'Poprzednia strona',
-      btnNextPage: 'Następna strona'
+      btnNextPage: 'Następna strona',
+      providerSubTabsAriaLabel: 'Filtry dostawców kont',
+      providerSubTabAll: 'Wszystkie',
+      providerSubTabClaude: 'Claude',
+      providerSubTabCodex: 'Codex',
+      providerSubTabAgy: 'AGY',
+      providerSubTabGrok: 'Grok',
+      providerSubTabMuse: 'Muse',
+      providerIssueSummaryTitle: 'Problemy ({n}): {details}',
+      providerIssueAuth401: '{n} wygasłe/401',
+      providerIssueLimit100: '{n} limit 100%',
+      providerIssueMissingGd: '{n} brak GD',
+      providerIssueTosBan: '{n} ban ToS'
     },
     en: {
       appTitle: 'Agent LB',
@@ -1253,6 +1278,19 @@
       routesHideTable: 'Hide Routes',
       policyTitle: 'Fleet Routing & Operations Policy',
       policySubtitle: 'Smart load balancing, prompt cache reuse, and upstream quota resilience.',
+      btnPolicyExpand: 'Expand',
+      btnPolicyCollapse: 'Collapse',
+      btnPolicyToggleAriaExpand: 'Expand fleet policy panel',
+      btnPolicyToggleAriaCollapse: 'Collapse fleet policy panel',
+      policyPillAffinity: 'Cache: {mode}',
+      policyPillAffinityAdaptive: 'Adaptive',
+      policyPillAffinityEven: 'Even',
+      policyPillAffinityOff: 'Off',
+      policyPillReset: 'Earliest-Reset: {state}',
+      policyPillFallback: 'Fallback: {state}',
+      policyPillHealth: 'Auto-Health: {state}',
+      policyPillOn: 'ON',
+      policyPillOff: 'OFF',
       btnPolicyHelp: 'Explanations',
       btnPolicyHelpCompact: 'Collapse descriptions',
       btnSetDefaults: 'Set Defaults',
@@ -2396,7 +2434,19 @@
       routingPoolMoveDownTitle: 'Move fallback pool down',
       btnLangToggleAria: 'Switch interface language to Polish',
       btnPrevPage: 'Previous page',
-      btnNextPage: 'Next page'
+      btnNextPage: 'Next page',
+      providerSubTabsAriaLabel: 'Account provider filters',
+      providerSubTabAll: 'All',
+      providerSubTabClaude: 'Claude',
+      providerSubTabCodex: 'Codex',
+      providerSubTabAgy: 'AGY',
+      providerSubTabGrok: 'Grok',
+      providerSubTabMuse: 'Muse',
+      providerIssueSummaryTitle: 'Issues ({n}): {details}',
+      providerIssueAuth401: '{n} expired/401',
+      providerIssueLimit100: '{n} at 100% limit',
+      providerIssueMissingGd: '{n} missing GD',
+      providerIssueTosBan: '{n} ToS ban'
     }
   };
 
@@ -2476,8 +2526,18 @@
     var pHelp = document.getElementById('btnTogglePolicyHelp');
     if (pHelp) {
       var panel = document.getElementById('fleetPolicyPanel');
-      var isCompact = panel && panel.classList.contains('policy-compact');
+      var isCompact = panel && panel.classList && panel.classList.contains('policy-compact');
       setBtnIconLabel(pHelp, 'info', isCompact ? t('btnPolicyHelp') : t('btnPolicyHelpCompact'));
+    }
+
+    var pToggle = document.getElementById('btnTogglePolicyPanel');
+    if (pToggle) {
+      var pPanel = document.getElementById('fleetPolicyPanel');
+      var isCollapsed = pPanel && pPanel.classList ? pPanel.classList.contains('policy-collapsed') : true;
+      pToggle.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+      pToggle.setAttribute('aria-label', t(isCollapsed ? 'btnPolicyToggleAriaExpand' : 'btnPolicyToggleAriaCollapse'));
+      var pLbl = typeof pToggle.querySelector === 'function' ? pToggle.querySelector('.btn-label') : null;
+      if (pLbl) pLbl.textContent = t(isCollapsed ? 'btnPolicyExpand' : 'btnPolicyCollapse');
     }
 
     var routesDetails = document.getElementById('routesDetails');
