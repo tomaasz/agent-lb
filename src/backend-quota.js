@@ -47,6 +47,13 @@ export function isBackendQuotaExhausted(backend) {
  * @typedef {{ label: string, text: string, utilization: number|null, at: number }} BackendQuota
  */
 
+function formatTokenCount(n) {
+  const rounded = Number.isInteger(n) ? n : Math.round(n * 100) / 100;
+  const [whole, frac] = String(rounded).split('.');
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return frac ? `${grouped}.${frac}` : grouped;
+}
+
 const PROVIDERS = [
   {
     // DeepSeek: the Anthropic-compatible endpoint lives under /anthropic on the
@@ -74,6 +81,50 @@ const PROVIDERS = [
         utilization: null,
         balance: amount,
         currency: currency || 'USD',
+      };
+    },
+  },
+  {
+    // MiraiAPI: the public /api/usage/check endpoint takes the API key in a
+    // JSON body (no bearer header) and returns token quota, remaining tokens,
+    // and the key expiry. Probe from the configured origin so a regional or
+    // proxied host keeps working.
+    host: 'api.miraiapi.com',
+    path: '/api/usage/check',
+    method: 'POST',
+    authorization: false,
+    headers: { 'Content-Type': 'application/json' },
+    body(apiKey) {
+      return JSON.stringify({ api_key: apiKey });
+    },
+    parse(body) {
+      if (!body || body.success === false) return null;
+      const data = body.data && typeof body.data === 'object' ? body.data : null;
+      if (!data) return null;
+      const total = Number(data.quota_total);
+      const remaining = Number(data.quota_remaining);
+      if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(remaining)) return null;
+      const used = Math.max(0, total - remaining);
+      let utilization = Math.max(0, Math.min(1, used / total));
+      let text = `${formatTokenCount(remaining)} / ${formatTokenCount(total)} tokens`;
+      const exp = Number(data.expires_at);
+      if (Number.isFinite(exp) && exp > 0) {
+        const ms = exp > 1e12 ? exp : exp * 1000;
+        const date = new Date(ms);
+        if (!Number.isNaN(date.getTime())) {
+          text += ` · exp ${date.toISOString().slice(0, 10)}`;
+        }
+      }
+      if (remaining <= 0) {
+        text += ' (exhausted)';
+        utilization = 1;
+      }
+      return {
+        label: 'Balance',
+        text,
+        utilization,
+        balance: remaining,
+        currency: 'TOKENS',
       };
     },
   },
@@ -292,12 +343,23 @@ export async function fetchBackendQuota(account, { fetchImpl = proxyFetch, timeo
     protocol: parsedUrl.protocol,
   });
   try {
-    const headers = { Accept: 'application/json' };
-    if (account.credential && account.credential !== 'local-no-key') {
+    const method = (provider.method || 'GET').toUpperCase();
+    const headers = { Accept: 'application/json', ...(provider.headers || {}) };
+    if (provider.authorization !== false
+        && account.credential && account.credential !== 'local-no-key') {
       headers.Authorization = `Bearer ${account.credential}`;
     }
+    let requestBody;
+    if (typeof provider.body === 'function') {
+      requestBody = provider.body(account.credential);
+      if (requestBody != null && typeof requestBody === 'string') {
+        headers['Content-Length'] = String(Buffer.byteLength(requestBody));
+      }
+    }
     const res = await fetchImpl(url, {
+      method,
       headers,
+      ...(requestBody != null ? { body: requestBody } : {}),
       redirect: 'manual',
       signal,
       ...(fetchImpl === proxyFetch ? { lookup: pinnedLookup } : {}),

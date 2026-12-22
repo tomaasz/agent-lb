@@ -1045,7 +1045,8 @@
         meta.appendChild(metaItem('', 'credit-card', (currentLang === 'pl' ? 'Nielimitowany' : 'Unlimited') + (usedVal ? ' · ' + usedVal : '')));
       }
     } else if (q.backend && (q.backend.text || q.backend.label)) {
-      meta.appendChild(metaItem('', 'credit-card', (q.backend.label || t('quotaSpendLabel')) + ': ' + q.backend.text));
+      var bMetaLbl = q.backend.label === 'Balance' ? t('quotaBalanceLabel') : (q.backend.label || t('quotaSpendLabel'));
+      meta.appendChild(metaItem('', 'credit-card', bMetaLbl + ': ' + q.backend.text));
     } else if (isApiKeyAcct) {
       var apiKeyLabel = upText
         ? t('cardApiKeyProviderLabel', { name: upText })

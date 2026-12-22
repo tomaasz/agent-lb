@@ -11,6 +11,7 @@ import {
   upstreamFor,
 } from '../src/provider.js';
 import { AccountManager } from '../src/account-manager.js';
+import { fetchBackendQuota, hasBackendQuota, providerFor } from '../src/backend-quota.js';
 import { createProxyServer } from '../src/server.js';
 
 describe('MiraiAPI built-in provider support', () => {
@@ -123,6 +124,67 @@ describe('MiraiAPI built-in provider support', () => {
       if (proxyServer) await new Promise((r) => proxyServer.close(r));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('fetches and parses MiraiAPI /api/usage/check token quota balance with POST body auth', async () => {
+    const acct = {
+      name: 'miraiapi-1',
+      type: 'apikey',
+      provider: 'anthropic',
+      preset: 'miraiapi',
+      upstream: 'https://api.miraiapi.com',
+      credential: 'sk-mirai-live-secret',
+    };
+    assert.ok(providerFor(acct.upstream, acct.preset));
+    assert.equal(hasBackendQuota(acct), true);
+
+    let captured = null;
+    const reading = await fetchBackendQuota(acct, {
+      fetchImpl: async (url, opts) => {
+        captured = { url, opts };
+        return new Response(JSON.stringify({
+          success: true,
+          data: {
+            quota_total: 100000000,
+            quota_remaining: 99999685,
+            requests_24h: 1,
+            error_rate_24h: 0,
+            success_rate_24h: 1,
+            expires_at: 1798320511,
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+    });
+    assert.equal(captured.url, 'https://api.miraiapi.com/api/usage/check');
+    assert.equal(captured.opts.method, 'POST');
+    assert.equal(captured.opts.headers['Content-Type'], 'application/json');
+    assert.equal(captured.opts.headers.Authorization, undefined);
+    assert.equal(captured.opts.headers['Content-Length'], String(Buffer.byteLength(captured.opts.body)));
+    assert.deepEqual(JSON.parse(captured.opts.body), { api_key: 'sk-mirai-live-secret' });
+
+    assert.equal(reading.label, 'Balance');
+    assert.equal(reading.text, '99,999,685 / 100,000,000 tokens · exp 2026-12-26');
+    assert.equal(reading.balance, 99999685);
+    assert.equal(reading.currency, 'TOKENS');
+    assert.ok(reading.utilization > 0 && reading.utilization < 0.001);
+    assert.ok(Number.isFinite(reading.at));
+
+    const exhausted = await fetchBackendQuota(acct, {
+      fetchImpl: async () => new Response(JSON.stringify({
+        success: true,
+        data: { quota_total: 100000000, quota_remaining: 0, expires_at: 1798320511 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    });
+    assert.equal(exhausted.utilization, 1);
+    assert.match(exhausted.text, /0 \/ 100,000,000 tokens · exp 2026-12-26 \(exhausted\)$/);
+
+    const rejected = await fetchBackendQuota(acct, {
+      fetchImpl: async () => new Response(JSON.stringify({ success: false, message: 'invalid key' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    });
+    assert.deepEqual(rejected, { error: 'unrecognized response' });
   });
 
   it('exposes MiraiAPI provider option and usage portal link in dashboard template and i18n', () => {
