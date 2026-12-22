@@ -5126,7 +5126,16 @@ export class AccountManager {
     for (const account of this.accounts) {
       const match = saved.find(s => sameIdentity(s, account));
       if (!match) continue;
-      if (match.lastError) account.lastError = match.lastError;
+      if (match.lastError) {
+        // Legacy state produced before BYOK 403s were split from OAuth policy
+        // denials can carry `entitlement` for an API-key/custom-upstream
+        // account. Such an account can never be an Anthropic OAuth org block;
+        // dropping the stale error lets the real quota/exhausted state show
+        // and prevents the old error from shadowing backend balance.
+        const staleNonOAuthEntitlement = match.lastError.reason === 'entitlement'
+          && account.type !== 'oauth';
+        if (!staleNonOAuthEntitlement) account.lastError = match.lastError;
+      }
       if (!match.quota) continue;
       for (const f of PERSISTED_QUOTA_FIELDS) {
         if (match.quota[f] != null) account.quota[f] = match.quota[f];

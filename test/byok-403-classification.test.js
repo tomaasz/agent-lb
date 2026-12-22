@@ -178,4 +178,46 @@ describe('BYOK 403 classification (no false OAuth organization block)', () => {
     assert.match(am.accounts[2].lastError?.error || '', /generic permission refusal/);
     assert.doesNotMatch(am.accounts[2].lastError?.error || '', /Organization Block/);
   });
+
+  it('drops a legacy non-OAuth entitlement lastError restored from state', () => {
+    const am = new AccountManager([
+      {
+        name: 'pandora-mwapi',
+        type: 'apikey',
+        provider: 'anthropic',
+        upstream: 'https://api.mwapi.dev',
+        credential: 'sk-mwapi-legacy',
+      },
+      {
+        name: 'oauth-org',
+        type: 'oauth',
+        provider: 'anthropic',
+        credential: 'oauth-token-legacy',
+      },
+    ], { saveConfig: () => {} });
+
+    am.restoreQuotaState([
+      {
+        name: 'pandora-mwapi',
+        lastError: {
+          reason: 'entitlement',
+          status: 403,
+          error: 'Odmowa dostępu OAuth (403 Organization Block) dla organizacji konta "Pandora".',
+          timestamp: Date.now(),
+        },
+      },
+      {
+        name: 'oauth-org',
+        lastError: {
+          reason: 'entitlement',
+          status: 403,
+          error: 'organization policy denial',
+          timestamp: Date.now(),
+        },
+      },
+    ]);
+
+    assert.equal(am.accounts[0].lastError, null);
+    assert.equal(am.accounts[1].lastError?.reason, 'entitlement');
+  });
 });
