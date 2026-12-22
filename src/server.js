@@ -4383,8 +4383,9 @@ export function createProxyServer(
               } else {
                 let errorMsg = `HTTP ${upstreamRes.status}`;
                 let errorReason = "http_" + upstreamRes.status;
+                let errData = null;
                 try {
-                  const errData = await upstreamRes.json();
+                  errData = await upstreamRes.json();
                   errorMsg =
                     errData.error?.message ||
                     errData.message ||
@@ -4489,15 +4490,30 @@ export function createProxyServer(
                     timestamp: Date.now(),
                   };
                 } else if (upstreamRes.status === 403) {
-                  errorReason = "entitlement";
-                  accountManager.markEntitlementDenied(account.index);
-                  errorMsg = `Odmowa dostępu OAuth (403 Organization Block). Anthropic zablokował użycie tokenów OAuth dla organizacji konta "${account.name}".`;
-                  account.lastError = {
-                    reason: "entitlement",
-                    status: 403,
-                    error: errorMsg,
-                    timestamp: Date.now(),
-                  };
+                  const entitlementDenied =
+                    account.type === "oauth" &&
+                    errData != null &&
+                    isOAuthEntitlementDenied(JSON.stringify(errData));
+                  if (entitlementDenied) {
+                    errorReason = "entitlement";
+                    accountManager.markEntitlementDenied(account.index);
+                    errorMsg = `Odmowa dostępu OAuth (403 Organization Block). Anthropic zablokował użycie tokenów OAuth dla organizacji konta "${account.name}".`;
+                    account.lastError = {
+                      reason: "entitlement",
+                      status: 403,
+                      error: errorMsg,
+                      timestamp: Date.now(),
+                    };
+                  } else {
+                    errorReason = account.type === "oauth" ? "forbidden-403" : "auth";
+                    errorMsg = `Upstream odmówił dostępu (403 Forbidden) dla konta "${account.name}": ${errorMsg}`;
+                    account.lastError = {
+                      reason: errorReason,
+                      status: 403,
+                      error: errorMsg,
+                      timestamp: Date.now(),
+                    };
+                  }
                 } else if (upstreamRes.status >= 500) {
                   errorReason = "server_error";
                   accountManager.recordAccountFailure(account);

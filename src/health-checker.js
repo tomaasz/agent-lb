@@ -14,6 +14,7 @@ import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, val
 import { isCursorGrokSession } from './grok-auth.js';
 import { fetchBackendQuota, hasBackendQuota, isBackendQuotaExhausted } from './backend-quota.js';
 import { scrubStringSecrets } from './backup-export.js';
+import { isOAuthEntitlementDenied } from './upstream-errors.js';
 import { createConnectLookup } from './vault-1password.js';
 
 export const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
@@ -709,8 +710,9 @@ export class FleetHealthChecker {
           const durationMs = Date.now() - startTime;
           let errorMsg = `HTTP ${res.status}`;
           let errorReason = 'http_' + res.status;
+          let errData = null;
           try {
-            const errData = await res.json();
+            errData = await res.json();
             errorMsg = errData.error?.message || errData.message || JSON.stringify(errData);
           } catch {
             errorMsg = await res.text().catch(() => errorMsg);
@@ -783,14 +785,32 @@ export class FleetHealthChecker {
               timestamp: Date.now()
             };
           } else if (res.status === 403) {
-            errorReason = 'entitlement';
-            this.am.markEntitlementDenied(account.index);
-            account.lastError = {
-              reason: 'entitlement',
-              status: 403,
-              error: `Odmowa dostępu OAuth (403 Organization Block) dla organizacji konta "${account.name}".`,
-              timestamp: Date.now()
-            };
+            // Only a structured OAuth organization-policy denial may arm the
+            // OAuth entitlement cooldown. A BYOK/API-key account (or any generic
+            // 403 from a custom upstream) is an auth/permission refusal, not an
+            // Anthropic OAuth organization block.
+            const entitlementDenied = account.type === 'oauth'
+              && errData != null
+              && isOAuthEntitlementDenied(JSON.stringify(errData));
+            if (entitlementDenied) {
+              errorReason = 'entitlement';
+              this.am.markEntitlementDenied(account.index);
+              account.lastError = {
+                reason: 'entitlement',
+                status: 403,
+                error: `Odmowa dostępu OAuth (403 Organization Block) dla organizacji konta "${account.name}".`,
+                timestamp: Date.now()
+              };
+            } else {
+              errorReason = account.type === 'oauth' ? 'forbidden-403' : 'auth';
+              this._recordRecoveryFailure(account);
+              account.lastError = {
+                reason: errorReason,
+                status: 403,
+                error: `Upstream odmówił dostępu (403 Forbidden) dla konta "${account.name}": ${errorMsg}`,
+                timestamp: Date.now()
+              };
+            }
           } else if (res.status === 529 || res.status === 503) {
             errorReason = 'overloaded';
             this._recordRecoveryFailure(account);

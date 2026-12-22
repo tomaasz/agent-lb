@@ -135,9 +135,14 @@ describe('Test Chat & Playground Support', () => {
     const mockUpstream = http.createServer((req, res) => {
       const authHeader = req.headers.authorization || '';
       if (authHeader.includes('token-failing')) {
-        // Failing account returns 403 Org Block
+        // Failing account returns 403 Org Block (structured Anthropic OAuth policy denial)
         res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'OAuth authentication is currently not allowed for this organization' } }));
+        res.end(JSON.stringify({
+          error: {
+            message: 'OAuth authentication is currently not allowed for this organization',
+            details: { error_code: 'oauth_not_allowed_for_organization' }
+          }
+        }));
         return;
       }
       if (authHeader.includes('token-healthy')) {

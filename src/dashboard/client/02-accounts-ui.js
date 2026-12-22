@@ -1047,7 +1047,10 @@
     } else if (q.backend && (q.backend.text || q.backend.label)) {
       meta.appendChild(metaItem('', 'credit-card', (q.backend.label || t('quotaSpendLabel')) + ': ' + q.backend.text));
     } else if (isApiKeyAcct) {
-      meta.appendChild(metaItem('', 'credit-card', prov === 'codex' ? t('cardApiKeyCodexLabel') : t('cardApiKeyLabel')));
+      var apiKeyLabel = upText
+        ? t('cardApiKeyProviderLabel', { name: upText })
+        : (prov === 'codex' ? t('cardApiKeyCodexLabel') : t('cardApiKeyLabel'));
+      meta.appendChild(metaItem('', 'credit-card', apiKeyLabel));
     }
 
     // Codex Reset Credits (OAuth Codex accounts only; never BYOK/API accounts)

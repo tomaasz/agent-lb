@@ -135,6 +135,9 @@ describe('MiraiAPI built-in provider support', () => {
     assert.ok(i18n.includes('provMiraiapiOption'));
     assert.ok(i18n.includes('lblApiKeyMiraiapi'));
     assert.ok(i18n.includes('miraiapiResellerLink'));
+    assert.ok(i18n.includes('cardApiKeyProviderLabel'));
     assert.ok(client.includes("miraiapi: { provider: 'anthropic', upstream: 'https://api.miraiapi.com'"));
+    const accountsUi = fs.readFileSync(path.resolve('src/dashboard/client/02-accounts-ui.js'), 'utf8');
+    assert.ok(accountsUi.includes("t('cardApiKeyProviderLabel', { name: upText })"));
   });
 });
