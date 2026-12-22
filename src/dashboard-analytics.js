@@ -800,6 +800,7 @@ export function validateKeyPolicyDraft(draft) {
           agy: true,
           grok: true,
           mwapi: true,
+          miraiapi: true,
           openrouter: true,
           deepseek: true,
           groq: true,

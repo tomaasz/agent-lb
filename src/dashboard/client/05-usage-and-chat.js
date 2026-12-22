@@ -9,7 +9,7 @@
     closeModal('modalAddAccount');
   });
 
-  ['radioProvAnthropic', 'radioProvCodex', 'radioProvMwapi', 'radioProvGrok'].forEach(function (id) {
+  ['radioProvAnthropic', 'radioProvCodex', 'radioProvMwapi', 'radioProvMiraiapi', 'radioProvGrok'].forEach(function (id) {
     var r = document.getElementById(id);
     if (r) {
       r.addEventListener('change', function () {

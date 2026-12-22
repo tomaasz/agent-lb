@@ -1760,6 +1760,9 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           <label class="quick-check-label">
             <input type="radio" name="addAccountProvider" value="mwapi" id="radioProvMwapi"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</span>
           </label>
+          <label class="quick-check-label">
+            <input type="radio" name="addAccountProvider" value="miraiapi" id="radioProvMiraiapi"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span data-i18n="provMiraiapiOption">MiraiAPI (api.miraiapi.com)</span>
+          </label>
           <label class="quick-check-label" for="radioProvGrok">
             <input type="radio" name="addAccountProvider" value="grok" id="radioProvGrok"> <span class="status-dot status-dot-ok" aria-hidden="true"></span><span>Grok (xAI)</span>
           </label>
@@ -1781,6 +1784,13 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
               <strong data-i18n="provMwapiOption">MWAPI (api.mwapi.dev)</strong> —
               <span data-i18n="mwapiHintDesc">kompatybilny z Anthropic (Claude Code) oraz OpenAI.</span>
               <a href="https://api.mwapi.dev/usage" target="_blank" rel="noopener noreferrer" class="login-link" data-i18n="mwapiResellerLink">Sprawdź limit i zużycie (api.mwapi.dev/usage)</a>
+            </div>
+          </div>
+          <div id="miraiapiHintBox" class="step-box" style="display:none;">
+            <div class="quick-station-meta">
+              <strong data-i18n="provMiraiapiOption">MiraiAPI (api.miraiapi.com)</strong> —
+              <span data-i18n="miraiapiHintDesc">kompatybilny z Anthropic (Claude Code) oraz OpenAI.</span>
+              <a href="https://miraiapi.com/usage/" target="_blank" rel="noopener noreferrer" class="login-link" data-i18n="miraiapiResellerLink">Sprawdź limit i zużycie (miraiapi.com/usage)</a>
             </div>
           </div>
           <div>
@@ -1805,6 +1815,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                 <select id="selApiKeyPreset">
                   <option value="" data-i18n="optPresetNone">Brak (własny / standardowy)</option>
                   <option value="mwapi">MWAPI (api.mwapi.dev)</option>
+                  <option value="miraiapi">MiraiAPI (api.miraiapi.com)</option>
                   <option value="openrouter">OpenRouter (openrouter.ai)</option>
                   <option value="deepseek">DeepSeek (api.deepseek.com)</option>
                   <option value="groq">Groq (api.groq.com)</option>

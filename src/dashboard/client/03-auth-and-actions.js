@@ -999,6 +999,8 @@
     if (grokRadio && grokRadio.checked) return 'grok';
     var mwapiRadio = document.getElementById('radioProvMwapi');
     if (mwapiRadio && mwapiRadio.checked) return 'mwapi';
+    var miraiapiRadio = document.getElementById('radioProvMiraiapi');
+    if (miraiapiRadio && miraiapiRadio.checked) return 'miraiapi';
     var codexRadio = document.getElementById('radioProvCodex');
     return (codexRadio && codexRadio.checked) ? 'codex' : 'anthropic';
   }
@@ -1026,6 +1028,7 @@
 
   var BYOK_UI_PRESETS = {
     mwapi: { provider: 'anthropic', upstream: 'https://api.mwapi.dev', quotaUrl: 'https://api.mwapi.dev/usage', authMode: 'bearer', defaultModel: 'claude-sonnet-5', isLocal: false },
+    miraiapi: { provider: 'anthropic', upstream: 'https://api.miraiapi.com', quotaUrl: 'https://miraiapi.com/usage/', authMode: 'bearer', defaultModel: 'claude-opus-4.8', isLocal: false },
     openrouter: { provider: 'codex', upstream: 'https://openrouter.ai/api', quotaUrl: 'https://openrouter.ai/credits', authMode: 'bearer', defaultModel: 'anthropic/claude-sonnet-4', isLocal: false },
     deepseek: { provider: 'anthropic', upstream: 'https://api.deepseek.com/anthropic', quotaUrl: 'https://platform.deepseek.com/usage', authMode: 'bearer', defaultModel: 'deepseek-chat', isLocal: false },
     groq: { provider: 'codex', upstream: 'https://api.groq.com/openai', quotaUrl: '', authMode: 'bearer', defaultModel: 'llama-3.3-70b-versatile', isLocal: false },
@@ -1071,8 +1074,10 @@
     var prio = parseInt(document.getElementById('inApiKeyPrio').value.trim(), 10) || 0;
     var selected = getSelectedAddProvider();
     var isMwapi = selected === 'mwapi';
+    var isMiraiapi = selected === 'miraiapi';
+    var isInlineProvider = isMwapi || isMiraiapi;
     var presetSel = document.getElementById('selApiKeyPreset');
-    var chosenPreset = isMwapi ? 'mwapi' : ((presetSel && presetSel.value) || '');
+    var chosenPreset = isInlineProvider ? selected : ((presetSel && presetSel.value) || '');
     var presetMeta = chosenPreset && Object.prototype.hasOwnProperty.call(BYOK_UI_PRESETS, chosenPreset) ? BYOK_UI_PRESETS[chosenPreset] : null;
     var protoEl = document.getElementById('selApiKeyProtocol');
     var upstreamEl = document.getElementById('inApiKeyUpstream');
@@ -1090,7 +1095,7 @@
     if (selected === 'grok') {
       payload.preset = 'grok';
     } else {
-      payload.provider = isMwapi ? ((protoEl && protoEl.value) || 'anthropic') : (presetMeta ? presetMeta.provider : selected);
+      payload.provider = isInlineProvider ? ((protoEl && protoEl.value) || 'anthropic') : (presetMeta ? presetMeta.provider : selected);
       if (chosenPreset) payload.preset = chosenPreset;
       if (allowPrivate) payload.allowPrivateUpstream = true;
       if (upstreamEl && upstreamEl.value.trim()) payload.upstream = upstreamEl.value.trim();
@@ -1199,8 +1204,9 @@
     var selected = getSelectedAddProvider();
     var isCodex = selected === 'codex';
     var isMwapi = selected === 'mwapi';
+    var isMiraiapi = selected === 'miraiapi';
     var isGrok = selected === 'grok';
-    var apiKeyOnly = isMwapi;
+    var apiKeyOnly = isMwapi || isMiraiapi;
 
     var titleEl = document.getElementById('modalAddAccountTitle');
     if (titleEl) {
@@ -1208,6 +1214,8 @@
         ? t('modalAddGrokTitle')
         : isMwapi
         ? (currentLang === 'pl' ? 'Dodaj konto MWAPI (api.mwapi.dev)' : 'Add MWAPI Account (api.mwapi.dev)')
+        : isMiraiapi
+        ? (currentLang === 'pl' ? 'Dodaj konto MiraiAPI (api.miraiapi.com)' : 'Add MiraiAPI Account (api.miraiapi.com)')
         : isCodex
           ? (currentLang === 'pl' ? 'Dodaj konto OpenAI Codex' : 'Add OpenAI Codex Account')
           : (currentLang === 'pl' ? 'Dodaj konto Claude (Anthropic)' : 'Add Claude (Anthropic) Account');
@@ -1219,19 +1227,23 @@
         ? t('lblApiKeyGrok')
         : isMwapi
         ? t('lblApiKeyMwapi')
+        : isMiraiapi
+        ? t('lblApiKeyMiraiapi')
         : isCodex
           ? (currentLang === 'pl' ? 'Klucz API OpenAI (sk-...) *' : 'OpenAI Platform API Key (sk-...) *')
           : (currentLang === 'pl' ? 'Klucz API Anthropic Console (sk-ant-...) *' : 'Anthropic Console API Key (sk-ant-...) *');
     }
     var inApiKey = document.getElementById('inApiKey');
-    if (inApiKey) inApiKey.placeholder = isGrok ? 'xai-...' : (isMwapi ? 'sk-...' : (isCodex ? 'sk-proj-...' : 'sk-ant-api03-...'));
+    if (inApiKey) inApiKey.placeholder = isGrok ? 'xai-...' : (isMwapi || isMiraiapi ? 'sk-...' : (isCodex ? 'sk-proj-...' : 'sk-ant-api03-...'));
     var inApiKeyName = document.getElementById('inApiKeyName');
-    if (inApiKeyName) inApiKeyName.placeholder = isGrok ? 'grok-1' : (isMwapi ? 'np. mwapi-1' : (isCodex ? 'np. codex-api-1' : 'np. api-console-1'));
+    if (inApiKeyName) inApiKeyName.placeholder = isGrok ? 'grok-1' : (isMwapi ? 'np. mwapi-1' : (isMiraiapi ? 'np. miraiapi-1' : (isCodex ? 'np. codex-api-1' : 'np. api-console-1')));
 
     var mwapiHint = document.getElementById('mwapiHintBox');
     if (mwapiHint) mwapiHint.style.display = isMwapi ? 'block' : 'none';
-    var mwapiProtoRow = document.getElementById('mwapiProtocolRow');
-    if (mwapiProtoRow) mwapiProtoRow.style.display = isMwapi ? 'block' : 'none';
+    var miraiapiHint = document.getElementById('miraiapiHintBox');
+    if (miraiapiHint) miraiapiHint.style.display = isMiraiapi ? 'block' : 'none';
+    var protocolRow = document.getElementById('mwapiProtocolRow');
+    if (protocolRow) protocolRow.style.display = (isMwapi || isMiraiapi) ? 'block' : 'none';
     var customBox = document.getElementById('apiKeyCustomBox');
     if (customBox) customBox.hidden = isGrok;
     var upstreamEl = document.getElementById('inApiKeyUpstream');
@@ -1239,35 +1251,44 @@
     var defaultModelEl = document.getElementById('inApiKeyDefaultModel');
     var mapAllEl = document.getElementById('chkApiKeyMapAll');
     var quotaUrlEl = document.getElementById('inApiKeyQuotaUrl');
-    if (isMwapi) {
+    var isInlinePresetMarker = function (el) {
+      var marker = el && el.dataset ? el.dataset.presetValue : '';
+      return marker === 'mwapi' || marker === 'miraiapi';
+    };
+    var inlinePreset = isMwapi
+      ? { id: 'mwapi', upstream: 'https://api.mwapi.dev', defaultModel: 'claude-sonnet-5', quotaUrl: 'https://api.mwapi.dev/usage' }
+      : isMiraiapi
+        ? { id: 'miraiapi', upstream: 'https://api.miraiapi.com', defaultModel: 'claude-opus-4.8', quotaUrl: 'https://miraiapi.com/usage/' }
+        : null;
+    if (inlinePreset) {
       if (customBox) customBox.open = true;
-      if (upstreamEl && (!upstreamEl.value || upstreamEl.dataset.presetValue === 'mwapi')) {
-        upstreamEl.value = 'https://api.mwapi.dev';
-        upstreamEl.dataset.presetValue = 'mwapi';
+      if (upstreamEl && (!upstreamEl.value || isInlinePresetMarker(upstreamEl))) {
+        upstreamEl.value = inlinePreset.upstream;
+        upstreamEl.dataset.presetValue = inlinePreset.id;
       }
       if (authModeEl) authModeEl.value = 'bearer';
-      if (defaultModelEl && (!defaultModelEl.value || defaultModelEl.dataset.presetValue === 'mwapi')) {
-        defaultModelEl.value = 'claude-sonnet-5';
-        defaultModelEl.dataset.presetValue = 'mwapi';
+      if (defaultModelEl && (!defaultModelEl.value || isInlinePresetMarker(defaultModelEl))) {
+        defaultModelEl.value = inlinePreset.defaultModel;
+        defaultModelEl.dataset.presetValue = inlinePreset.id;
       }
       if (mapAllEl) mapAllEl.checked = true;
-      if (quotaUrlEl && (!quotaUrlEl.value || quotaUrlEl.dataset.presetValue === 'mwapi')) {
-        quotaUrlEl.value = 'https://api.mwapi.dev/usage';
-        quotaUrlEl.dataset.presetValue = 'mwapi';
+      if (quotaUrlEl && (!quotaUrlEl.value || isInlinePresetMarker(quotaUrlEl))) {
+        quotaUrlEl.value = inlinePreset.quotaUrl;
+        quotaUrlEl.dataset.presetValue = inlinePreset.id;
       }
     } else {
       if (customBox) customBox.open = false;
-      if (upstreamEl && upstreamEl.dataset.presetValue === 'mwapi') {
+      if (upstreamEl && isInlinePresetMarker(upstreamEl)) {
         upstreamEl.value = '';
         delete upstreamEl.dataset.presetValue;
       }
       if (authModeEl) authModeEl.value = isCodex ? 'bearer' : 'x-api-key';
-      if (defaultModelEl && defaultModelEl.dataset.presetValue === 'mwapi') {
+      if (defaultModelEl && isInlinePresetMarker(defaultModelEl)) {
         defaultModelEl.value = '';
         delete defaultModelEl.dataset.presetValue;
       }
       if (mapAllEl) mapAllEl.checked = false;
-      if (quotaUrlEl && quotaUrlEl.dataset.presetValue === 'mwapi') {
+      if (quotaUrlEl && isInlinePresetMarker(quotaUrlEl)) {
         quotaUrlEl.value = '';
         delete quotaUrlEl.dataset.presetValue;
       }
@@ -4376,14 +4397,17 @@
     resetAddApiKeyForm();
     var isCodex = provider === 'codex';
     var isMwapi = provider === 'mwapi';
+    var isMiraiapi = provider === 'miraiapi';
     var isGrok = provider === 'grok';
     var rAnthropic = document.getElementById('radioProvAnthropic');
     var rCodex = document.getElementById('radioProvCodex');
     var rMwapi = document.getElementById('radioProvMwapi');
+    var rMiraiapi = document.getElementById('radioProvMiraiapi');
     var rGrok = document.getElementById('radioProvGrok');
-    if (rAnthropic) rAnthropic.checked = !isCodex && !isMwapi && !isGrok;
+    if (rAnthropic) rAnthropic.checked = !isCodex && !isMwapi && !isMiraiapi && !isGrok;
     if (rCodex) rCodex.checked = isCodex;
     if (rMwapi) rMwapi.checked = isMwapi;
+    if (rMiraiapi) rMiraiapi.checked = isMiraiapi;
     if (rGrok) rGrok.checked = isGrok;
 
     updateAddAccountProviderUI();

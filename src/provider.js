@@ -65,6 +65,17 @@ export const PROVIDER_PRESETS = Object.freeze({
     requiresApiKey: true,
     pricingHint: Object.freeze({ input: 3.0, output: 15.0 }),
   }),
+  miraiapi: Object.freeze({
+    id: 'miraiapi',
+    label: 'MiraiAPI',
+    upstream: 'https://api.miraiapi.com',
+    quotaUrl: 'https://miraiapi.com/usage/',
+    authMode: 'bearer',
+    defaultModel: 'claude-opus-4.8',
+    provider: 'anthropic',
+    isLocal: false,
+    requiresApiKey: true,
+  }),
   openrouter: Object.freeze({
     id: 'openrouter',
     label: 'OpenRouter',
