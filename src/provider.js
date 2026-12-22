@@ -71,7 +71,7 @@ export const PROVIDER_PRESETS = Object.freeze({
     upstream: 'https://api.miraiapi.com',
     quotaUrl: 'https://miraiapi.com/usage/',
     authMode: 'bearer',
-    defaultModel: 'claude-opus-4.8',
+    defaultModel: 'deepseek-v4.1-flash-1214',
     provider: 'anthropic',
     isLocal: false,
     requiresApiKey: true,

@@ -22,7 +22,7 @@ describe('MiraiAPI built-in provider support', () => {
     assert.equal(preset.upstream, 'https://api.miraiapi.com');
     assert.equal(preset.quotaUrl, 'https://miraiapi.com/usage/');
     assert.equal(preset.authMode, 'bearer');
-    assert.equal(preset.defaultModel, 'claude-opus-4.8');
+    assert.equal(preset.defaultModel, 'deepseek-v4.1-flash-1214');
     assert.equal(preset.provider, 'anthropic');
     assert.equal(preset.isLocal, false);
     assert.equal(preset.requiresApiKey, true);
@@ -43,7 +43,7 @@ describe('MiraiAPI built-in provider support', () => {
     );
     assert.equal(
       resolveHealthCheckModel({ preset: 'miraiapi', defaultModel: preset.defaultModel }, 'claude-haiku-4-5'),
-      'claude-opus-4.8',
+      'deepseek-v4.1-flash-1214',
     );
   });
 
@@ -99,8 +99,8 @@ describe('MiraiAPI built-in provider support', () => {
       assert.equal(diskAfter.accounts[0].upstream, 'https://api.miraiapi.com');
       assert.equal(diskAfter.accounts[0].upstreamLabel, 'MiraiAPI');
       assert.equal(diskAfter.accounts[0].authMode, 'bearer');
-      assert.equal(diskAfter.accounts[0].defaultModel, 'claude-opus-4.8');
-      assert.deepEqual(diskAfter.accounts[0].modelMap, { '*': 'claude-opus-4.8' });
+      assert.equal(diskAfter.accounts[0].defaultModel, 'deepseek-v4.1-flash-1214');
+      assert.deepEqual(diskAfter.accounts[0].modelMap, { '*': 'deepseek-v4.1-flash-1214' });
       assert.equal(diskAfter.accounts[0].quotaUrl, 'https://miraiapi.com/usage/');
 
       const addedCodex = await postAdd({

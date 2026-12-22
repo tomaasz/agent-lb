@@ -1028,7 +1028,7 @@
 
   var BYOK_UI_PRESETS = {
     mwapi: { provider: 'anthropic', upstream: 'https://api.mwapi.dev', quotaUrl: 'https://api.mwapi.dev/usage', authMode: 'bearer', defaultModel: 'claude-sonnet-5', isLocal: false },
-    miraiapi: { provider: 'anthropic', upstream: 'https://api.miraiapi.com', quotaUrl: 'https://miraiapi.com/usage/', authMode: 'bearer', defaultModel: 'claude-opus-4.8', isLocal: false },
+    miraiapi: { provider: 'anthropic', upstream: 'https://api.miraiapi.com', quotaUrl: 'https://miraiapi.com/usage/', authMode: 'bearer', defaultModel: 'deepseek-v4.1-flash-1214', isLocal: false },
     openrouter: { provider: 'codex', upstream: 'https://openrouter.ai/api', quotaUrl: 'https://openrouter.ai/credits', authMode: 'bearer', defaultModel: 'anthropic/claude-sonnet-4', isLocal: false },
     deepseek: { provider: 'anthropic', upstream: 'https://api.deepseek.com/anthropic', quotaUrl: 'https://platform.deepseek.com/usage', authMode: 'bearer', defaultModel: 'deepseek-chat', isLocal: false },
     groq: { provider: 'codex', upstream: 'https://api.groq.com/openai', quotaUrl: '', authMode: 'bearer', defaultModel: 'llama-3.3-70b-versatile', isLocal: false },
@@ -1258,7 +1258,7 @@
     var inlinePreset = isMwapi
       ? { id: 'mwapi', upstream: 'https://api.mwapi.dev', defaultModel: 'claude-sonnet-5', quotaUrl: 'https://api.mwapi.dev/usage' }
       : isMiraiapi
-        ? { id: 'miraiapi', upstream: 'https://api.miraiapi.com', defaultModel: 'claude-opus-4.8', quotaUrl: 'https://miraiapi.com/usage/' }
+        ? { id: 'miraiapi', upstream: 'https://api.miraiapi.com', defaultModel: 'deepseek-v4.1-flash-1214', quotaUrl: 'https://miraiapi.com/usage/' }
         : null;
     if (inlinePreset) {
       if (customBox) customBox.open = true;
