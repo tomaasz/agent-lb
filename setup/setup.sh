@@ -1017,7 +1017,7 @@ try:
         data = json.loads(resp.read(1048576))
     for item in (data.get('data') if isinstance(data, dict) else []) or []:
         mid = item.get('id') if isinstance(item, dict) else None
-        if isinstance(mid, str) and re.fullmatch(r'[A-Za-z0-9._:-]{1,100}', mid) and mid not in models:
+        if isinstance(mid, str) and re.fullmatch(r'[A-Za-z0-9._:/-]{1,100}', mid) and mid not in models:
             models[mid] = {'name': item.get('name') or mid}
 except Exception:
     pass
@@ -1449,10 +1449,11 @@ if command -v grok >/dev/null 2>&1 \
 fi
 if [ "$GROK_PRESENT" -eq 1 ]; then
 	if command -v python3 >/dev/null 2>&1; then
-		if SETUP_URL="$URL" SETUP_HOME="$HOME" python3 - <<'PY'
-import os, re, shutil
+		if SETUP_URL="$URL" SETUP_KEY="$KEY" SETUP_HOME="$HOME" python3 - <<'PY'
+import json, os, re, shutil, urllib.request
 home = os.environ["SETUP_HOME"]
 url = os.environ["SETUP_URL"].rstrip("/")
+key = os.environ.get("SETUP_KEY", "")
 cfg = os.path.join(home, ".grok", "config.toml")
 auth = os.path.join(home, ".grok", "auth.json")
 begin = "# >>> agentlb-grok >>> (zarzadzane przez setup)"
@@ -1478,6 +1479,30 @@ for line in rest.splitlines():
             current = m.group(1)
             break
 own = login or (current is not None and current != "agentlb-grok")
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+remote_models = []
+if key:
+    try:
+        req = urllib.request.Request(
+            url + "/v1/models",
+            headers={"x-api-key": key, "Authorization": "Bearer " + key, "User-Agent": "agentlb-setup/2.1"},
+        )
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=8) as resp:
+            data = json.loads(resp.read(1048576))
+        for item in ((data.get("data") if isinstance(data, dict) else []) or [])[:150]:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if mid and re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", mid):
+                mname = item.get("name")
+                remote_models.append((mid, mname if isinstance(mname, str) and mname else mid))
+    except Exception:
+        pass
+
 lines = [begin]
 if not own and "[models]" not in rest.splitlines() and not re.search(r"(?m)^\s*\[models\]\s*$", rest):
     lines += ["[models]", 'default = "agentlb-grok"', ""]
@@ -1488,9 +1513,26 @@ lines += [
     'env_key = "AGENT_LB_API_KEY"',
     'api_backend = "chat_completions"',
     'name = "AgentLB"',
-    end,
-    "",
 ]
+seen = {"agentlb-grok"}
+for mid, mname in remote_models:
+    if mid in seen or re.match(r"^grok(?:-|$)", mid, re.IGNORECASE):
+        continue
+    esc = re.escape(mid)
+    if re.search(rf'(?m)^\s*\[model\.(?:"{esc}"|{esc})\]\s*$', rest):
+        continue
+    seen.add(mid)
+    safe_name = re.sub(r'["\\\r\n\x00-\x1f\x7f]+', " ", mname).strip()[:80] or mid
+    lines += [
+        "",
+        f'[model."{mid}"]',
+        f'model = "{mid}"',
+        f'base_url = "{base}"',
+        'env_key = "AGENT_LB_API_KEY"',
+        'api_backend = "chat_completions"',
+        f'name = "AgentLB ({safe_name})"',
+    ]
+lines += [end, ""]
 block = "\n".join(lines)
 body = (rest.rstrip() + "\n\n" + block) if rest.strip() else block
 if not body.endswith("\n"):

@@ -170,6 +170,8 @@ import {
   providerForPath,
   providerOf,
   isSubscriptionAccount,
+  isApiKeyAccount,
+  isDualProtocolGatewayAccount,
   isGrokAccount,
   isGrokModel,
   isKnownProvider,
@@ -619,6 +621,7 @@ export function createProxyServer(
     requestInspector,
     analyticsStore,
     codexCapacityCooldown,
+    providerModels: providerModelCatalog,
   });
   const resolveMuseConfig = () => {
     try {
@@ -4163,6 +4166,8 @@ export function createProxyServer(
               res.end(JSON.stringify({ ok: false, error: "Select a Grok model for this Grok account." }));
               return;
             }
+          } else if (!requestedModel && isApiKeyAccount(acc) && typeof acc.defaultModel === "string" && acc.defaultModel.trim()) {
+            model = acc.defaultModel.trim();
           }
           candidates = [acc];
         } else {
@@ -5747,6 +5752,450 @@ export function createProxyServer(
         return;
       }
 
+      // Accounts: Edit API-key / BYOK / MWAPI / MiraiAPI account (POST /api/accounts/edit & /accounts/edit)
+      if (
+        req.method === "POST" &&
+        (normApiPath === "/api/accounts/edit" || normApiPath === "/accounts/edit")
+      ) {
+        let body;
+        try {
+          const raw = await readControlBody(req);
+          body = JSON.parse(raw || "{}");
+        } catch (err) {
+          const tooLarge = err.message === "body too large";
+          res.writeHead(tooLarge ? 413 : 400, {
+            "Content-Type": "application/json",
+          });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: tooLarge
+                ? "request body too large"
+                : "invalid request body",
+            }),
+          );
+          return;
+        }
+
+        const target =
+          typeof body?.id === "string" && body.id.trim()
+            ? body.id.trim()
+            : typeof body?.account === "string" && body.account.trim()
+              ? body.account.trim()
+              : typeof body?.oldName === "string" && body.oldName.trim()
+                ? body.oldName.trim()
+                : "";
+        if (!target) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: 'missing "account" (or "id")' }));
+          return;
+        }
+
+        const index = resolveAccountPin(accountManager, target);
+        if (index == null) {
+          res.writeHead(404, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({ ok: false, error: `no such account "${target}"` }),
+          );
+          return;
+        }
+
+        const mgr = accountManager.accounts[index];
+        if (!isApiKeyAccount(mgr)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: "only API-key / BYOK accounts can be edited here",
+            }),
+          );
+          return;
+        }
+
+        const oldName = mgr.name;
+        const nextName =
+          body?.name !== undefined || body?.newName !== undefined
+            ? String(body?.newName ?? body?.name ?? "").trim()
+            : oldName;
+        if (!nextName || /[\r\n]/.test(nextName)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: 'invalid "name"' }));
+          return;
+        }
+        const duplicate = accountManager.accounts.find(
+          (a) => a !== mgr && a.name.toLowerCase() === nextName.toLowerCase(),
+        );
+        if (duplicate) {
+          res.writeHead(409, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: `account with name "${nextName}" already exists`,
+            }),
+          );
+          return;
+        }
+
+        const hasPresetField = body?.preset !== undefined;
+        const rawPreset = hasPresetField
+          ? typeof body.preset === "string"
+            ? body.preset.trim().toLowerCase()
+            : ""
+          : mgr.preset || "";
+        const presetObj = rawPreset
+          ? Object.hasOwn(PROVIDER_PRESETS, rawPreset)
+            ? PROVIDER_PRESETS[rawPreset]
+            : null
+          : null;
+        if (rawPreset && !presetObj) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({ ok: false, error: `unknown preset "${rawPreset}"` }),
+          );
+          return;
+        }
+
+        const allowPrivateUpstream =
+          body?.allowPrivateUpstream !== undefined
+            ? Boolean(body.allowPrivateUpstream)
+            : Boolean(mgr.allowPrivateUpstream);
+
+        let nextApiKey = null;
+        if (body?.apiKey !== undefined && body.apiKey !== null) {
+          if (typeof body.apiKey !== "string") {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'invalid "apiKey"' }));
+            return;
+          }
+          const trimmedKey = body.apiKey.trim();
+          if (/[\r\n]/.test(trimmedKey)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'invalid "apiKey"' }));
+            return;
+          }
+          if (trimmedKey) {
+            nextApiKey = trimmedKey;
+          }
+        }
+
+        const reqProvider =
+          typeof body?.provider === "string" && body.provider.trim()
+            ? body.provider.trim().toLowerCase()
+            : mgr.provider || presetObj?.provider || DEFAULT_PROVIDER;
+        if (rawPreset === "grok" && reqProvider !== PROVIDER_PRESETS.grok.provider) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: 'Grok requires the "codex" protocol' }));
+          return;
+        }
+        if (!isKnownProvider(reqProvider) || (reqProvider === "grok" && rawPreset !== "grok")) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: `unsupported provider "${reqProvider}"`,
+            }),
+          );
+          return;
+        }
+
+        const hasUpstreamField = body?.upstream !== undefined;
+        const rawUpstream = hasUpstreamField
+          ? typeof body.upstream === "string"
+            ? body.upstream.trim()
+            : ""
+          : mgr.upstream || presetObj?.upstream || "";
+        let normalizedUpstream = null;
+        if (rawUpstream) {
+          try {
+            normalizedUpstream = validateByokUpstreamUrl(rawUpstream, {
+              allowPrivateUpstream,
+            });
+          } catch (err) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: err?.message || 'invalid "upstream" URL',
+              }),
+            );
+            return;
+          }
+        }
+
+        let nextByokPricing = mgr.byokPricing || null;
+        if (body?.byokPricing !== undefined) {
+          if (body.byokPricing === null) {
+            nextByokPricing = null;
+          } else {
+            try {
+              nextByokPricing = validateByokPricing(body.byokPricing, "byokPricing");
+            } catch (err) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err?.message || 'invalid "byokPricing"',
+                }),
+              );
+              return;
+            }
+          }
+        }
+
+        const hasQuotaUrlField = body?.quotaUrl !== undefined;
+        const rawQuotaUrl = hasQuotaUrlField
+          ? typeof body.quotaUrl === "string"
+            ? body.quotaUrl.trim()
+            : ""
+          : mgr.quotaUrl || "";
+        let normalizedQuotaUrl = null;
+        if (rawQuotaUrl) {
+          if (rawQuotaUrl.length > 512 || /[\r\n]/.test(rawQuotaUrl)) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'invalid "quotaUrl"' }));
+            return;
+          }
+          let parsedQuota;
+          try {
+            parsedQuota = new URL(rawQuotaUrl);
+          } catch {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ ok: false, error: 'invalid "quotaUrl"' }));
+            return;
+          }
+          if (
+            parsedQuota.protocol !== "https:" ||
+            parsedQuota.username ||
+            parsedQuota.password ||
+            forbiddenForwardReason(parsedQuota.hostname)
+          ) {
+            res.writeHead(400, { "Content-Type": "application/json" });
+            res.end(
+              JSON.stringify({
+                ok: false,
+                error: '"quotaUrl" must be a public https:// URL',
+              }),
+            );
+            return;
+          }
+          normalizedQuotaUrl = parsedQuota.toString();
+        }
+
+        const rawAuthMode =
+          typeof body?.authMode === "string" && body.authMode.trim()
+            ? body.authMode.trim().toLowerCase()
+            : mgr.authMode || presetObj?.authMode || (reqProvider === "codex" ? "bearer" : "x-api-key");
+        if (rawAuthMode !== "x-api-key" && rawAuthMode !== "bearer") {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: '"authMode" must be "x-api-key" or "bearer"',
+            }),
+          );
+          return;
+        }
+
+        const hasDefaultModelField = body?.defaultModel !== undefined;
+        const rawDefaultModel = hasDefaultModelField
+          ? typeof body.defaultModel === "string"
+            ? body.defaultModel.trim()
+            : ""
+          : mgr.defaultModel || "";
+        if (rawDefaultModel && !/^[a-zA-Z0-9._:/-]{1,128}$/.test(rawDefaultModel)) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: 'invalid "defaultModel"' }));
+          return;
+        }
+
+        let normalizedModelMap =
+          mgr.modelMap && typeof mgr.modelMap === "object"
+            ? { ...mgr.modelMap }
+            : null;
+        if (body?.modelMap !== undefined) {
+          if (body.modelMap === null) {
+            normalizedModelMap = null;
+          } else {
+            if (typeof body.modelMap !== "object" || Array.isArray(body.modelMap)) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: '"modelMap" must be an object' }));
+              return;
+            }
+            const entries = Object.entries(body.modelMap);
+            if (entries.length > 64) {
+              res.writeHead(400, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ ok: false, error: '"modelMap" has too many entries' }));
+              return;
+            }
+            const cleanMap = {};
+            for (const [k, v] of entries) {
+              if (
+                k === "__proto__" ||
+                k === "constructor" ||
+                k === "prototype" ||
+                !/^[a-zA-Z0-9._:/*-]{1,128}$/.test(k) ||
+                typeof v !== "string" ||
+                !/^[a-zA-Z0-9._:/-]{1,128}$/.test(v.trim())
+              ) {
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(
+                  JSON.stringify({ ok: false, error: `invalid "modelMap" entry "${k}"` }),
+                );
+                return;
+              }
+              cleanMap[k] = v.trim();
+            }
+            normalizedModelMap = Object.keys(cleanMap).length > 0 ? cleanMap : null;
+          }
+        } else if (typeof body?.mapAllModels === "boolean") {
+          const nextMap = normalizedModelMap ? { ...normalizedModelMap } : {};
+          if (body.mapAllModels && rawDefaultModel) {
+            nextMap["*"] = rawDefaultModel;
+          } else {
+            delete nextMap["*"];
+          }
+          normalizedModelMap = Object.keys(nextMap).length > 0 ? nextMap : null;
+        } else if (
+          hasDefaultModelField &&
+          normalizedModelMap &&
+          Object.hasOwn(normalizedModelMap, "*") &&
+          normalizedModelMap["*"] === (mgr.defaultModel || "")
+        ) {
+          const nextMap = { ...normalizedModelMap };
+          if (rawDefaultModel) nextMap["*"] = rawDefaultModel;
+          else delete nextMap["*"];
+          normalizedModelMap = Object.keys(nextMap).length > 0 ? nextMap : null;
+        }
+
+        const nextPriority =
+          body?.priority !== undefined
+            ? Number.isInteger(body.priority)
+              ? body.priority
+              : parseInt(body.priority, 10) || 0
+            : mgr.priority || 0;
+
+        const nextLabel =
+          body?.upstreamLabel !== undefined
+            ? typeof body.upstreamLabel === "string" && body.upstreamLabel.trim()
+              ? body.upstreamLabel.trim().replace(/[\r\n\x00-\x1f\x7f]+/g, " ").slice(0, 40)
+              : null
+            : presetObj?.label || mgr.upstreamLabel || null;
+        const persistsAuthMode =
+          rawAuthMode !== (reqProvider === "codex" ? "bearer" : "x-api-key") ||
+          Boolean(normalizedUpstream);
+
+        const applyEditedFields = (target) => {
+          target.name = nextName;
+          target.provider = reqProvider;
+          target.priority = nextPriority;
+          if (presetObj) target.preset = presetObj.id;
+          else delete target.preset;
+          if (normalizedUpstream) target.upstream = normalizedUpstream;
+          else delete target.upstream;
+          if (nextLabel) target.upstreamLabel = nextLabel;
+          else delete target.upstreamLabel;
+          if (persistsAuthMode) target.authMode = rawAuthMode;
+          else delete target.authMode;
+          if (rawDefaultModel) target.defaultModel = rawDefaultModel;
+          else delete target.defaultModel;
+          if (normalizedModelMap) target.modelMap = normalizedModelMap;
+          else delete target.modelMap;
+          if (normalizedQuotaUrl) target.quotaUrl = normalizedQuotaUrl;
+          else delete target.quotaUrl;
+          if (allowPrivateUpstream) target.allowPrivateUpstream = true;
+          else delete target.allowPrivateUpstream;
+          if (nextByokPricing) target.byokPricing = nextByokPricing;
+          else delete target.byokPricing;
+        };
+
+        await atomicConfigUpdate((disk) => {
+          const dAcct = (disk.accounts || []).find(
+            (a) =>
+              (mgr.id && a.id === mgr.id) ||
+              sameIdentity(a, mgr) ||
+              a.name === oldName,
+          );
+          if (!dAcct) return;
+          applyEditedFields(dAcct);
+          if (nextApiKey) {
+            dAcct.apiKey = nextApiKey;
+            delete dAcct.credential;
+          } else if (
+            !dAcct.apiKey &&
+            !dAcct.credential &&
+            presetObj &&
+            presetObj.requiresApiKey === false &&
+            allowPrivateUpstream
+          ) {
+            dAcct.apiKey = "local-no-key";
+          }
+        });
+
+        // Mirror the edit onto the live manager/config pair before reload so
+        // syncAccountsFromDisk pairs the renamed account instead of seeing a
+        // remove+add, and protocol/field edits apply even without a full restart.
+        const cAcct = (config.accounts || []).find(
+          (a) =>
+            (mgr.id && a.id === mgr.id) ||
+            sameIdentity(a, mgr) ||
+            a.name === oldName,
+        );
+        if (cAcct) applyEditedFields(cAcct);
+        applyEditedFields(mgr);
+        mgr.preset = presetObj ? presetObj.id : null;
+        mgr.upstream = normalizedUpstream || null;
+        mgr.upstreamLabel = nextLabel || null;
+        mgr.authMode = persistsAuthMode ? rawAuthMode : null;
+        mgr.defaultModel = rawDefaultModel || null;
+        mgr.modelMap = normalizedModelMap || null;
+        mgr.quotaUrl = normalizedQuotaUrl || null;
+        mgr.allowPrivateUpstream = allowPrivateUpstream ? true : null;
+        mgr.byokPricing = nextByokPricing || null;
+        if (nextApiKey) {
+          mgr.type = "apikey";
+          mgr.credential = nextApiKey;
+          mgr.refreshToken = null;
+          mgr.expiresAt = null;
+        }
+
+        if (hooks.reload) await hooks.reload();
+        const liveIdx = resolveAccountPin(accountManager, mgr.id || nextName);
+        if (liveIdx != null) {
+          const liveAcct = accountManager.accounts[liveIdx];
+          if (nextApiKey || hasUpstreamField || hasDefaultModelField) {
+            liveAcct.lastError = null;
+            liveAcct.unavailable = null;
+            if (!liveAcct.disabled) liveAcct.status = "active";
+          }
+          if (hasBackendQuota(liveAcct)) {
+            fetchBackendQuota(liveAcct)
+              .then((bq) => {
+                if (bq && !bq.error) accountManager.applyBackendQuota(liveAcct.index, bq);
+              })
+              .catch(() => {});
+          }
+        }
+        console.log(
+          `[AgentLB] Updated API key account "${nextName}" (provider=${reqProvider}${normalizedUpstream ? `, upstream=${normalizedUpstream}` : ""}, web control)`,
+        );
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            account: nextName,
+            oldName,
+            id: mgr.id || null,
+            type: "api",
+            provider: reqProvider,
+            preset: presetObj ? presetObj.id : null,
+            defaultModel: rawDefaultModel || null,
+            upstream: normalizedUpstream || null,
+            quotaUrl: normalizedQuotaUrl || null,
+          }),
+        );
+        return;
+      }
+
       // OAuth Flow: Start
       if (
         req.method === "GET" &&
@@ -6636,6 +7085,7 @@ export function createProxyRequestListener({
   analyticsStore = null,
   hostResolver: injectedHostResolver = null,
 }) {
+  const providerModelCatalog = hooks.providerModels || null;
   const fairShare =
     injectedFairShare ||
     new FairShareController({
@@ -7416,19 +7866,42 @@ export function createProxyRequestListener({
         (model.startsWith("gpt-") ||
           model.startsWith("o1") ||
           model.startsWith("o3") ||
+          model.startsWith("o4") ||
           model.startsWith("codex"));
       const hasGrokAccount =
         isGrokModel(model) &&
         accountManager.accounts.some(
           (a) => !a.disabled && providerOf(a) === "grok",
         );
+      let catalogModelOwners = [];
+      if (
+        typeof model === "string" &&
+        model &&
+        !isClaudeModel &&
+        !isOpenAIModel &&
+        !isGrokModel(model) &&
+        !isAgyModelName(model) &&
+        !isMuseModelName(model) &&
+        providerModelCatalog
+      ) {
+        catalogModelOwners = providerModelCatalog.accountsForModel?.(model) || [];
+        if (catalogModelOwners.length === 0 && providerModelCatalog.refreshByokForModel) {
+          catalogModelOwners = await providerModelCatalog.refreshByokForModel(model);
+        }
+      }
+      const catalogOwnerProvider =
+        catalogModelOwners.length > 0
+          ? catalogModelOwners.some((a) => providerOf(a) === requestProvider)
+            ? requestProvider
+            : providerOf(catalogModelOwners[0])
+          : null;
       const targetProvider = hasGrokAccount
         ? "grok"
         : isClaudeModel
           ? "anthropic"
           : isOpenAIModel
             ? "codex"
-            : requestProvider;
+            : catalogOwnerProvider || requestProvider;
 
       const project =
         usageDimensions.find((d) => d.name === "project")?.key || null;
@@ -7470,12 +7943,30 @@ export function createProxyRequestListener({
           (sessionId && hooks.sessionTitles?.get?.(sessionId)) || null,
       };
 
-      const effectivePolicy = resolveEffectivePolicy({
+      let effectivePolicy = resolveEffectivePolicy({
         clientEntry: entry,
         model,
         provider: targetProvider,
         config,
       });
+      if (catalogModelOwners.length > 0) {
+        const ownerKeys = catalogModelOwners.map((a) => a.id || a.name);
+        if (!Array.isArray(effectivePolicy.accountPool) || effectivePolicy.accountPool.length === 0) {
+          effectivePolicy = { ...effectivePolicy, accountPool: ownerKeys };
+        } else {
+          const allowedSet = new Set(effectivePolicy.accountPool.map((x) => String(x).toLowerCase()));
+          const intersected = catalogModelOwners
+            .filter(
+              (a) =>
+                (a.id && allowedSet.has(String(a.id).toLowerCase())) ||
+                allowedSet.has(String(a.name).toLowerCase()),
+            )
+            .map((a) => a.id || a.name);
+          if (intersected.length > 0) {
+            effectivePolicy = { ...effectivePolicy, accountPool: intersected };
+          }
+        }
+      }
       const resolvedFallbackPolicy = effectivePolicy.fallbackPolicy;
 
       const ctx = {
@@ -7497,6 +7988,7 @@ export function createProxyRequestListener({
         requestedModel: model,
         fallbackPolicy: resolvedFallbackPolicy,
         effectivePolicy,
+        providerModels: providerModelCatalog,
         blockedModels: Array.isArray(config?.blockedModels) ? config.blockedModels : [],
         clientEntry: req.tcClientEntry,
         clientUsage,
@@ -8604,9 +9096,15 @@ export async function forwardRequest(
   const requestProvider =
     ctx.requestProvider || ctx.provider || DEFAULT_PROVIDER;
   const servingProvider = providerOf(account);
+  const isResponsesPath = /^\/(?:backend-api\/codex\/responses|v1\/responses)(?:\/|\?|$)/.test(
+    req.url || "",
+  );
+  const dualProtocolResponses =
+    isResponsesPath && isDualProtocolGatewayAccount(account);
   const isCrossProvider =
     servingProvider !== requestProvider &&
-    !(requestProvider === "codex" && servingProvider === "grok");
+    !(requestProvider === "codex" && servingProvider === "grok") &&
+    !dualProtocolResponses;
 
   // For Anthropic OAuth accounts, ensure Claude Code headers are set so Anthropic accepts the request
   if (servingProvider === "anthropic" && account.type === "oauth") {
@@ -8627,7 +9125,14 @@ export async function forwardRequest(
     headers["anthropic-version"] ??= "2023-06-01";
   }
 
-  const upstreamPath = isGrokAccount(account)
+  const rewriteCodexResponsesPath =
+    isGrokAccount(account) ||
+    dualProtocolResponses ||
+    (isResponsesPath &&
+      isApiKeyAccount(account) &&
+      servingProvider === "codex" &&
+      !(upstreamFor(account, upstream) || "").includes("chatgpt.com"));
+  const upstreamPath = rewriteCodexResponsesPath
     ? req.url.replace(/^\/backend-api\/codex\/responses(?=\/|\?|$)/, "/v1/responses")
     : req.url;
   let upstreamUrl = `${upstreamFor(account, upstream)}${upstreamPath}`;
@@ -8639,6 +9144,18 @@ export async function forwardRequest(
   const rawInput = baseEnvelope.parsed ?? sendBody;
   const isChatCompletions = (req.url || "").startsWith("/v1/chat/completions");
   const chainTargetModel = selection.failoverHop?.targetModel || null;
+  const reqSourceModel = ctx.requestedModel || ctx.model;
+  const nativeAccountModel = Boolean(
+    reqSourceModel &&
+      (account.defaultModel === reqSourceModel ||
+        ctx.providerModels?.accountHasModel?.(account, reqSourceModel)),
+  );
+  const hasExplicitPolicyRule = (targetProv) =>
+    Boolean(
+      ctx.fallbackPolicy?.rules?.some(
+        (r) => r.fromModel === reqSourceModel && r.toProvider === targetProv,
+      ),
+    );
   if (
     servingProvider === "codex" &&
     !ctx.capacityFallbackModel &&
@@ -8738,19 +9255,22 @@ export async function forwardRequest(
             ? isGrokModel(sourceModel)
               ? sourceModel
               : account.defaultModel || PROVIDER_PRESETS.grok.defaultModel
-            : substitutedModel(ctx.fallbackPolicy, sourceModel, "codex"));
+            : nativeAccountModel && !hasExplicitPolicyRule("codex")
+              ? sourceModel
+              : substitutedModel(ctx.fallbackPolicy, sourceModel, "codex"));
         sendBody = translateAnthropicToOpenAI(rawInput, translatedModel);
         headers["content-type"] = "application/json";
       }
     } else if (requestProvider === "codex" && servingProvider === "anthropic") {
       upstreamUrl = `${upstreamFor(account, upstream)}/v1/messages`;
+      const sourceModel = ctx.requestedModel || ctx.model;
       sendBody = translateOpenAIToAnthropic(
         rawInput,
-        ctx.capacityFallbackModel || chainTargetModel || substitutedModel(
-          ctx.fallbackPolicy,
-          ctx.requestedModel || ctx.model,
-          "anthropic",
-        ),
+        ctx.capacityFallbackModel ||
+          chainTargetModel ||
+          (nativeAccountModel && !hasExplicitPolicyRule("anthropic")
+            ? sourceModel
+            : substitutedModel(ctx.fallbackPolicy, sourceModel, "anthropic")),
       );
       headers["content-type"] = "application/json";
     }
@@ -8773,7 +9293,10 @@ export async function forwardRequest(
     account,
     effectiveUrl,
     effectiveContentType,
-    { capacityFallbackModel: ctx.capacityFallbackModel || chainTargetModel },
+    {
+      capacityFallbackModel: ctx.capacityFallbackModel || chainTargetModel,
+      preserveNativeModel: nativeAccountModel,
+    },
   );
   sendBody = rewritten.body;
 

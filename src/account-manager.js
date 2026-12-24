@@ -5296,6 +5296,7 @@ export class AccountManager {
           upstreamLabel: a.upstreamLabel || null,
           authMode: a.authMode || null,
           defaultModel: a.defaultModel || null,
+          modelMap: a.modelMap || null,
           quotaUrl: a.quotaUrl || null,
           preset: a.preset || null,
           allowPrivateUpstream: Boolean(a.allowPrivateUpstream),

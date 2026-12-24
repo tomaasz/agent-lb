@@ -1,5 +1,5 @@
 /* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, selectTab:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
-/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
+/* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, openEditApiKeyModal, doSaveEditApiKey, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
   var dashboardHooks = dashboardHooks || {};
   ['logout', 'authed', 'visibility', 'tabChange', 'bulkSelection', 'langChange', 'accountsUpdated', 'museUpdated', 'agyVisibility'].forEach(function (k) {
@@ -226,6 +226,7 @@
     'modalAgyLogin',
     'modalAddClientKey',
     'modalBulkConfirm',
+    'modalEditApiKey',
   ];
   var FOCUSABLE_SELECTOR = 'a[href], area[href], button:not([disabled]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), summary, [tabindex]:not([tabindex="-1"]):not([hidden])';
   var openModalStack = [];
@@ -625,7 +626,7 @@
   function isQuickAccountTestRunning(name) {
     return Boolean(name && quickTestTokens[name]);
   }
-  function runQuickAccountTest(name, provider, btn) {
+  function runQuickAccountTest(name, provider, btn, defaultModelOverride) {
     if (quickTestTokens[name]) return Promise.resolve();
     var generation = typeof pollGeneration !== 'undefined' ? pollGeneration : 0;
     var token = { name: name };
@@ -642,7 +643,9 @@
       btn.appendChild(svgIcon('clock', 'ico-sm'));
       btn.appendChild(document.createTextNode('...'));
     }
-    var model = provider === 'grok' ? '' : (provider === 'codex' ? 'gpt-5.6-sol' : 'claude-haiku-4-5-20251001');
+    var model = (typeof defaultModelOverride === 'string' && defaultModelOverride.trim())
+      ? defaultModelOverride.trim()
+      : (provider === 'grok' ? '' : (provider === 'codex' ? 'gpt-5.6-sol' : 'claude-haiku-4-5-20251001'));
     note('ok', currentLang === 'pl' ? ('Odświeżanie sald i testowanie konta "' + name + '"...') : ('Refreshing quotas and testing account "' + name + '"...'));
 
     function callPost(url, body) {
@@ -1122,6 +1125,204 @@
         btn.disabled = false;
         note('error', 'Błąd dodawania konta: ' + e.message);
       });
+  }
+
+  var editingApiAccountTarget = null;
+
+  function setEditApiKeyVisible(visible) {
+    var inKey = document.getElementById('inEditApiKey');
+    var btnToggle = document.getElementById('btnToggleEditApiKey');
+    if (inKey) inKey.type = visible ? 'text' : 'password';
+    if (btnToggle) {
+      btnToggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
+      btnToggle.textContent = visible ? t('btnToggleEditApiKeyHide') : t('btnToggleEditApiKeyShow');
+    }
+  }
+
+  function resetEditApiKeyModalState() {
+    editingApiAccountTarget = null;
+    var inKey = document.getElementById('inEditApiKey');
+    if (inKey) inKey.value = '';
+    setEditApiKeyVisible(false);
+  }
+
+  function inferEditPreset(acct) {
+    if (!acct) return '';
+    if (acct.preset && (Object.prototype.hasOwnProperty.call(BYOK_UI_PRESETS, acct.preset) || acct.preset === 'grok')) {
+      return acct.preset;
+    }
+    var up = String(acct.upstream || '').toLowerCase();
+    if (up.indexOf('api.miraiapi.com') !== -1) return 'miraiapi';
+    if (up.indexOf('api.mwapi.dev') !== -1) return 'mwapi';
+    if (up.indexOf('api.x.ai') !== -1) return 'grok';
+    return '';
+  }
+
+  function openEditApiKeyModal(acct, triggerEl) {
+    if (!acct) return;
+    resetEditApiKeyModalState();
+    editingApiAccountTarget = {
+      id: acct.id || null,
+      name: acct.name || '',
+    };
+    var presetId = inferEditPreset(acct);
+    var titleEl = document.getElementById('modalEditApiKeyTitle');
+    if (titleEl) {
+      titleEl.textContent = t('modalEditApiKeyTitle') + (acct.name ? (': ' + acct.name) : '');
+    }
+    var nameEl = document.getElementById('inEditApiKeyName');
+    if (nameEl) nameEl.value = acct.name || '';
+    var prioEl = document.getElementById('inEditApiKeyPrio');
+    if (prioEl) prioEl.value = String(acct.priority != null ? acct.priority : 0);
+    var presetEl = document.getElementById('selEditApiKeyPreset');
+    if (presetEl) presetEl.value = presetId;
+    var protoEl = document.getElementById('selEditApiKeyProtocol');
+    if (protoEl) {
+      protoEl.value = (acct.provider === 'codex' || presetId === 'grok') ? 'codex' : 'anthropic';
+      protoEl.disabled = presetId === 'grok';
+    }
+    var defaultModelEl = document.getElementById('inEditApiKeyDefaultModel');
+    if (defaultModelEl) defaultModelEl.value = acct.defaultModel || '';
+    var authModeEl = document.getElementById('selEditApiKeyAuthMode');
+    if (authModeEl) {
+      authModeEl.value = acct.authMode || ((acct.provider === 'codex' || presetId === 'mwapi' || presetId === 'miraiapi' || presetId === 'grok') ? 'bearer' : 'x-api-key');
+    }
+    var upstreamEl = document.getElementById('inEditApiKeyUpstream');
+    if (upstreamEl) upstreamEl.value = acct.upstream || '';
+    var quotaUrlEl = document.getElementById('inEditApiKeyQuotaUrl');
+    if (quotaUrlEl) quotaUrlEl.value = acct.quotaUrl || '';
+    var mapAllEl = document.getElementById('chkEditApiKeyMapAll');
+    if (mapAllEl) {
+      var hasWildcard = Boolean(acct.modelMap && typeof acct.modelMap === 'object' && acct.modelMap['*']);
+      mapAllEl.checked = hasWildcard;
+    }
+    var allowPrivEl = document.getElementById('chkEditApiKeyAllowPrivate');
+    if (allowPrivEl) allowPrivEl.checked = Boolean(acct.allowPrivateUpstream);
+    openModal('modalEditApiKey', triggerEl || null);
+  }
+
+  function applyEditApiKeyPresetSelection(presetId) {
+    var protoEl = document.getElementById('selEditApiKeyProtocol');
+    var upstreamEl = document.getElementById('inEditApiKeyUpstream');
+    var authModeEl = document.getElementById('selEditApiKeyAuthMode');
+    var defaultModelEl = document.getElementById('inEditApiKeyDefaultModel');
+    var quotaUrlEl = document.getElementById('inEditApiKeyQuotaUrl');
+    var allowPrivEl = document.getElementById('chkEditApiKeyAllowPrivate');
+    if (presetId === 'grok') {
+      if (protoEl) {
+        protoEl.value = 'codex';
+        protoEl.disabled = true;
+      }
+      if (upstreamEl && !upstreamEl.value.trim()) upstreamEl.value = 'https://api.x.ai';
+      if (authModeEl) authModeEl.value = 'bearer';
+      if (defaultModelEl && !defaultModelEl.value.trim()) defaultModelEl.value = 'grok-4-1-fast-non-reasoning';
+      if (allowPrivEl) allowPrivEl.checked = false;
+      return;
+    }
+    if (protoEl) protoEl.disabled = false;
+    var preset = presetId && Object.prototype.hasOwnProperty.call(BYOK_UI_PRESETS, presetId) ? BYOK_UI_PRESETS[presetId] : null;
+    if (!preset) return;
+    if (protoEl) protoEl.value = preset.provider;
+    if (upstreamEl) upstreamEl.value = preset.upstream;
+    if (authModeEl) authModeEl.value = preset.authMode;
+    if (defaultModelEl && !defaultModelEl.value.trim()) defaultModelEl.value = preset.defaultModel;
+    if (quotaUrlEl) quotaUrlEl.value = preset.quotaUrl;
+    if (allowPrivEl) allowPrivEl.checked = Boolean(preset.isLocal);
+  }
+
+  function doSaveEditApiKey(btn) {
+    if (!editingApiAccountTarget) return;
+    var nameEl = document.getElementById('inEditApiKeyName');
+    var prioEl = document.getElementById('inEditApiKeyPrio');
+    var keyEl = document.getElementById('inEditApiKey');
+    var presetEl = document.getElementById('selEditApiKeyPreset');
+    var protoEl = document.getElementById('selEditApiKeyProtocol');
+    var defaultModelEl = document.getElementById('inEditApiKeyDefaultModel');
+    var authModeEl = document.getElementById('selEditApiKeyAuthMode');
+    var upstreamEl = document.getElementById('inEditApiKeyUpstream');
+    var quotaUrlEl = document.getElementById('inEditApiKeyQuotaUrl');
+    var mapAllEl = document.getElementById('chkEditApiKeyMapAll');
+    var allowPrivEl = document.getElementById('chkEditApiKeyAllowPrivate');
+
+    var nextName = nameEl ? nameEl.value.trim() : '';
+    if (!nextName) {
+      note('warn', currentLang === 'pl' ? 'Nazwa konta nie może być pusta' : 'Account name cannot be empty');
+      if (nameEl) nameEl.focus();
+      return;
+    }
+    var presetVal = presetEl ? presetEl.value : '';
+    var payload = {
+      account: editingApiAccountTarget.id || editingApiAccountTarget.name,
+      oldName: editingApiAccountTarget.name,
+      name: nextName,
+      priority: prioEl ? (parseInt(prioEl.value.trim(), 10) || 0) : 0,
+      preset: presetVal,
+      provider: presetVal === 'grok' ? 'codex' : ((protoEl && protoEl.value) || 'anthropic'),
+      defaultModel: defaultModelEl ? defaultModelEl.value.trim() : '',
+      authMode: (authModeEl && authModeEl.value) || 'bearer',
+      upstream: upstreamEl ? upstreamEl.value.trim() : '',
+      quotaUrl: quotaUrlEl ? quotaUrlEl.value.trim() : '',
+      mapAllModels: Boolean(mapAllEl && mapAllEl.checked),
+      allowPrivateUpstream: Boolean(allowPrivEl && allowPrivEl.checked),
+    };
+    var newKey = keyEl ? keyEl.value.trim() : '';
+    if (newKey) {
+      payload.apiKey = newKey;
+    }
+
+    if (btn) btn.disabled = true;
+    apiCall('/agent-lb/api/accounts/edit', 'POST', payload)
+      .then(function (res) {
+        if (btn) btn.disabled = false;
+        if (!res) return;
+        if (res.ok) {
+          note('ok', t('editApiKeySaved', { name: res.account || nextName }));
+          closeModal('modalEditApiKey');
+          poll();
+        } else {
+          note('error', t('editApiKeyErr', { error: res.error || (currentLang === 'pl' ? 'nieznany błąd' : 'unknown error') }));
+        }
+      })
+      .catch(function (e) {
+        if (btn) btn.disabled = false;
+        note('error', t('editApiKeyErr', { error: (e && e.message) || 'error' }));
+      });
+  }
+
+  registerModalDismissHandler('modalEditApiKey', function () {
+    resetEditApiKeyModalState();
+  });
+
+  var selEditApiKeyPresetEl = document.getElementById('selEditApiKeyPreset');
+  if (selEditApiKeyPresetEl) {
+    selEditApiKeyPresetEl.addEventListener('change', function () {
+      applyEditApiKeyPresetSelection(selEditApiKeyPresetEl.value);
+    });
+  }
+  var btnToggleEditApiKeyEl = document.getElementById('btnToggleEditApiKey');
+  if (btnToggleEditApiKeyEl) {
+    btnToggleEditApiKeyEl.addEventListener('click', function () {
+      var inKey = document.getElementById('inEditApiKey');
+      setEditApiKeyVisible(Boolean(inKey && inKey.type === 'password'));
+    });
+  }
+  var btnSubmitEditApiKeyEl = document.getElementById('btnSubmitEditApiKey');
+  if (btnSubmitEditApiKeyEl) {
+    btnSubmitEditApiKeyEl.addEventListener('click', function () {
+      doSaveEditApiKey(btnSubmitEditApiKeyEl);
+    });
+  }
+  var btnCloseEditApiKeyEl = document.getElementById('btnCloseEditApiKey');
+  if (btnCloseEditApiKeyEl) {
+    btnCloseEditApiKeyEl.addEventListener('click', function () {
+      dismissModal('modalEditApiKey');
+    });
+  }
+  var btnCancelEditApiKeyEl = document.getElementById('btnCancelEditApiKey');
+  if (btnCancelEditApiKeyEl) {
+    btnCancelEditApiKeyEl.addEventListener('click', function () {
+      dismissModal('modalEditApiKey');
+    });
   }
 
   function doAddOAuth(btn) {

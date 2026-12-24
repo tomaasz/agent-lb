@@ -2214,6 +2214,96 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
     </div>
   </div>
 
+  <!-- MODAL: EDIT API / MWAPI / MIRAIAPI ACCOUNT -->
+  <div id="modalEditApiKey" class="modal-backdrop is-hidden">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalEditApiKeyTitle" tabindex="-1">
+      <div class="modal-head mb-3">
+        <span class="modal-title"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-edit"></use></svg> <span id="modalEditApiKeyTitle" data-i18n="modalEditApiKeyTitle">Edytuj konto API / BYOK</span></span>
+        <button class="btn btn-sm modal-close" id="btnCloseEditApiKey" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose" title="Zamknij" data-i18n-title="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div class="form-grid">
+        <div class="form-row">
+          <div class="flex-1">
+            <label for="inEditApiKeyName" data-i18n="lblAccountName">Nazwa konta (opcjonalnie)</label>
+            <input id="inEditApiKeyName" type="text" autocomplete="off">
+          </div>
+          <div class="field-prio">
+            <label for="inEditApiKeyPrio" data-i18n="lblPriority">Priorytet</label>
+            <input id="inEditApiKeyPrio" type="number" value="0">
+          </div>
+        </div>
+        <div>
+          <div class="row-between">
+            <label for="inEditApiKey" data-i18n="lblEditApiKeyOptional">Nowy klucz API (zostaw puste, aby zachować obecny)</label>
+            <button class="btn btn-xs" id="btnToggleEditApiKey" type="button" aria-pressed="false" data-i18n="btnToggleEditApiKeyShow">Pokaż</button>
+          </div>
+          <input id="inEditApiKey" type="password" placeholder="sk-..." autocomplete="new-password" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="editApiKeyKeepHint">
+          <span id="editApiKeyKeepHint" class="quick-station-meta" data-i18n="editApiKeyKeepHint">Obecny klucz jest zapisany i ukryty ze względów bezpieczeństwa. Wpisz nowy tylko przy zmianie klucza.</span>
+        </div>
+        <div class="form-row">
+          <div class="flex-1">
+            <label for="selEditApiKeyPreset" data-i18n="lblApiKeyPreset">Preset dostawcy BYOK (opcjonalnie)</label>
+            <select id="selEditApiKeyPreset">
+              <option value="" data-i18n="optPresetNone">Brak (własny / standardowy)</option>
+              <option value="mwapi">MWAPI (api.mwapi.dev)</option>
+              <option value="miraiapi">MiraiAPI (api.miraiapi.com)</option>
+              <option value="openrouter">OpenRouter (openrouter.ai)</option>
+              <option value="deepseek">DeepSeek (api.deepseek.com)</option>
+              <option value="groq">Groq (api.groq.com)</option>
+              <option value="cerebras">Cerebras (api.cerebras.ai)</option>
+              <option value="ollama">Ollama (127.0.0.1:11434 — Local / LAN)</option>
+              <option value="vllm">vLLM (127.0.0.1:8000 — Local / LAN)</option>
+              <option value="lmstudio">LM Studio (127.0.0.1:1234 — Local / LAN)</option>
+              <option value="grok">Grok (xAI — api.x.ai)</option>
+            </select>
+          </div>
+          <div class="flex-1">
+            <label for="selEditApiKeyProtocol" data-i18n="lblApiKeyProtocol">Protokół API</label>
+            <select id="selEditApiKeyProtocol">
+              <option value="anthropic" data-i18n="optProtoAnthropic">Anthropic Compatible (Claude Code)</option>
+              <option value="codex" data-i18n="optProtoOpenai">OpenAI Compatible (Codex / Cline)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="flex-1">
+            <label for="inEditApiKeyDefaultModel" data-i18n="lblApiKeyDefaultModel">Model domyślny / docelowy (opcjonalnie)</label>
+            <input id="inEditApiKeyDefaultModel" type="text" placeholder="np. deepseek-v4.1-flash-1214" class="mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="flex-1">
+            <label for="selEditApiKeyAuthMode" data-i18n="lblApiKeyAuthMode">Nagłówek autoryzacji</label>
+            <select id="selEditApiKeyAuthMode">
+              <option value="x-api-key">x-api-key (Anthropic)</option>
+              <option value="bearer">Authorization: Bearer (ANTHROPIC_AUTH_TOKEN / OpenAI)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="flex-1">
+            <label for="inEditApiKeyUpstream" data-i18n="lblApiKeyUpstream">Base URL (opcjonalnie)</label>
+            <input id="inEditApiKeyUpstream" type="url" placeholder="https://api.miraiapi.com" class="mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="flex-1">
+            <label for="inEditApiKeyQuotaUrl" data-i18n="lblApiKeyQuotaUrl">Portal limitów / Usage URL (opcjonalnie)</label>
+            <input id="inEditApiKeyQuotaUrl" type="url" placeholder="https://miraiapi.com/usage/" class="mono" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+        </div>
+        <label class="quick-check-label" for="chkEditApiKeyMapAll">
+          <input type="checkbox" id="chkEditApiKeyMapAll">
+          <span data-i18n="lblApiKeyMapAll">Mapuj wszystkie modele na model docelowy (modelMap: *)</span>
+        </label>
+        <label class="quick-check-label" for="chkEditApiKeyAllowPrivate">
+          <input type="checkbox" id="chkEditApiKeyAllowPrivate">
+          <span data-i18n="lblApiKeyAllowPrivate">Zezwól na lokalny / LAN adres upstream (Ollama / vLLM / LM Studio)</span>
+        </label>
+        <div class="row-wrap mt-2">
+          <button class="btn btn-accent" id="btnSubmitEditApiKey" type="button" data-i18n="btnSaveEditApiKey">Zapisz zmiany</button>
+          <button class="btn" id="btnCancelEditApiKey" type="button" data-i18n="btnCancelEditApiKey">Anuluj</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 </main>
 <script>/*__DASHBOARD_SCRIPT__*/</script>
 </body>

@@ -196,7 +196,7 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
 }
 
 
-function Set-GrokStationConfig([string]$Url) {
+function Set-GrokStationConfig([string]$Url, [string]$StationKey = '') {
 	$grokHome = Join-Path $env:USERPROFILE '.grok'
 	$cfg = Join-Path $grokHome 'config.toml'
 	$auth = Join-Path $grokHome 'auth.json'
@@ -241,6 +241,36 @@ function Set-GrokStationConfig([string]$Url) {
 	[void]$lines.Add('env_key = "AGENT_LB_API_KEY"')
 	[void]$lines.Add('api_backend = "chat_completions"')
 	[void]$lines.Add('name = "AgentLB"')
+	if ($StationKey) {
+		try {
+			$gmResp = Invoke-RestMethod -Uri "$Url/v1/models" -Headers @{ 'x-api-key' = $StationKey; 'Authorization' = "Bearer $StationKey" } -MaximumRedirection 0 -TimeoutSec 8
+			if ($gmResp -and $gmResp.data) {
+				$seenIds = @{ 'agentlb-grok' = $true }
+				$count = 0
+				foreach ($gm in $gmResp.data) {
+					if ($count -ge 150) { break }
+					$count++
+					$gid = if ($gm.id) { ([string]$gm.id).Trim() } else { '' }
+					if ((-not $gid) -or $seenIds.ContainsKey($gid) -or ($gid -notmatch '^[A-Za-z0-9._:/-]{1,100}$')) { continue }
+					if ($gid -match '(?i)^grok(?:-|$)') { continue }
+					$escId = [regex]::Escape($gid)
+					if ([regex]::IsMatch($rest, '(?m)^\s*\[model\.(?:"' + $escId + '"|' + $escId + ')\]\s*$')) { continue }
+					$seenIds[$gid] = $true
+					$gName = if ($gm.name) { [string]$gm.name } else { $gid }
+					$safeName = ([regex]::Replace($gName, '["\\\r\n\x00-\x1f\x7f]+', ' ')).Trim()
+					if ($safeName.Length -gt 80) { $safeName = $safeName.Substring(0, 80) }
+					if (-not $safeName) { $safeName = $gid }
+					[void]$lines.Add('')
+					[void]$lines.Add('[model."' + $gid + '"]')
+					[void]$lines.Add('model = "' + $gid + '"')
+					[void]$lines.Add('base_url = "' + $base + '"')
+					[void]$lines.Add('env_key = "AGENT_LB_API_KEY"')
+					[void]$lines.Add('api_backend = "chat_completions"')
+					[void]$lines.Add('name = "AgentLB (' + $safeName + ')"')
+				}
+			}
+		} catch {}
+	}
 	[void]$lines.Add('# <<< agentlb-grok <<<')
 	[void]$lines.Add('')
 	$block = ($lines -join "`n")
@@ -872,7 +902,7 @@ if ((Get-Command opencode -ErrorAction SilentlyContinue) -or (Test-Path $ocConfi
 			$mResp = Invoke-RestMethod -Uri "$Url/v1/models" -Headers @{ 'x-api-key' = $Key; 'Authorization' = "Bearer $Key" } -MaximumRedirection 0 -TimeoutSec 8
 			if ($mResp -and $mResp.data) {
 				foreach ($m in $mResp.data) {
-					if ($m.id -and ($m.id -match '^[A-Za-z0-9._:-]{1,100}$') -and (-not $ocModels.Contains($m.id))) {
+					if ($m.id -and ($m.id -match '^[A-Za-z0-9._:/-]{1,100}$') -and (-not $ocModels.Contains($m.id))) {
 						$ocModels[$m.id] = @{ name = $(if ($m.name) { $m.name } else { $m.id }) }
 					}
 				}
@@ -1102,7 +1132,7 @@ if ((Get-Command t3 -ErrorAction SilentlyContinue) -or (Test-Path $t3Home)) {
 	}
 }
 
-Set-GrokStationConfig $Url
+Set-GrokStationConfig $Url $Key
 
 # Sprzątanie przestarzałych elementów ze starszych wersji instalatora (claude-lb)
 $cleanedLegacy = @()

@@ -1,4 +1,4 @@
-/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doTestFleet:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
+/* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doTestFleet:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, openEditApiKeyModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
 /* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker, captureListUiState, restoreListUiState, isPoolAccountAuthOrBlocked, isPoolAccountLimit100, computeProviderSubtabStats, isMuseTabVisible, selectProviderSubTab, syncProviderSubTabs, isAccountsFilterActive, applyAccountsFilters */
   function stampFocusId(node, id) {
     if (node && typeof node.setAttribute === 'function' && id) {
@@ -777,7 +777,7 @@
     }
     btnQuickTest.addEventListener('click', function (e) {
       e.stopPropagation();
-      runQuickAccountTest(a.name, (a.preset === 'grok' ? 'grok' : prov), btnQuickTest);
+      runQuickAccountTest(a.name, (a.preset === 'grok' ? 'grok' : prov), btnQuickTest, a.defaultModel || '');
     });
     acts.appendChild(btnQuickTest);
 
@@ -796,6 +796,21 @@
     var isAdminCard = typeof dashboardRole === 'undefined' || dashboardRole === 'admin';
     var moreBody = el('div', 'card-more-body');
     if (typeof moreBody.setAttribute === 'function') moreBody.setAttribute('role', 'menu');
+
+    if (isApiKeyHeader && !isViewerCard && isAdminCard && typeof openEditApiKeyModal === 'function') {
+      var btnEditApi = el('button', 'btn btn-xs');
+      btnEditApi.type = 'button';
+      stampFocusId(btnEditApi, focusPrefix + ':edit');
+      btnEditApi.appendChild(svgIcon('edit', 'ico-sm'));
+      btnEditApi.appendChild(document.createTextNode(t('btnEditAccount')));
+      btnEditApi.title = t('btnEditAccountTitle');
+      btnEditApi.setAttribute('aria-label', t('btnEditAccountTitle') + ': ' + (a.name || ''));
+      btnEditApi.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openEditApiKeyModal(a, btnEditApi);
+      });
+      acts.appendChild(btnEditApi);
+    }
 
     if (a.type === 'oauth' && !isViewerCard && isAdminCard) {
       var isErr = a.status === 'error' || a.unavailable === 'error' || isPoolAccountAuthOrBlocked(a);

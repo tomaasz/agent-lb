@@ -42,7 +42,12 @@ test('setup hardening', async t => {
   const statusServer = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     if (req.url === '/v1/models') {
-      res.end(JSON.stringify({ data: [{ id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash High' }] }));
+      res.end(JSON.stringify({
+        data: [
+          { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash High' },
+          { id: 'deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash 1214' },
+        ],
+      }));
       return;
     }
     res.end('{}');
@@ -300,6 +305,12 @@ test('setup hardening', async t => {
           assert.equal((toml.match(/# >>> agentlb-grok >>>/g) || []).length, 1);
           assert.match(toml, /\[model\."agentlb-grok"\]/);
           assert.match(toml, /model = "grok-4\.7"/);
+          assert.match(toml, /\[model\."deepseek-v4\.1-flash-1214"\]/);
+          assert.match(toml, /model = "deepseek-v4\.1-flash-1214"/);
+          const parsedGrok = parseToml(cfg);
+          assert.equal(parsedGrok.model['deepseek-v4.1-flash-1214'].base_url, `${proxyUrl}/v1`);
+          assert.equal(parsedGrok.model['deepseek-v4.1-flash-1214'].env_key, 'AGENT_LB_API_KEY');
+          assert.equal(parsedGrok.model['deepseek-v4.1-flash-1214'].api_backend, 'chat_completions');
           assert.ok(toml.includes(`base_url = "${proxyUrl}/v1"`));
           assert.match(toml, /env_key = "AGENT_LB_API_KEY"/);
           assert.match(toml, /api_backend = "chat_completions"/);

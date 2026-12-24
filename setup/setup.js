@@ -588,7 +588,7 @@ function fetchRemoteModels(urlStr, key) {
             if (!Array.isArray(data?.data)) return resolve([]);
             resolve(
               data.data
-                .filter((m) => m && typeof m.id === "string" && /^[A-Za-z0-9._:-]{1,100}$/.test(m.id))
+                .filter((m) => m && typeof m.id === "string" && /^[A-Za-z0-9._:/-]{1,100}$/.test(m.id))
                 .slice(0, 150)
                 .map((m) => ({ id: m.id, name: typeof m.name === "string" && m.name ? m.name : m.id })),
             );
@@ -1359,7 +1359,13 @@ function grokModelsDefault(text) {
   return null;
 }
 
-function grokBlock(url, withDefault) {
+function grokHasUserModelEntry(text, id) {
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^\\s*\\[model\\.(?:"${escaped}"|${escaped})\\]\\s*$`, "m");
+  return re.test(String(text || ""));
+}
+
+function grokBlock(url, withDefault, remoteModels = [], existingToml = "") {
   const base = `${String(url).replace(/\/+$/, "")}/v1`;
   if (/["\\\r\n]/.test(base)) {
     throw new Error("adres stacji zawiera znak, którego nie wpiszę do konfiguracji Grok");
@@ -1375,30 +1381,51 @@ function grokBlock(url, withDefault) {
     'env_key = "AGENT_LB_API_KEY"',
     'api_backend = "chat_completions"',
     'name = "AgentLB"',
-    GROK_BLOCK_END,
-    "",
   );
+  const seen = new Set(["agentlb-grok"]);
+  for (const item of Array.isArray(remoteModels) ? remoteModels : []) {
+    const id = item && typeof item.id === "string" ? item.id.trim() : "";
+    if (!id || seen.has(id) || !/^[A-Za-z0-9._:/-]{1,100}$/.test(id)) continue;
+    if (/^grok(?:-|$)/i.test(id)) continue;
+    if (grokHasUserModelEntry(existingToml, id)) continue;
+    seen.add(id);
+    const safeName =
+      String(item.name || id)
+        .replace(/["\\\r\n\x00-\x1f\x7f]+/g, " ")
+        .trim()
+        .slice(0, 80) || id;
+    lines.push(
+      "",
+      `[model."${id}"]`,
+      `model = "${id}"`,
+      `base_url = "${base}"`,
+      'env_key = "AGENT_LB_API_KEY"',
+      'api_backend = "chat_completions"',
+      `name = "AgentLB (${safeName})"`,
+    );
+  }
+  lines.push(GROK_BLOCK_END, "");
   return lines.join("\n");
 }
 
-function buildGrokToml(original, url, login) {
+function buildGrokToml(original, url, login, remoteModels = []) {
   let rest = stripGrokBlock(original).replace(/^\n+/, "");
   rest = rest.replace(/\n{3,}/g, "\n\n");
   const current = grokModelsDefault(rest);
   const ownDefault = login || (current != null && current !== "agentlb-grok");
   const withDefault = !ownDefault && !/^\s*\[models\]\s*$/m.test(rest);
-  const block = grokBlock(url, withDefault);
+  const block = grokBlock(url, withDefault, remoteModels, rest);
   const body = rest.trim() ? `${rest.replace(/\s*$/, "")}\n\n${block}` : block;
   return { toml: body.endsWith("\n") ? body : `${body}\n`, ownDefault, login };
 }
 
-function configureGrok(urlStr) {
+function configureGrok(urlStr, remoteModels = []) {
   if (!grokPresent()) return false;
   const cfgPath = grokConfigPath();
   try {
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true, mode: 0o700 });
     const original = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
-    const built = buildGrokToml(original, urlStr, grokHasLogin());
+    const built = buildGrokToml(original, urlStr, grokHasLogin(), remoteModels);
     if (built.toml !== original) {
       if (original) backupPath(cfgPath);
       writeTextAtomic(cfgPath, built.toml, 0o600);
@@ -2117,7 +2144,7 @@ async function main() {
   const configuredOpenClaw = configureOpenClaw(targetUrl, apiKey);
   const configuredHermes = configureHermes(targetUrl, apiKey);
   const configuredT3Code = configureT3Code(targetUrl, apiKey);
-  const configuredGrok = configureGrok(targetUrl);
+  const configuredGrok = configureGrok(targetUrl, remoteModels);
   const herdrResult = configureHerdr();
 
   // 10. Sprzątanie przestarzałych plików z wcześniejszych wersji (claude-lb)

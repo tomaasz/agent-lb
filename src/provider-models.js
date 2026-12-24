@@ -311,4 +311,54 @@ export class ProviderModelCatalog {
     }
     return result;
   }
+
+  /**
+   * Whether `account` explicitly owns or advertises `modelId` via `defaultModel`,
+   * configured `models`, an explicit `modelMap` key, or its non-stale `/v1/models` catalog.
+   */
+  accountHasModel(account, modelId, version = observedVersions.codex) {
+    if (!account || account.disabled || typeof modelId !== 'string' || !modelId) return false;
+    if (account.defaultModel === modelId) return true;
+    if (Array.isArray(account.models) && account.models.includes(modelId)) return true;
+    if (account.modelMap && typeof account.modelMap === 'object' && Object.hasOwn(account.modelMap, modelId)) {
+      return true;
+    }
+    const key = identity(account, this.config, version);
+    const entry = this.cache.get(key);
+    if (!entry || entry.fetchedAt === null || this.now() - entry.fetchedAt >= this.maxStaleMs) return false;
+    return entry.models.some(m => m.id === modelId);
+  }
+
+  /**
+   * Enabled accounts that explicitly own or advertise `modelId`.
+   */
+  accountsForModel(modelId, version = observedVersions.codex) {
+    if (typeof modelId !== 'string' || !modelId) return [];
+    return this.accounts().filter(a => !a.disabled && this.accountHasModel(a, modelId, version));
+  }
+
+  /**
+   * One-shot bounded refresh of unfetched custom-upstream API-key accounts when a
+   * non-first-party model ID arrives before `/v1/models` has been queried.
+   */
+  async refreshByokForModel(modelId, version = observedVersions.codex) {
+    const existing = this.accountsForModel(modelId, version);
+    if (existing.length > 0) return existing;
+    const entries = this.entries(version).filter(
+      e => isApiKeyAccount(e.account) && Boolean(e.account.upstream) && e.fetchedAt === null && e.failedAt === null,
+    );
+    const pending = entries.map(entry => this.refresh(entry)).filter(Boolean);
+    let timer;
+    if (pending.length) {
+      try {
+        await Promise.race([Promise.all(pending), new Promise(resolve => {
+          timer = setTimeout(resolve, this.waitMs);
+          timer.unref?.();
+        })]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return this.accountsForModel(modelId, version);
+  }
 }

@@ -622,7 +622,7 @@ function applyCacheControlCoW(draft, url, contentType, subfieldsSet) {
  * @param {object} account
  * @param {string} url
  * @param {string} [contentType='']
- * @param {{ capacityFallbackModel?: string | null }} [opts]
+ * @param {{ capacityFallbackModel?: string | null, preserveNativeModel?: boolean }} [opts]
  * @returns {{ body: Buffer, model: string | null, dirty: boolean }}
  */
 export function rewriteEnvelopeForAccount(
@@ -630,7 +630,7 @@ export function rewriteEnvelopeForAccount(
   account,
   url,
   contentType = '',
-  { capacityFallbackModel = null } = {},
+  { capacityFallbackModel = null, preserveNativeModel = false } = {},
 ) {
   if (!envelope || !envelope.isJson || !envelope.parsed || !account) {
     return {
@@ -721,7 +721,9 @@ export function rewriteEnvelopeForAccount(
     typeof account.modelMap === 'object' &&
     typeof current.model === 'string'
   ) {
-    const mapped = resolveMappedModel(current.model, account.modelMap);
+    const mapped = resolveMappedModel(current.model, account.modelMap, {
+      skipBareWildcard: Boolean(preserveNativeModel),
+    });
     if (mapped !== current.model) {
       ensureDraft().model = mapped;
       dirty = true;

@@ -244,12 +244,31 @@ export function isGrokModel(model) {
 }
 
 /**
+ * Whether an API-key account points at a dual-protocol (Anthropic + OpenAI Responses)
+ * gateway such as MiraiAPI (`api.miraiapi.com`) or MWAPI (`api.mwapi.dev`).
+ */
+export function isDualProtocolGatewayAccount(account) {
+  if (!isApiKeyAccount(account)) return false;
+  if (account?.preset === 'miraiapi' || account?.preset === 'mwapi') return true;
+  if (typeof account?.upstream === 'string' && account.upstream.trim()) {
+    try {
+      const host = new URL(account.upstream).hostname.toLowerCase();
+      return host === 'api.miraiapi.com' || host === 'api.mwapi.dev';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
  * Resolve a model ID through an account's `modelMap`:
  * 1) exact own key match,
  * 2) first matching glob pattern (excluding bare '*'),
- * 3) wildcard '*' fallback.
+ * 3) wildcard '*' fallback (skipped when `skipBareWildcard` is true, e.g. when
+ *    the requested model is already natively advertised by this account).
  */
-export function resolveMappedModel(model, modelMap) {
+export function resolveMappedModel(model, modelMap, { skipBareWildcard = false } = {}) {
   if (typeof model !== 'string' || !model || !modelMap || typeof modelMap !== 'object') {
     return model;
   }
@@ -263,7 +282,7 @@ export function resolveMappedModel(model, modelMap) {
       return target;
     }
   }
-  if (Object.hasOwn(modelMap, '*') && typeof modelMap['*'] === 'string' && modelMap['*']) {
+  if (!skipBareWildcard && Object.hasOwn(modelMap, '*') && typeof modelMap['*'] === 'string' && modelMap['*']) {
     return modelMap['*'];
   }
   return model;
