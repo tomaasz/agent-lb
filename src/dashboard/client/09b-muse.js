@@ -859,36 +859,49 @@ var museFleetModule = (function () {
 
         // Primary row: browser extension actions (or JSON import fallback) + Check limits/GD
         if (extBridgeVersion) {
-          if (acc.hasSession) {
+          if (acc.hasSession || acc.email || acc.hasPassword) {
             var btnExtOpen = el('button', 'btn btn-xs btn-accent muse-admin-only', t('museExtOpenTabBtn'));
             btnExtOpen.type = 'button';
+            btnExtOpen.title = t('museExtOpenTabTitle');
             stampMuseFocusId(btnExtOpen, 'muse:' + acc.name + ':ext-open');
             btnExtOpen.addEventListener('click', function () {
               btnExtOpen.disabled = true;
               btnExtOpen.textContent = t('museExtOpeningTabBtn');
-              apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/export-session', 'POST', {})
+              var needsFreshLogin = !acc.hasSession || acc.state === 'login_required';
+              var sessionPromise = needsFreshLogin
+                ? Promise.resolve({ ok: true, cookies: [], baseUrl: 'https://muse.ai/' })
+                : apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/export-session', 'POST', {});
+              sessionPromise
                 .then(function (r) {
-                  if (!r || !r.ok || !Array.isArray(r.cookies)) {
+                  if (!needsFreshLogin && (!r || !r.ok || !Array.isArray(r.cookies))) {
                     throw new Error((r && r.error) || 'Failed to export Muse session');
                   }
+                  var exportedCookies = (!needsFreshLogin && Array.isArray(r.cookies)) ? r.cookies : [];
                   return callMuseExtension('open_session', {
-                    cookies: r.cookies,
-                    baseUrl: r.baseUrl || 'https://muse.ai/',
+                    accountName: acc.name,
+                    email: acc.email || '',
+                    hasPassword: Boolean(acc.hasPassword),
+                    freshLogin: needsFreshLogin || exportedCookies.length === 0,
+                    cookies: exportedCookies,
+                    baseUrl: (r && r.baseUrl) || 'https://muse.ai/',
                   });
                 })
                 .then(function (opened) {
                   btnExtOpen.disabled = false;
                   btnExtOpen.textContent = t('museExtOpenTabBtn');
                   if (opened && opened.ok) {
-                    notifyMuse(t('museExtOpenedMsg').replace('{name}', acc.name).replace('{count}', String(opened.appliedCount || 0)));
+                    var msg = (opened.freshLogin || opened.autofillStarted)
+                      ? t('museExtOpenedLoginMsg').replace('{name}', acc.name)
+                      : t('museExtOpenedMsg').replace('{name}', acc.name).replace('{count}', String(opened.appliedCount || 0));
+                    notifyMuse(msg);
                   } else {
-                    notifyMuse((opened && opened.error) || 'Failed to open Muse session in browser tab', true);
+                    notifyMuse((opened && opened.error) || 'Failed to open Muse session in private window', true);
                   }
                 })
                 .catch(function (err) {
                   btnExtOpen.disabled = false;
                   btnExtOpen.textContent = t('museExtOpenTabBtn');
-                  notifyMuse((err && err.message) || 'Failed to open Muse session in browser tab', true);
+                  notifyMuse((err && err.message) || 'Failed to open Muse session in private window', true);
                 });
             });
             actions.appendChild(btnExtOpen);

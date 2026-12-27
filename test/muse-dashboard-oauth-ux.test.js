@@ -642,15 +642,19 @@ test("Dashboard extension bridge renders Open in tab & Save from browser buttons
   sandbox.__museFleetModule.loadMuseFleet();
   await flushMicrotasks();
 
-  const btnOpen = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Otwórz w karcie")[0];
+  const btnOpen = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Otwórz prywatnie")[0];
   const btnSave = collectNodes(nodesById.listMuse, (n) => n.tagName === "BUTTON" && n.textContent === "Zapisz z przeglądarki")[0];
-  assert.ok(btnOpen && btnOpen.classList.contains("muse-admin-only"), "expected admin-only Open in tab button");
+  assert.ok(btnOpen && btnOpen.classList.contains("muse-admin-only"), "expected admin-only Open private button");
   assert.ok(btnSave, "expected Save from browser button");
 
   btnOpen.click();
   await flushMicrotasks();
-  assert.equal(postedToBridge.some((m) => m.data.action === "open_session" && m.targetOrigin === "https://agentlb.gotova.pl"), true);
-  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Otwarto jan@gmail.com")), true);
+  const openMsg = postedToBridge.find((m) => m.data.action === "open_session" && m.targetOrigin === "https://agentlb.gotova.pl");
+  assert.ok(openMsg, "expected open_session message to extension bridge");
+  assert.equal(openMsg.data.accountName, "jan@gmail.com");
+  assert.equal(openMsg.data.freshLogin, false);
+  assert.equal(Object.hasOwn(openMsg.data, "password"), false, "plaintext password must never cross postMessage");
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Otwarto jan@gmail.com w oknie prywatnym")), true);
 
   btnSave.click();
   await flushMicrotasks();
@@ -672,7 +676,7 @@ test("Dashboard extension bridge renders Open in tab & Save from browser buttons
   const actionsBox = collectNodes(nodesById.listMuse, (n) => n.classList.contains("muse-card-actions"))[0];
   assert.ok(actionsBox);
   const directBtns = actionsBox.children.filter((c) => c.tagName === "BUTTON").map((c) => c.textContent);
-  assert.deepEqual(directBtns, ["Otwórz w karcie", "Zapisz z przeglądarki", "Sprawdź limity/GD"]);
+  assert.deepEqual(directBtns, ["Otwórz prywatnie", "Zapisz z przeglądarki", "Sprawdź limity/GD"]);
 
   const moreDrawer = actionsBox.children.find((c) => c.tagName === "DETAILS" && c.className === "muse-more-menu");
   assert.ok(moreDrawer, "expected <details class=\"muse-more-menu\"> drawer");

@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.4.0';
+const EXT_VERSION = '2.5.0';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -107,11 +107,51 @@ function normalizeMuseTargetUrl(rawUrl) {
   return 'https://muse.ai/';
 }
 
-async function collectMuseCookies() {
+const ALLOWED_AUTOFILL_HOSTS_RE = /(?:^|\.)(?:muse\.ai|auth\.meta\.com|accountscenter\.meta\.com|meta\.ai)$/i;
+const activeTabAutofills = new Map();
+let lastOpenedMuseSession = null;
+
+async function isIncognitoAllowed() {
+  if (!chrome.extension || typeof chrome.extension.isAllowedIncognitoAccess !== 'function') {
+    return false;
+  }
+  return new Promise((resolve) => {
+    try {
+      chrome.extension.isAllowedIncognitoAccess((allowed) => resolve(Boolean(allowed)));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function resolveCookieStoreIdForTab(tabId, fallbackTab = null) {
+  if (fallbackTab && typeof fallbackTab.cookieStoreId === 'string' && fallbackTab.cookieStoreId) {
+    return fallbackTab.cookieStoreId;
+  }
+  if (!tabId || !chrome.cookies || typeof chrome.cookies.getAllCookieStores !== 'function') {
+    return null;
+  }
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      const stores = await chrome.cookies.getAllCookieStores();
+      if (Array.isArray(stores)) {
+        const hit = stores.find((s) => s && Array.isArray(s.tabIds) && s.tabIds.includes(tabId));
+        if (hit && typeof hit.id === 'string' && hit.id) {
+          return hit.id;
+        }
+      }
+    } catch { /* retry briefly */ }
+    await sleep(80);
+  }
+  return null;
+}
+
+async function collectMuseCookiesFromStore(storeId = null) {
   const all = [];
   const seen = new Set();
   for (const domain of MUSE_DOMAINS) {
-    const list = await chrome.cookies.getAll({ domain });
+    const query = storeId ? { domain, storeId } : { domain };
+    const list = await chrome.cookies.getAll(query);
     for (const c of list) {
       const safeDomain = normalizeAllowedCookieDomain(c.domain);
       if (!safeDomain) continue;
@@ -135,101 +175,377 @@ async function collectMuseCookies() {
   return all;
 }
 
-async function clearExistingMuseCookies() {
+async function findIncognitoMuseStoreInfo() {
+  if (!chrome.cookies || typeof chrome.cookies.getAllCookieStores !== 'function') return null;
+  try {
+    const stores = await chrome.cookies.getAllCookieStores();
+    if (!Array.isArray(stores) || stores.length === 0) return null;
+
+    if (lastOpenedMuseSession?.storeId && lastOpenedMuseSession?.tabId) {
+      const tracked = stores.find(
+        (s) => s && s.id === lastOpenedMuseSession.storeId
+          && Array.isArray(s.tabIds) && s.tabIds.includes(lastOpenedMuseSession.tabId),
+      );
+      if (tracked) {
+        return {
+          storeId: tracked.id,
+          isTrackedFreshSession: Boolean(lastOpenedMuseSession.freshLogin),
+        };
+      }
+    }
+
+    if (chrome.tabs && typeof chrome.tabs.query === 'function') {
+      const allTabs = await chrome.tabs.query({}).catch(() => []);
+      const incognitoMuseTabs = (Array.isArray(allTabs) ? allTabs : []).filter(
+        (t) => t && t.incognito === true && t.id && /^https:\/\/([^/]*\.)?(?:muse\.ai|meta\.com|meta\.ai)\//i.test(String(t.url || '')),
+      );
+      for (const tab of incognitoMuseTabs) {
+        if (typeof tab.cookieStoreId === 'string' && tab.cookieStoreId) {
+          return { storeId: tab.cookieStoreId, isTrackedFreshSession: false };
+        }
+        const hit = stores.find((s) => s && Array.isArray(s.tabIds) && s.tabIds.includes(tab.id));
+        if (hit && typeof hit.id === 'string' && hit.id) {
+          return { storeId: hit.id, isTrackedFreshSession: false };
+        }
+      }
+    }
+  } catch { /* fall back to default store */ }
+  return null;
+}
+
+async function collectMuseCookies(explicitStoreId = null) {
+  if (explicitStoreId) {
+    return collectMuseCookiesFromStore(explicitStoreId);
+  }
+  const incog = await findIncognitoMuseStoreInfo();
+  if (incog?.storeId) {
+    const incogCookies = await collectMuseCookiesFromStore(incog.storeId);
+    const hasMuse = incogCookies.some((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai'));
+    if (hasMuse || incog.isTrackedFreshSession) return incogCookies;
+  }
+  return collectMuseCookiesFromStore(null);
+}
+
+async function clearExistingMuseCookies(storeId = null) {
   for (const domain of MUSE_DOMAINS) {
-    const existing = await chrome.cookies.getAll({ domain });
+    const query = storeId ? { domain, storeId } : { domain };
+    const existing = await chrome.cookies.getAll(query);
     for (const c of existing) {
       const safeDomain = normalizeAllowedCookieDomain(c.domain);
       if (!safeDomain) continue;
       const host = safeDomain.replace(/^\./, '');
       const proto = c.secure ? 'https' : 'http';
       const url = `${proto}://${host}${normalizeCookiePath(c.path)}`;
+      const effStoreId = storeId || c.storeId || null;
       try {
         await chrome.cookies.remove({
           url,
           name: c.name,
-          ...(c.storeId ? { storeId: c.storeId } : {}),
+          ...(effStoreId ? { storeId: effStoreId } : {}),
         });
       } catch { /* best effort */ }
     }
   }
 }
 
-async function applyMuseCookiesAndOpen(rawCookies, rawTargetUrl) {
-  if (!Array.isArray(rawCookies) || rawCookies.length === 0) {
-    throw new Error('Brak cookies w sesji konta Muse.');
+function isAllowedAutofillUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && ALLOWED_AUTOFILL_HOSTS_RE.test(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isMuseAuthOrLoginUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname.toLowerCase();
+    if (host === 'auth.meta.com' || host.endsWith('.auth.meta.com') || host === 'accountscenter.meta.com') {
+      return true;
+    }
+    if (host === 'muse.ai' || host.endsWith('.muse.ai')) {
+      return path.includes('/login') || path.includes('/oidc') || path.includes('/auth') || u.searchParams.has('aymh_complete');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+async function revealAccountPasswordInBg(accountName, conn) {
+  if (!accountName || !conn) return '';
+  try {
+    const rev = await agentLbApiBg(`/accounts/${encodeURIComponent(accountName)}/password/reveal`, 'POST', {}, conn);
+    if (rev && rev.ok && typeof rev.data?.password === 'string' && !CONTROL_CHAR_RE.test(rev.data.password)) {
+      return rev.data.password;
+    }
+  } catch { /* proceed without password */ }
+  return '';
+}
+
+function startTabLoginAutofill({
+  tabId,
+  email,
+  password = '',
+  freshLogin = true,
+  accountName = '',
+  hasPassword = false,
+  conn = null,
+}) {
+  const cleanEmail = typeof email === 'string' && !CONTROL_CHAR_RE.test(email) ? email.trim().toLowerCase().slice(0, 160) : '';
+  let secretPassword = typeof password === 'string' && !CONTROL_CHAR_RE.test(password) ? password : '';
+  if (!tabId || (!cleanEmail && !secretPassword && !hasPassword)) return false;
+  if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return false;
+
+  const prev = activeTabAutofills.get(tabId);
+  if (prev) prev.cancelled = true;
+  const token = { cancelled: false };
+  activeTabAutofills.set(tabId, token);
+
+  (async () => {
+    let emailSubmitted = false;
+    let passwordSubmitted = false;
+    let passwordRevealAttempted = Boolean(secretPassword);
+    let lastClickAt = 0;
+    let deadline = Date.now() + (freshLogin ? 90_000 : 15_000);
+    let redirectedToLogin = freshLogin;
+    try {
+      while (!token.cancelled && Date.now() < deadline) {
+        await sleep(1100);
+        if (token.cancelled) break;
+        let tab;
+        try {
+          tab = await chrome.tabs.get(tabId);
+        } catch {
+          break;
+        }
+        if (!tab) break;
+        const tabUrl = String(tab.url || '');
+        if (!tabUrl || tabUrl === 'about:blank') continue;
+        if (!isAllowedAutofillUrl(tabUrl)) {
+          if (emailSubmitted || passwordSubmitted) break;
+          continue;
+        }
+        if (!redirectedToLogin) {
+          if (!isMuseAuthOrLoginUrl(tabUrl)) {
+            continue;
+          }
+          redirectedToLogin = true;
+          deadline = Date.now() + 90_000;
+        }
+        if (tab.status === 'loading') continue;
+
+        if (!passwordRevealAttempted && hasPassword && accountName && conn) {
+          passwordRevealAttempted = true;
+          secretPassword = await revealAccountPasswordInBg(accountName, conn);
+          if (token.cancelled) break;
+        }
+
+        let res = null;
+        try {
+          const exec = await chrome.scripting.executeScript({
+            target: { tabId },
+            func: inspectAndActOnLoginPage,
+            args: [{
+              email: cleanEmail,
+              password: secretPassword,
+              otpCode: '',
+              emailSubmitted,
+              passwordSubmitted,
+              lastSubmittedOtp: '',
+              canClickButton: (Date.now() - lastClickAt) > 2500,
+            }],
+          });
+          res = exec?.[0]?.result || null;
+        } catch {
+          continue;
+        }
+        if (!res || token.cancelled) continue;
+
+        if (res.status === 'logged_in' || res.status === 'human_gate' || res.status === 'needs_otp') {
+          break;
+        }
+        if (res.status === 'submitted_email') {
+          emailSubmitted = true;
+          lastClickAt = Date.now();
+          await sleep(1200);
+          continue;
+        }
+        if (res.status === 'submitted_password') {
+          passwordSubmitted = true;
+          lastClickAt = Date.now();
+          await sleep(1500);
+          continue;
+        }
+        if (
+          res.status === 'clicked_login'
+          || res.status === 'clicked_continue'
+          || res.status === 'clicked_switch_account'
+          || res.status === 'clicked_email_code'
+        ) {
+          lastClickAt = Date.now();
+          await sleep(1000);
+        }
+      }
+    } finally {
+      secretPassword = '';
+      if (activeTabAutofills.get(tabId) === token) {
+        activeTabAutofills.delete(tabId);
+      }
+    }
+  })().catch(() => {});
+
+  return true;
+}
+
+async function applyMuseCookiesAndOpen(rawCookiesOrOpts, rawTargetUrl) {
+  const opts = rawCookiesOrOpts && !Array.isArray(rawCookiesOrOpts) && typeof rawCookiesOrOpts === 'object'
+    ? rawCookiesOrOpts
+    : { cookies: rawCookiesOrOpts, baseUrl: rawTargetUrl };
+  const rawCookies = Array.isArray(opts.cookies) ? opts.cookies : [];
+  const freshLogin = Boolean(opts.freshLogin) || rawCookies.length === 0;
+  const accountName = typeof opts.accountName === 'string' ? opts.accountName.trim().toLowerCase() : '';
+  const email = typeof opts.email === 'string' ? opts.email.trim().toLowerCase() : '';
+  let password = typeof opts.password === 'string' ? opts.password : '';
+
+  if (!(await isIncognitoAllowed())) {
+    throw new Error('Włącz „Zezwalaj w trybie incognito” dla wtyczki AgentLB Muse Bridge w ustawieniach rozszerzeń (chrome://extensions), aby otwierać konta w oknie prywatnym.');
   }
 
   const sanitized = [];
-  let museCount = 0;
-  for (const item of rawCookies) {
-    if (!item || typeof item !== 'object') continue;
-    const name = typeof item.name === 'string' ? item.name.trim() : '';
-    const value = typeof item.value === 'string' ? item.value : '';
-    const domain = normalizeAllowedCookieDomain(item.domain);
-    if (!name || CONTROL_CHAR_RE.test(name) || !domain) continue;
-    const path = normalizeCookiePath(item.path);
-    const sameSite = mapSameSiteToChrome(item.sameSite);
-    const isHostPrefix = name.startsWith('__Host-');
-    const isSecurePrefix = name.startsWith('__Secure-');
-    const secure = isHostPrefix || isSecurePrefix || sameSite === 'no_restriction' ? true : Boolean(item.secure);
-    const expires = Number(item.expires ?? item.expirationDate);
-    sanitized.push({
-      name,
-      value,
-      domain,
-      path: isHostPrefix ? '/' : path,
-      httpOnly: Boolean(item.httpOnly),
-      secure,
-      sameSite,
-      isHostPrefix,
-      expirationDate: Number.isFinite(expires) && expires > 0 ? expires : undefined,
-    });
-    if (domain === 'muse.ai' || domain.endsWith('.muse.ai')) museCount += 1;
+  if (!freshLogin) {
+    let museCount = 0;
+    for (const item of rawCookies) {
+      if (!item || typeof item !== 'object') continue;
+      const name = typeof item.name === 'string' ? item.name.trim() : '';
+      const value = typeof item.value === 'string' ? item.value : '';
+      const domain = normalizeAllowedCookieDomain(item.domain);
+      if (!name || CONTROL_CHAR_RE.test(name) || !domain) continue;
+      const path = normalizeCookiePath(item.path);
+      const sameSite = mapSameSiteToChrome(item.sameSite);
+      const isHostPrefix = name.startsWith('__Host-');
+      const isSecurePrefix = name.startsWith('__Secure-');
+      const secure = isHostPrefix || isSecurePrefix || sameSite === 'no_restriction' ? true : Boolean(item.secure);
+      const expires = Number(item.expires ?? item.expirationDate);
+      sanitized.push({
+        name,
+        value,
+        domain,
+        path: isHostPrefix ? '/' : path,
+        httpOnly: Boolean(item.httpOnly),
+        secure,
+        sameSite,
+        isHostPrefix,
+        expirationDate: Number.isFinite(expires) && expires > 0 ? expires : undefined,
+      });
+      if (domain === 'muse.ai' || domain.endsWith('.muse.ai')) museCount += 1;
+    }
+    if (museCount === 0) {
+      throw new Error('Sesja nie zawiera cookies domeny muse.ai.');
+    }
   }
 
-  if (museCount === 0) {
-    throw new Error('Sesja nie zawiera cookies domeny muse.ai.');
+  // Reveal encrypted password strictly inside background worker via authenticated AgentLB API (never via DOM postMessage).
+  // For healthy sessions (`!freshLogin`), defer reveal so password is only fetched if the session actually redirects to login.
+  if (freshLogin && !password && accountName && opts.hasPassword && opts.conn) {
+    password = await revealAccountPasswordInBg(accountName, opts.conn);
   }
 
-  await clearExistingMuseCookies();
+  if (!chrome.windows || typeof chrome.windows.create !== 'function') {
+    throw new Error('Brak API chrome.windows.create do otwarcia okna prywatnego.');
+  }
 
+  const win = await chrome.windows.create({ url: 'about:blank', incognito: true, focused: true });
+  let tabId = null;
+  let storeId = null;
   let appliedCount = 0;
-  for (const c of sanitized) {
-    const cleanHost = c.domain.replace(/^\./, '');
-    const proto = c.secure ? 'https' : 'http';
-    const details = {
-      url: `${proto}://${cleanHost}${c.path}`,
-      name: c.name,
-      value: c.value,
-      path: c.path,
-      httpOnly: c.httpOnly,
-      secure: c.secure,
-      sameSite: c.sameSite,
+  const targetUrl = normalizeMuseTargetUrl(opts.baseUrl);
+  try {
+    const tab = win?.tabs?.[0] || null;
+    tabId = tab?.id ?? null;
+    storeId = await resolveCookieStoreIdForTab(tabId, tab);
+    if (!tabId || !storeId) {
+      throw new Error('Nie udało się uzyskać izolowanego sklepu cookies dla okna prywatnego.');
+    }
+
+    await clearExistingMuseCookies(storeId);
+
+    if (!freshLogin) {
+      for (const c of sanitized) {
+        const cleanHost = c.domain.replace(/^\./, '');
+        const proto = c.secure ? 'https' : 'http';
+        const details = {
+          url: `${proto}://${cleanHost}${c.path}`,
+          name: c.name,
+          value: c.value,
+          path: c.path,
+          httpOnly: c.httpOnly,
+          secure: c.secure,
+          sameSite: c.sameSite,
+          storeId,
+        };
+        if (!c.isHostPrefix && c.domain.startsWith('.')) {
+          details.domain = c.domain;
+        }
+        if (c.expirationDate) {
+          details.expirationDate = c.expirationDate;
+        }
+        try {
+          const setRes = await chrome.cookies.set(details);
+          if (setRes) appliedCount += 1;
+        } catch { /* skip incompatible cookie */ }
+      }
+      if (appliedCount === 0) {
+        throw new Error('Nie udało się zapisać cookies muse.ai w oknie prywatnym.');
+      }
+    }
+
+    lastOpenedMuseSession = {
+      tabId,
+      windowId: win?.id ?? null,
+      storeId,
+      accountName,
+      freshLogin,
+      openedAt: Date.now(),
     };
-    if (!c.isHostPrefix && c.domain.startsWith('.')) {
-      details.domain = c.domain;
+
+    await chrome.tabs.update(tabId, { url: targetUrl, active: true });
+  } catch (err) {
+    password = '';
+    if (win?.id && typeof chrome.windows.remove === 'function') {
+      chrome.windows.remove(win.id).catch(() => {});
     }
-    if (c.expirationDate) {
-      details.expirationDate = c.expirationDate;
-    }
-    try {
-      const setRes = await chrome.cookies.set(details);
-      if (setRes) appliedCount += 1;
-    } catch { /* skip incompatible cookie */ }
+    throw err;
   }
 
-  if (appliedCount === 0) {
-    throw new Error('Nie udało się zapisać cookies muse.ai w przeglądarce.');
-  }
+  const autofillStarted = Boolean(
+    (email || password || opts.hasPassword)
+    && startTabLoginAutofill({
+      tabId,
+      email,
+      password,
+      freshLogin,
+      accountName,
+      hasPassword: Boolean(opts.hasPassword),
+      conn: opts.conn || null,
+    }),
+  );
+  password = '';
 
-  const targetUrl = normalizeMuseTargetUrl(rawTargetUrl);
-  const tab = await chrome.tabs.create({ url: targetUrl, active: true });
   return {
     ok: true,
+    incognito: true,
+    freshLogin,
     appliedCount,
     totalCookies: sanitized.length,
-    tabId: tab?.id ?? null,
+    autofillStarted,
+    tabId,
+    windowId: win?.id ?? null,
     url: targetUrl,
   };
 }
@@ -1361,7 +1677,8 @@ async function waitWhilePaused(job) {
       try {
         const tab = await chrome.tabs.get(job.tabId);
         if (tab?.url && /^https:\/\/([^/]*\.)?muse\.ai\//i.test(tab.url) && !/\/(oidc|login|auth)/i.test(tab.url)) {
-          const cookies = await collectMuseCookies();
+          const tabStoreId = await resolveCookieStoreIdForTab(job.tabId, tab);
+          const cookies = await collectMuseCookiesFromStore(tabStoreId);
           const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
           if (museCount > 0) {
             const [{ result } = {}] = await chrome.scripting.executeScript({
@@ -1388,7 +1705,8 @@ async function waitWhilePaused(job) {
 async function importCurrentSessionForItem(job, item, conn, verifyOnImport) {
   job.currentStep = `Zapisywanie sesji ${item.accountName} w AgentLB…`;
   persistJobSnapshot(job);
-  const cookies = await collectMuseCookies();
+  const tabStoreId = job.tabId ? await resolveCookieStoreIdForTab(job.tabId) : null;
+  const cookies = await collectMuseCookiesFromStore(tabStoreId);
   const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
   if (museCount === 0) {
     throw new Error('Brak cookies muse.ai w przeglądarce.');
@@ -1501,7 +1819,8 @@ async function runSingleAccountOnboard(job, item, conn, options) {
   // 3. Clear muse/meta cookies & open https://muse.ai/
   job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: czyszczenie cookies i otwieranie muse.ai…`;
   persistJobSnapshot(job);
-  await clearExistingMuseCookies();
+  const onboardStoreId = job.tabId ? await resolveCookieStoreIdForTab(job.tabId) : null;
+  await clearExistingMuseCookies(onboardStoreId);
 
   if (job.tabId) {
     try {
@@ -1585,7 +1904,8 @@ async function runSingleAccountOnboard(job, item, conn, options) {
     }
 
     if (stepRes.status === 'logged_in') {
-      const cookies = await collectMuseCookies();
+      const tabStoreId = job.tabId ? await resolveCookieStoreIdForTab(job.tabId) : null;
+      const cookies = await collectMuseCookiesFromStore(tabStoreId);
       const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
       if (museCount > 0) {
         addJobLog(job, `✓ Zalogowano na muse.ai (${item.accountName}).`);
@@ -1949,7 +2269,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (type === 'AGENTLB_MUSE_OPEN_SESSION') {
-    applyMuseCookiesAndOpen(message.cookies, message.baseUrl)
+    const conn = {
+      agentLbTabId: sender.tab ? sender.tab.id : (message.agentLbTabId || null),
+      serverUrl: sender.tab ? '' : (message.serverUrl || ''),
+      apiKey: sender.tab ? '' : (message.apiKey || ''),
+    };
+    applyMuseCookiesAndOpen({
+      cookies: message.cookies,
+      baseUrl: message.baseUrl,
+      accountName: message.accountName,
+      email: message.email,
+      hasPassword: Boolean(message.hasPassword),
+      freshLogin: Boolean(message.freshLogin),
+      conn,
+    })
       .then((out) => sendResponse(out))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'open_session_failed' }));
     return true;
@@ -2194,6 +2527,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return false;
 });
+
+if (chrome.tabs?.onRemoved?.addListener) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    const af = activeTabAutofills.get(tabId);
+    if (af) {
+      af.cancelled = true;
+      activeTabAutofills.delete(tabId);
+    }
+    if (lastOpenedMuseSession?.tabId === tabId) {
+      lastOpenedMuseSession = null;
+    }
+  });
+}
 
 if (chrome.runtime?.onInstalled?.addListener) {
   chrome.runtime.onInstalled.addListener(() => {

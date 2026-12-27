@@ -154,10 +154,11 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.4.0 includes valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.5.0 includes spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.4.0');
+  assert.equal(manifest.version, '2.5.0');
+  assert.equal(manifest.incognito, 'spanning');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -574,7 +575,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.4.0 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.5.0 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -585,7 +586,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.4.0' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -613,7 +614,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.4.0' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' };
           return [];
         },
       },
@@ -820,7 +821,7 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(h2.getState().connectClicked, true);
 });
 
-test('extension v2.4.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+test('extension v2.5.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
   const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
   const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
   const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -832,4 +833,333 @@ test('extension v2.4.0 exposes egress region selector in Auto-dodaj and forwards
   assert.match(popupJs, /vpnRegion:\s*\(elOnboardRegion && elOnboardRegion\.value\)/);
   assert.match(bgJs, /if \(chosenRegion\) createBody\.vpnRegion = chosenRegion;/);
   assert.match(bgJs, /if \(chosenRegion\) patchBody\.vpnRegion = chosenRegion;/);
+});
+
+test('private window open isolates incognito cookies, reveals password via background API, autofills login, and reads cookies back from incognito', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const onboardSrc = fs.readFileSync(path.join(EXT_DIR, 'onboard-utils.js'), 'utf8');
+
+  let incognitoAllowed = false;
+  const stores = {
+    '0': [
+      { name: 'hatch_sess', value: 'normal-sess', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'lax', storeId: '0' },
+    ],
+    '1': [
+      { name: 'hatch_sess', value: 'old-incog', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'lax', storeId: '1' },
+    ],
+  };
+  let nextWinId = 100;
+  let nextTabId = 500;
+  const openTabs = new Map([
+    [1, { id: 1, windowId: 1, url: 'https://agentlb.gotova.pl/', incognito: false, status: 'complete' }],
+  ]);
+  const storeTabs = { '0': [1], '1': [] };
+  const removedCookies = [];
+  const setCookies = [];
+  const execScripts = [];
+  const revealedApiPaths = [];
+
+  let messageListener = null;
+  let tabRemovedListener = null;
+  const sandbox = {
+    URL,
+    Date,
+    Set,
+    Map,
+    RegExp,
+    Number,
+    String,
+    Array,
+    Object,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    encodeURIComponent,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    importScripts() {
+      vm.runInContext(onboardSrc, sandbox);
+    },
+    chrome: {
+      extension: {
+        isAllowedIncognitoAccess(cb) { cb(incognitoAllowed); },
+      },
+      runtime: {
+        id: 'ext-incog',
+        lastError: null,
+        onMessage: { addListener(fn) { messageListener = fn; } },
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+      },
+      windows: {
+        async create(opts) {
+          assert.equal(opts.incognito, true);
+          const id = ++nextWinId;
+          const tabId = ++nextTabId;
+          const tab = { id: tabId, windowId: id, url: opts.url, incognito: true, status: 'complete' };
+          openTabs.set(tabId, tab);
+          storeTabs['1'].push(tabId);
+          return { id, incognito: true, tabs: [tab] };
+        },
+        async remove(id) {
+          for (const [tid, t] of openTabs.entries()) {
+            if (t.windowId === id) {
+              openTabs.delete(tid);
+              storeTabs['1'] = storeTabs['1'].filter((x) => x !== tid);
+            }
+          }
+        },
+      },
+      tabs: {
+        onRemoved: { addListener(fn) { tabRemovedListener = fn; } },
+        async update(tabId, props) {
+          const t = openTabs.get(tabId);
+          if (!t) throw new Error('missing tab');
+          Object.assign(t, props);
+          return t;
+        },
+        async get(tabId) {
+          return openTabs.get(tabId) || null;
+        },
+        async query() {
+          return Array.from(openTabs.values());
+        },
+        sendMessage(tabId, msg, cb) {
+          if (msg?.type === 'AGENTLB_TAB_PING') {
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' });
+            return;
+          }
+          if (msg?.type === 'AGENTLB_TAB_API') {
+            revealedApiPaths.push(`${msg.method} ${msg.path}`);
+            cb({ ok: true, status: 200, data: { ok: true, password: 'secret-muse-password' } });
+            return;
+          }
+          cb({ ok: true });
+        },
+      },
+      cookies: {
+        async getAllCookieStores() {
+          return Object.entries(storeTabs).map(([id, tabIds]) => ({ id, tabIds: [...tabIds] }));
+        },
+        async getAll({ domain, storeId }) {
+          const sid = storeId || '0';
+          return (stores[sid] || []).filter((c) => c.domain === domain || c.domain === `.${domain}`);
+        },
+        async remove(details) {
+          removedCookies.push(details);
+          const sid = details.storeId || '0';
+          stores[sid] = (stores[sid] || []).filter((c) => c.name !== details.name);
+        },
+        async set(details) {
+          setCookies.push(details);
+          const sid = details.storeId || '0';
+          if (!stores[sid]) stores[sid] = [];
+          stores[sid].push({
+            name: details.name,
+            value: details.value,
+            domain: details.domain || '.muse.ai',
+            path: details.path || '/',
+            secure: Boolean(details.secure),
+            httpOnly: Boolean(details.httpOnly),
+            sameSite: details.sameSite || 'lax',
+            storeId: sid,
+          });
+          return details;
+        },
+      },
+      scripting: {
+        async executeScript({ target, args }) {
+          execScripts.push({ tabId: target.tabId, stepInput: args?.[0] });
+          if (execScripts.length === 1) return [{ result: { status: 'submitted_email' } }];
+          if (execScripts.length === 2) return [{ result: { status: 'submitted_password' } }];
+          return [{ result: { status: 'logged_in' } }];
+        },
+      },
+      storage: { local: { async set() {}, async get() { return {}; } } },
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(bgSrc, sandbox, { filename: 'background.js' });
+  assert.ok(messageListener);
+
+  const callBg = (message, senderTabId = 1) => new Promise((resolve) => {
+    messageListener(
+      message,
+      { id: 'ext-incog', url: 'https://agentlb.gotova.pl/', tab: { id: senderTabId, url: 'https://agentlb.gotova.pl/' } },
+      resolve,
+    );
+  });
+
+  // 1. Fails closed with actionable guidance when incognito access is disabled
+  const denied = await callBg({
+    type: 'AGENTLB_MUSE_OPEN_SESSION',
+    accountName: 'muse-4',
+    email: 'user@wapium.com',
+    hasPassword: true,
+    freshLogin: true,
+    cookies: [],
+    baseUrl: 'https://muse.ai/',
+  });
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /incognito/i);
+  assert.equal(stores['0'].length, 1, 'normal browser profile cookies must never be touched');
+
+  // 2. With incognito allowed: opens private window, clears ONLY store 1, reveals password via API, autofills login
+  incognitoAllowed = true;
+  const opened = await callBg({
+    type: 'AGENTLB_MUSE_OPEN_SESSION',
+    accountName: 'muse-4',
+    email: 'user@wapium.com',
+    hasPassword: true,
+    freshLogin: true,
+    cookies: [],
+    baseUrl: 'https://muse.ai/',
+  });
+  assert.equal(opened.ok, true);
+  assert.equal(opened.incognito, true);
+  assert.equal(opened.freshLogin, true);
+  assert.equal(opened.autofillStarted, true);
+  assert.deepEqual(revealedApiPaths, ['POST /agent-lb/api/muse/accounts/muse-4/password/reveal']);
+  assert.equal(stores['0'].length, 1, 'normal browser profile cookies remain untouched');
+  assert.equal(removedCookies.every((c) => c.storeId === '1'), true);
+  assert.equal(setCookies.length, 0, 'freshLogin does not inject stale cookies');
+
+  // Flush microtask queue so the mocked autofill loop completes email -> password -> logged_in
+  for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
+  assert.ok(execScripts.length >= 2, 'autofill should execute on the private login tab');
+  assert.equal(execScripts[0].stepInput.email, 'user@wapium.com');
+  assert.equal(execScripts[0].stepInput.password, 'secret-muse-password');
+
+  // 2b. Before user finishes logging into private window, AGENTLB_MUSE_GET_COOKIES must NOT leak normal-profile store '0' cookies
+  const beforeLogin = await callBg({ type: 'AGENTLB_MUSE_GET_COOKIES' });
+  assert.equal(beforeLogin.ok, true);
+  assert.equal(beforeLogin.museCookieCount, 0, 'must not silently fall back to normal profile while private login tab is open');
+
+  // 3. After user logs in inside private window, AGENTLB_MUSE_GET_COOKIES reads from incognito store '1' first
+  stores['1'].push({
+    name: 'hatch_vml',
+    value: 'fresh-incog-vml',
+    domain: '.muse.ai',
+    path: '/',
+    secure: true,
+    httpOnly: true,
+    sameSite: 'lax',
+    storeId: '1',
+  });
+  const gotIncog = await callBg({ type: 'AGENTLB_MUSE_GET_COOKIES' });
+  assert.equal(gotIncog.ok, true);
+  assert.equal(gotIncog.cookies.some((c) => c.name === 'hatch_vml' && c.value === 'fresh-incog-vml'), true);
+
+  // 4. After closing private tab, AGENTLB_MUSE_GET_COOKIES falls back to default store '0'
+  openTabs.delete(opened.tabId);
+  storeTabs['1'] = [];
+  tabRemovedListener(opened.tabId);
+  const gotDefault = await callBg({ type: 'AGENTLB_MUSE_GET_COOKIES' });
+  assert.equal(gotDefault.ok, true);
+  assert.equal(gotDefault.cookies.some((c) => c.name === 'hatch_sess' && c.value === 'normal-sess'), true);
+
+  // 5. Healthy session (`freshLogin: false`) injects cookies into incognito store '1' WITHOUT calling /password/reveal upfront
+  const revealCountBefore = revealedApiPaths.length;
+  const openedHealthy = await callBg({
+    type: 'AGENTLB_MUSE_OPEN_SESSION',
+    accountName: 'muse-10',
+    email: 'healthy@wapium.com',
+    hasPassword: true,
+    freshLogin: false,
+    cookies: [{ name: 'hatch_sess', value: 'good-sess', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }],
+    baseUrl: 'https://muse.ai/',
+  });
+  assert.equal(openedHealthy.ok, true);
+  assert.equal(openedHealthy.freshLogin, false);
+  assert.equal(openedHealthy.appliedCount, 1);
+  assert.equal(revealedApiPaths.length, revealCountBefore, 'healthy session must not reveal password upfront');
+  assert.equal(setCookies.every((c) => c.storeId === '1'), true);
+  openTabs.delete(openedHealthy.tabId);
+  storeTabs['1'] = [];
+  tabRemovedListener(openedHealthy.tabId);
+});
+
+test('content-bridge allows POST /password/reveal via AGENTLB_TAB_API and never forwards plaintext password from postMessage', async () => {
+  const src = fs.readFileSync(path.join(EXT_DIR, 'content-bridge.js'), 'utf8');
+  let runtimeListener = null;
+  let pageListener = null;
+  const sentToBg = [];
+  const fetchCalls = [];
+  const mockWin = {
+    location: { origin: 'https://agentlb.gotova.pl' },
+    addEventListener(ev, fn) { if (ev === 'message') pageListener = fn; },
+    dispatchEvent() {},
+    postMessage() {},
+  };
+  const sandbox = {
+    window: mockWin,
+    document: {
+      getElementById: (id) => (id === 'museFleetSection' ? {} : null),
+      documentElement: { dataset: {} },
+    },
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    Object,
+    Array,
+    String,
+    Boolean,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    decodeURIComponent,
+    fetch: async (url, opts) => {
+      fetchCalls.push({ url, method: opts.method });
+      return { ok: true, status: 200, json: async () => ({ ok: true, password: 'pw' }) };
+    },
+    chrome: {
+      runtime: {
+        id: 'ext-sec',
+        lastError: null,
+        sendMessage(payload, cb) {
+          sentToBg.push(payload);
+          cb({ ok: true });
+        },
+        onMessage: { addListener(fn) { runtimeListener = fn; } },
+      },
+    },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: 'content-bridge.js' });
+
+  // 1. Page postMessage open_session strips any rogue plaintext password field
+  pageListener({
+    source: mockWin,
+    origin: 'https://agentlb.gotova.pl',
+    data: {
+      channel: 'agentlb-muse-ext-req',
+      reqId: 'req-1',
+      action: 'open_session',
+      accountName: 'muse-4',
+      email: 'user@wapium.com',
+      hasPassword: true,
+      freshLogin: true,
+      password: 'must-not-forward',
+      cookies: [],
+      baseUrl: 'https://muse.ai/',
+    },
+  });
+  assert.equal(sentToBg.length, 1);
+  assert.equal(sentToBg[0].accountName, 'muse-4');
+  assert.equal(sentToBg[0].hasPassword, true);
+  assert.equal(sentToBg[0].freshLogin, true);
+  assert.equal(Object.hasOwn(sentToBg[0], 'password'), false);
+
+  // 2. AGENTLB_TAB_API allows POST /password/reveal strictly from extension sender
+  const resp = await new Promise((resolve) => {
+    runtimeListener(
+      { type: 'AGENTLB_TAB_API', method: 'POST', path: '/agent-lb/api/muse/accounts/muse-4/password/reveal', body: {} },
+      { id: 'ext-sec' },
+      resolve,
+    );
+  });
+  assert.equal(resp.ok, true);
+  assert.equal(fetchCalls[0].url, '/agent-lb/api/muse/accounts/muse-4/password/reveal');
 });

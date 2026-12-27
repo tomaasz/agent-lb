@@ -3,7 +3,7 @@
 Lekki mostek przeglądarkowy do bezproblemowej pracy z kontami **Meta Muse** z poziomu dashboardu `AgentLB` (`https://agentlb.gotova.pl` lub LAN/Tailscale):
 - **Zero wpisywania adresu ani klucza admina**, gdy masz otwarty zalogowany panel AgentLB w przeglądarce.
 - **Zapisz z przeglądarki** (1 klik w dashboardzie lub w popupie wtyczki) — zapisuje sesję `muse.ai` bez noVNC.
-- **Otwórz w karcie** (1 klik w dashboardzie lub w popupie wtyczki, tylko admin) — pobiera zapisaną sesję wybranego konta z AgentLB, podmienia cookies `muse.ai` w bieżącym profilu przeglądarki i otwiera zwykłą kartę `https://muse.ai`.
+- **Otwórz prywatnie** (1 klik w dashboardzie lub w popupie wtyczki, tylko admin) — otwiera nowe okno prywatne (Incognito, bez cache), czyści cookies `muse.ai` wyłącznie w sklepie Incognito, dla zdrowych kont wstrzykuje sesję, a przy logowaniu automatycznie wstawia e-mail i hasło (wymaga jednorazowego włączenia „Zezwalaj w trybie incognito” w ustawieniach wtyczki). „Zapisz z przeglądarki” automatycznie odczytuje nową sesję także z okna prywatnego.
 - **Auto-dodaj (Tmail)** (nowość w v2.1) — wklej 1 lub wiele bloków:
   ```text
   Email: sawera_daher@wapium.com

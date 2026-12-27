@@ -64,7 +64,7 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.4.0' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.5.0' };
   let savedOnboardRegion = '';
   let latestServerExt = null;
   let selfUpdateInFlight = false;
@@ -534,7 +534,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.4.0';
+    const localVersion = nativeUpdaterState.version || '2.5.0';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -769,23 +769,41 @@
     }
     await chrome.storage.local.set({ accountName });
     btnOpen.disabled = true;
-    setStatus(`Pobieranie sesji ${accountName} z AgentLB…`, '');
+    const acc = cachedAccounts.find((a) => a && a.name === accountName) || null;
+    const needsFreshLogin = Boolean(!acc || !acc.hasSession || acc.state === 'login_required');
+    setStatus(needsFreshLogin ? `Otwieranie ${accountName} w oknie prywatnym…` : `Pobieranie sesji ${accountName} z AgentLB…`, '');
     try {
-      const exp = await agentLbApi(`/accounts/${encodeURIComponent(accountName)}/export-session`, 'POST', {});
-      if (!exp.ok || !Array.isArray(exp.data?.cookies)) {
-        setStatus(`Błąd (${exp.status || 'net'}): ${exp.data?.error || exp.error || 'brak zapisanej sesji'}`, 'err');
-        return;
+      let cookies = [];
+      let baseUrl = 'https://muse.ai/';
+      if (!needsFreshLogin) {
+        const exp = await agentLbApi(`/accounts/${encodeURIComponent(accountName)}/export-session`, 'POST', {});
+        if (!exp.ok || !Array.isArray(exp.data?.cookies)) {
+          setStatus(`Błąd (${exp.status || 'net'}): ${exp.data?.error || exp.error || 'brak zapisanej sesji'}`, 'err');
+          return;
+        }
+        cookies = exp.data.cookies;
+        baseUrl = exp.data.baseUrl || baseUrl;
       }
       const opened = await sendBg({
         type: 'AGENTLB_MUSE_OPEN_SESSION',
-        cookies: exp.data.cookies,
-        baseUrl: exp.data.baseUrl || 'https://muse.ai/',
+        accountName,
+        email: acc?.email || '',
+        hasPassword: Boolean(acc?.hasPassword),
+        freshLogin: needsFreshLogin || cookies.length === 0,
+        cookies,
+        baseUrl,
+        agentLbTabId: activeAgentLbTab?.id || null,
+        serverUrl: activeAgentLbTab ? '' : (elServer.value || '').trim(),
+        apiKey: activeAgentLbTab ? '' : (elKey.value || '').trim(),
       });
       if (!opened || !opened.ok) {
         setStatus(`Nie udało się otworzyć sesji: ${(opened && opened.error) || 'unknown'}`, 'err');
         return;
       }
-      setStatus(`Otwarto ${accountName} w nowej karcie (${opened.appliedCount} cookies).`, 'ok');
+      const detail = opened.freshLogin
+        ? (opened.autofillStarted ? 'czyste logowanie + autowypełnianie' : 'czyste logowanie')
+        : `${opened.appliedCount || 0} cookies`;
+      setStatus(`Otwarto ${accountName} w oknie prywatnym (${detail}).`, 'ok');
     } catch (err) {
       setStatus(`Błąd: ${err.message}`, 'err');
     } finally {

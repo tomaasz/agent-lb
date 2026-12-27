@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.4.0';
+  const EXT_VERSION = '2.5.0';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
@@ -43,7 +43,7 @@
       const pm = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)$/.exec(apiPath);
       return Boolean(pm && isValidDecodedName(pm[1]));
     }
-    const m = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)\/(import-session|export-session)$/.exec(apiPath);
+    const m = /^\/agent-lb\/api\/muse\/accounts\/([^/]+)\/(import-session|export-session|password\/reveal)$/.exec(apiPath);
     return Boolean(m && isValidDecodedName(m[1]));
   }
 
@@ -88,6 +88,20 @@
     if (action === 'open_session') {
       payload.cookies = Array.isArray(data.cookies) ? data.cookies : [];
       payload.baseUrl = typeof data.baseUrl === 'string' ? data.baseUrl : 'https://muse.ai/';
+      if (typeof data.accountName === 'string' && data.accountName.trim()) {
+        const cleanName = data.accountName.trim().toLowerCase();
+        if (cleanName.length <= 128 && !cleanName.includes('..') && MUSE_ACCOUNT_NAME_RE.test(cleanName)) {
+          payload.accountName = cleanName;
+        }
+      }
+      if (typeof data.email === 'string' && data.email.trim()) {
+        const cleanEmail = data.email.trim().toLowerCase();
+        if (cleanEmail.length <= 160 && !CONTROL_CHAR_RE.test(cleanEmail)) {
+          payload.email = cleanEmail;
+        }
+      }
+      payload.hasPassword = Boolean(data.hasPassword);
+      payload.freshLogin = Boolean(data.freshLogin);
     }
     // Note: `self_update` intentionally forwards NO untrusted file/hash payload from window.postMessage;
     // background.js fetches `/agent-lb/api/muse/extension/bundle.json` directly from the authenticated AgentLB origin.
