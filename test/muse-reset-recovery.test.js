@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMuseControlHandler } from '../src/control-muse.js';
-import { MuseAccountStore } from '../src/muse-accounts.js';
+import { MuseAccountStore, mergeSessionPreservingFreshVmAuth } from '../src/muse-accounts.js';
 import { getMuseResetTime } from '../src/muse-reset-date.js';
 import { MuseUsVpnUnavailableError } from '../src/muse-vpn-guard.js';
 import { sanitizeMuseForViewer } from '../src/viewer-sanitizer.js';
@@ -189,4 +189,73 @@ test('exposes vmAuthExpiresAt and vmAuthExpiringSoon from hatch_vml cookie witho
   assert.equal(sanitized[1].vmAuthExpiringSoon, true);
   assert.equal(sanitized[2].vmAuthExpiresAt, null);
   assert.equal(sanitized[2].vmAuthExpiringSoon, true);
+});
+
+test('preserves unexpired hatch_vml across incomplete probe refreshes and clears akta-trans limit on manual 100% -> <100% check', async () => {
+  const nowMs = Date.parse('2026-12-27T16:00:00Z');
+  const freshExp = Math.floor(Date.parse('2026-12-29T16:00:00Z') / 1000);
+  const store = new MuseAccountStore({ now: () => nowMs });
+  await store.addAccount({ name: 'muse-7' });
+  await store.saveSession('muse-7', {
+    cookies: [
+      { name: 'hatch_sess', value: 's1', domain: '.muse.ai', expires: freshExp },
+      { name: 'hatch_vml', value: 'vml-good', domain: '.muse.ai', expires: freshExp },
+    ],
+  });
+  await store.recordProbeResult('muse-7', {
+    state: 'healthy',
+    usage: { weeklyUsedPct: 100, weeklyResetsText: '31 gru', checkedAt: '2026-12-26T22:00:00Z' },
+  });
+
+  // 1. mergeSessionPreservingFreshVmAuth keeps fresh hatch_vml if refreshedSessionBlob dropped it or had session-only (-1) hatch_vml
+  const merged = mergeSessionPreservingFreshVmAuth(
+    store.getInternalAccount('muse-7').sessionBlob,
+    {
+      cookies: [
+        { name: 'hatch_sess', value: 's2', domain: '.muse.ai', expires: freshExp },
+        { name: 'hatch_vml', value: 'stale-session', domain: '.muse.ai', expires: -1 },
+      ],
+    },
+    nowMs,
+  );
+  const vmCookies = merged.cookies.filter((c) => c.name === 'hatch_vml');
+  assert.equal(vmCookies.length, 1);
+  assert.equal(vmCookies[0].value, 'vml-good');
+
+  // 2. An error probe must NOT overwrite sessionBlob or strip fresh hatch_vml
+  await store.recordProbeResult('muse-7', {
+    state: 'error',
+    detail: 'muse_upstream_unavailable',
+    refreshedSessionBlob: { cookies: [{ name: 'hatch_sess', value: 'bad', domain: '.muse.ai' }] },
+  });
+  assert.equal(store.getPublic('muse-7').vmAuthExpiresAt, '2026-12-29T16:00:00.000Z');
+  assert.equal(store.getInternalAccount('muse-7').sessionBlob.cookies.some((c) => c.name === 'hatch_vml'), true);
+
+  // 3. Manual /check (strictly renewSession=false) reading 19% after a previous 100% sends action="clear" to akta-trans
+  const syncs = [];
+  const seenRenewFlags = [];
+  const handler = createMuseControlHandler({
+    now: () => nowMs,
+    getMuseConfig: () => ({ enabled: true, aktaSync: { enabled: true } }),
+    getMuseStore: () => store,
+    getMuseVpnGuard: () => ({ assertUsEgress() {}, statusSnapshot: () => ({}) }),
+    getMuseTransport: () => ({
+      checkSession: async ({ renewSession }) => {
+        seenRenewFlags.push(renewSession);
+        return {
+          state: 'healthy',
+          usage: { weeklyUsedPct: 19, weeklyResetsText: '31 gru' },
+          refreshedSessionBlob: { cookies: [{ name: 'hatch_sess', value: 's3', domain: '.muse.ai', expires: freshExp }] },
+        };
+      },
+    }),
+    syncToAkta: async ({ workerName, action }) => { syncs.push([workerName, action]); },
+  });
+
+  const out = await handler.probeAccount('muse-7', { isPeriodic: false });
+  assert.equal(out.status, 200);
+  assert.deepEqual(seenRenewFlags, [false]);
+  assert.equal(out.body.account.usage.weeklyUsedPct, 19);
+  assert.equal(out.body.account.vmAuthExpiresAt, '2026-12-29T16:00:00.000Z');
+  assert.deepEqual(syncs, [['muse-7', 'clear']]);
 });

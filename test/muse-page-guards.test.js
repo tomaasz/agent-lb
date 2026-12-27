@@ -8,6 +8,8 @@ import {
   createMuseVmAuthTracker,
   classifyMusePromoOverlayText,
   dismissMusePromoOverlays,
+  gotoMuseWith503Retry,
+  reloadMuseOnTransient503,
 } from '../docker/muse-bridge/page-guards.js';
 
 function createFakePage() {
@@ -369,4 +371,58 @@ test('dismissMusePromoOverlays closes stacked modal and floating promo card sequ
   assert.deepEqual(stuckRes, { dismissed: 3, kinds: ['muse_network_promo', 'muse_network_promo', 'desktop_app_promo'] });
   assert.deepEqual(stuckClicks, [[650, 230], [318, 468]]);
   assert.deepEqual(stuckKeys, ['Escape']);
+});
+
+test('gotoMuseWith503Retry retries transient 503 once and reloadMuseOnTransient503 maps reload errors/chrome-error to error state (never login_required)', async () => {
+  // 1. gotoMuseWith503Retry recovers when second attempt returns 200
+  let gotoCalls = 0;
+  let resetCalls = 0;
+  const recoveringPage = {
+    async goto() {
+      gotoCalls += 1;
+      return gotoCalls === 1
+        ? { status: () => 503, url: () => 'https://muse.ai/' }
+        : { status: () => 200, url: () => 'https://muse.ai/' };
+    },
+  };
+  const okNav = await gotoMuseWith503Retry(recoveringPage, 'https://muse.ai/', 'https://muse.ai', {
+    retryDelayMs: 0,
+    sleep: async () => {},
+    onBeforeRetry: () => { resetCalls += 1; },
+  });
+  assert.equal(okNav.ok, true);
+  assert.equal(gotoCalls, 2);
+  assert.equal(resetCalls, 1);
+
+  // 2. Persistent 503 returns muse_upstream_unavailable
+  const downPage = {
+    async goto() { return { status: () => 503, url: () => 'https://muse.ai/' }; },
+  };
+  const downNav = await gotoMuseWith503Retry(downPage, 'https://muse.ai/', 'https://muse.ai', {
+    retryDelayMs: 0,
+    sleep: async () => {},
+  });
+  assert.deepEqual(downNav, { ok: false, detail: 'muse_upstream_unavailable' });
+
+  // 3. reloadMuseOnTransient503 returns explicit error when reload throws or lands on chrome-error://
+  const errReloadPage = {
+    async reload() { throw new Error('net::ERR_CONNECTION_RESET'); },
+    url: () => 'chrome-error://chromewebdata/',
+  };
+  const errReload = await reloadMuseOnTransient503(errReloadPage, 'https://muse.ai', {
+    retryDelayMs: 0,
+    sleep: async () => {},
+  });
+  assert.equal(errReload.ok, false);
+  assert.match(errReload.detail, /^reload_failed: net::ERR_CONNECTION_RESET/);
+
+  const blankReloadPage = {
+    async reload() { return { status: () => 200, url: () => 'chrome-error://chromewebdata/' }; },
+    url: () => 'chrome-error://chromewebdata/',
+  };
+  const blankReload = await reloadMuseOnTransient503(blankReloadPage, 'https://muse.ai', {
+    retryDelayMs: 0,
+    sleep: async () => {},
+  });
+  assert.deepEqual(blankReload, { ok: false, detail: 'navigation_blank_page' });
 });

@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.6.0 includes alarms permission, spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.6.1 includes alarms permission, spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.6.0');
+  assert.equal(manifest.version, '2.6.1');
   assert.equal(manifest.incognito, 'spanning');
   assert.equal(manifest.permissions.includes('alarms'), true);
   assert.equal(manifest.permissions.includes('scripting'), true);
@@ -576,7 +576,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.6.0 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.6.1 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -587,7 +587,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -615,7 +615,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' };
           return [];
         },
       },
@@ -822,7 +822,7 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(h2.getState().connectClicked, true);
 });
 
-test('extension v2.6.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+test('extension v2.6.1 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
   const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
   const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
   const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -941,7 +941,7 @@ test('private window open isolates incognito cookies, reveals password via backg
         },
         sendMessage(tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_MUSE_REFRESH') {
@@ -1357,7 +1357,7 @@ test('auto-renew selects only eligible due Tmail accounts, schedules alarms, ren
         async query() { return Array.from(openTabs.values()); },
         sendMessage(_tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_MUSE_RENEW_DONE') {
@@ -1541,4 +1541,133 @@ test('content-bridge allows POST /password/reveal via AGENTLB_TAB_API and never 
   });
   assert.equal(resp.ok, true);
   assert.equal(fetchCalls[0].url, '/agent-lb/api/muse/accounts/muse-4/password/reveal');
+});
+
+test('waitForFreshMuseCookiesInStore triggers one tab reload when hatch_vml is delayed and batch renew fails instead of importing without hatch_vml', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  let reloadedTabIds = [];
+  let cookiePolls = 0;
+  let deliverVmAuthAfterReload = true;
+  const importedCalls = [];
+  let messageListener = null;
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    URL,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    Promise,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    importScripts() {},
+    AgentLbOnboardUtils: { DEFAULT_TMAIL_ACCESS_URL: 'https://tmailgo.com' },
+    chrome: {
+      runtime: {
+        id: 'ext-vml',
+        lastError: null,
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+        onMessage: { addListener(fn) { messageListener = fn; } },
+      },
+      alarms: { create() {}, clear() {}, onAlarm: { addListener() {} } },
+      action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+      storage: { local: { async get() { return {}; }, async set() {} } },
+      extension: { isAllowedIncognitoAccess(cb) { cb(true); } },
+      cookies: {
+        async getAll({ domain }) {
+          if (domain !== 'muse.ai') return [];
+          cookiePolls += 1;
+          const base = [{ name: 'hatch_sess', value: 's', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'lax', storeId: '1' }];
+          if (deliverVmAuthAfterReload && reloadedTabIds.length > 0) {
+            base.push({ name: 'hatch_vml', value: 'vml-after-reload', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'lax', storeId: '1' });
+          }
+          return base;
+        },
+        async remove() {},
+        async getAllCookieStores() { return [{ id: '1', tabIds: [77] }]; },
+      },
+      windows: {
+        async create() { return { id: 90, incognito: true, tabs: [{ id: 77, windowId: 90, incognito: true, cookieStoreId: '1', url: 'https://muse.ai/', status: 'complete' }] }; },
+        async remove() {},
+      },
+      tabs: {
+        async query() { return [{ id: 1, url: 'http://127.0.0.1:3456/' }]; },
+        async get(id) { return { id, windowId: 90, incognito: true, cookieStoreId: '1', url: 'https://muse.ai/', status: 'complete' }; },
+        async update(id) { return { id, url: 'https://muse.ai/' }; },
+        async reload(id) { reloadedTabIds.push(id); },
+        async remove() {},
+        sendMessage(tabId, msg, cb) {
+          if (msg.type === 'AGENTLB_TAB_PING') return cb({ ok: true, origin: 'http://127.0.0.1:3456', version: '2.6.1' });
+          if (msg.type === 'AGENTLB_TAB_API') {
+            if (msg.path.endsWith('/api/muse/accounts')) {
+              return cb({
+                ok: true,
+                status: 200,
+                data: {
+                  accounts: [{
+                    name: 'muse-7',
+                    email: 'sawera@wapium.com',
+                    enabled: true,
+                    hasPassword: true,
+                    hasSession: true,
+                    state: 'healthy',
+                    vmAuthExpiresAt: null,
+                    vmAuthExpiringSoon: true,
+                    egress: { ok: true },
+                  }],
+                },
+              });
+            }
+            if (msg.path.endsWith('/password/reveal')) return cb({ ok: true, status: 200, data: { ok: true, password: 'pw' } });
+            if (msg.path.endsWith('/import-session')) {
+              importedCalls.push(msg.path);
+              return cb({ ok: true, status: 200, data: { ok: true, imported: { cookieCount: 2 } } });
+            }
+          }
+          return cb({ ok: true });
+        },
+      },
+      scripting: {
+        async executeScript() {
+          return [{ result: { status: 'logged_in' } }];
+        },
+      },
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${bgSrc}\nthis.__waitFresh = waitForFreshMuseCookiesInStore;`, sandbox, { filename: 'background.js' });
+
+  // 1. waitForFreshMuseCookiesInStore reloads tab once at reloadAtAttempt and captures hatch_vml once it arrives
+  const got = await sandbox.__waitFresh('1', { cancelled: false }, { tabId: 77, maxAttempts: 15, delayMs: 0, reloadAtAttempt: 4 });
+  assert.deepEqual(reloadedTabIds, [77]);
+  assert.equal(got.some((c) => c.name === 'hatch_vml'), true);
+  assert.ok(cookiePolls >= 5);
+
+  // 2. If hatch_vml never arrives, batch auto-renew counts it as failed and does NOT import an incomplete session
+  reloadedTabIds = [];
+  deliverVmAuthAfterReload = false;
+  const callBg = (message) => new Promise((resolve) => {
+    messageListener(
+      message,
+      { id: 'ext-vml', url: 'http://127.0.0.1:3456/', tab: { id: 1, url: 'http://127.0.0.1:3456/' } },
+      resolve,
+    );
+  });
+  const res = await callBg({ type: 'AGENTLB_MUSE_RENEW_EXPIRED' });
+  assert.equal(res.ok, true);
+  for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(importedCalls, [], 'incomplete session without hatch_vml must not be imported by batch auto-renew');
+  assert.deepEqual(reloadedTabIds, [77], 'tab should be reloaded once while waiting for hatch_vml');
 });

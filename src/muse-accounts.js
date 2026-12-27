@@ -40,6 +40,39 @@ export function extractVmAuthExpiresAt(sessionBlob) {
   return bestMs !== null ? new Date(bestMs).toISOString() : null;
 }
 
+/**
+ * Preserve an unexpired `hatch_vml` cookie from the previous session blob when an
+ * automatic probe/send `refreshedSessionBlob` omits it (e.g. transient 503 during check).
+ *
+ * @param {any} prevBlob
+ * @param {any} nextBlob
+ * @param {number} nowMs
+ * @returns {any}
+ */
+export function mergeSessionPreservingFreshVmAuth(prevBlob, nextBlob, nowMs = Date.now()) {
+  const clonedNext = structuredClone(nextBlob);
+  if (!clonedNext || typeof clonedNext !== 'object' || !Array.isArray(clonedNext.cookies)) {
+    return clonedNext;
+  }
+  if (extractVmAuthExpiresAt(clonedNext) !== null) return clonedNext;
+  const prevCookies = Array.isArray(prevBlob?.cookies) ? prevBlob.cookies : [];
+  const freshPrevVm = prevCookies.filter((c) => {
+    if (!c || typeof c !== 'object' || String(c.name || '') !== 'hatch_vml') return false;
+    const dom = String(c.domain || '').trim().toLowerCase();
+    if (dom !== 'muse.ai' && dom !== '.muse.ai') return false;
+    const rawExp = Number(c.expires ?? c.expirationDate);
+    return Number.isFinite(rawExp) && (Math.floor(rawExp) * 1000) > nowMs;
+  });
+  if (freshPrevVm.length === 0) return clonedNext;
+  const withoutStaleVm = clonedNext.cookies.filter((c) => {
+    if (!c || typeof c !== 'object' || String(c.name || '') !== 'hatch_vml') return true;
+    const dom = String(c.domain || '').trim().toLowerCase();
+    return dom !== 'muse.ai' && dom !== '.muse.ai';
+  });
+  clonedNext.cookies = [...withoutStaleVm, ...structuredClone(freshPrevVm)];
+  return clonedNext;
+}
+
 function normalizeUsageCheck(check) {
   if (!USAGE_CHECK_RESULTS.has(check?.result) || !Number.isFinite(Date.parse(check?.at))) return null;
   return { at: check.at, result: check.result, automatic: check.automatic === true };
@@ -995,8 +1028,8 @@ export class MuseAccountStore {
     const iso = new Date(this._now()).toISOString();
     acc.lastActivityAt = iso;
     acc.lastCheckedAt = iso;
-    if (outcome.refreshedSessionBlob && typeof outcome.refreshedSessionBlob === 'object') {
-      acc.sessionBlob = structuredClone(outcome.refreshedSessionBlob);
+    if (outcome.refreshedSessionBlob && typeof outcome.refreshedSessionBlob === 'object' && !outcome.loginRequired) {
+      acc.sessionBlob = mergeSessionPreservingFreshVmAuth(acc.sessionBlob, outcome.refreshedSessionBlob, this._now());
       acc.sessionUpdatedAt = iso;
     }
     if (typeof outcome.threadId === 'string' && outcome.threadId.trim()) {
@@ -1118,8 +1151,13 @@ export class MuseAccountStore {
       acc.lastUsageCheck = normalizeUsageCheck({ ...probe.usageCheck, at: iso });
     }
 
-    if (probe?.refreshedSessionBlob && typeof probe.refreshedSessionBlob === 'object') {
-      acc.sessionBlob = structuredClone(probe.refreshedSessionBlob);
+    if (
+      probe?.refreshedSessionBlob
+      && typeof probe.refreshedSessionBlob === 'object'
+      && probe?.state !== 'error'
+      && probe?.state !== 'login_required'
+    ) {
+      acc.sessionBlob = mergeSessionPreservingFreshVmAuth(acc.sessionBlob, probe.refreshedSessionBlob, this._now());
       acc.sessionUpdatedAt = iso;
     }
 

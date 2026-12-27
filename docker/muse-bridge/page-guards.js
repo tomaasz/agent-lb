@@ -470,3 +470,53 @@ export async function dismissMusePromoOverlays(page, {
 
   return { dismissed: dismissedKinds.length, kinds: dismissedKinds };
 }
+
+export function isBlankOrBrowserErrorUrl(urlStr) {
+  const u = String(urlStr || '').trim();
+  return !u || u === 'about:blank' || u.startsWith('chrome-error://');
+}
+
+export async function gotoMuseWith503Retry(page, targetUrl, museOrigin, {
+  timeoutMs = 30000,
+  retryDelayMs = 2000,
+  sleep = defaultSleep,
+  onBeforeRetry = null,
+} = {}) {
+  try {
+    let doc = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    if (doc?.status?.() === 503 && new URL(doc.url()).origin === museOrigin) {
+      await sleep(retryDelayMs);
+      if (typeof onBeforeRetry === 'function') onBeforeRetry();
+      doc = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      if (doc?.status?.() === 503 && new URL(doc.url()).origin === museOrigin) {
+        return { ok: false, detail: 'muse_upstream_unavailable' };
+      }
+    }
+    return { ok: true, doc };
+  } catch (navErr) {
+    return { ok: false, detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` };
+  }
+}
+
+export async function reloadMuseOnTransient503(page, museOrigin, {
+  timeoutMs = 25000,
+  retryDelayMs = 2000,
+  sleep = defaultSleep,
+  onBeforeRetry = null,
+} = {}) {
+  try {
+    await sleep(retryDelayMs);
+    if (typeof onBeforeRetry === 'function') onBeforeRetry();
+    const doc = await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs });
+    const curUrl = typeof page.url === 'function' ? page.url() : '';
+    if (isBlankOrBrowserErrorUrl(curUrl)) {
+      return { ok: false, detail: 'navigation_blank_page' };
+    }
+    if (doc?.status?.() === 503 && new URL(doc.url()).origin === museOrigin) {
+      return { ok: false, detail: 'muse_upstream_unavailable' };
+    }
+    return { ok: true, doc, url: curUrl };
+  } catch (reloadErr) {
+    return { ok: false, detail: `reload_failed: ${String(reloadErr?.message || reloadErr).slice(0, 120)}` };
+  }
+}

@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.6.0';
+const EXT_VERSION = '2.6.1';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -317,20 +317,45 @@ function setAutofillBadge(text, color, clearAfterMs = 0) {
   }
 }
 
-async function waitForFreshMuseCookiesInStore(storeId, token) {
+function hasMuseVmAuthCookie(cookies) {
+  if (!Array.isArray(cookies)) return false;
+  return cookies.some((c) => c && (c.domain === 'muse.ai' || String(c.domain || '').endsWith('.muse.ai')) && c.name === 'hatch_vml');
+}
+
+async function waitForFreshMuseCookiesInStore(storeId, token, {
+  tabId = null,
+  maxAttempts = 22,
+  delayMs = 1500,
+  reloadAtAttempt = 10,
+} = {}) {
   let latestCookies = [];
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  let reloadedOnce = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (token?.cancelled) return [];
     const cookies = await collectMuseCookiesFromStore(storeId);
     const museCookies = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai'));
     if (museCookies.length > 0) {
       latestCookies = cookies;
-      if (museCookies.some((c) => c.name === 'hatch_vml')) {
+      if (hasMuseVmAuthCookie(museCookies)) {
         return cookies;
       }
+      // If Muse finished OIDC login (`hatch_sess` present) but VM auth cookie (`hatch_vml`) hasn't arrived
+      // after ~15s (e.g. waking a cold VM or transient 503), trigger one gentle tab reload to force `/api/hatch/token`.
+      if (
+        !reloadedOnce
+        && attempt >= reloadAtAttempt
+        && tabId
+        && chrome.tabs
+        && typeof chrome.tabs.reload === 'function'
+      ) {
+        reloadedOnce = true;
+        try {
+          await chrome.tabs.reload(tabId);
+        } catch { /* non-fatal */ }
+      }
     }
-    if (attempt < 5) {
-      await sleep(1500);
+    if (attempt + 1 < maxAttempts) {
+      await sleep(delayMs);
     }
   }
   return latestCookies;
@@ -507,10 +532,13 @@ async function runIncognitoSingleAccountLogin({
 
       if (res.status === 'logged_in') {
         const fakeToken = { get cancelled() { return isCancelled(); } };
-        const cookies = await waitForFreshMuseCookiesInStore(storeId, fakeToken);
+        const cookies = await waitForFreshMuseCookiesInStore(storeId, fakeToken, { tabId });
         const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
         if (isCancelled()) return { ok: false, reason: 'cancelled' };
         if (museCount === 0) return { ok: false, reason: 'no_muse_cookies' };
+        if (!hasMuseVmAuthCookie(cookies)) {
+          return { ok: false, reason: 'missing_vm_auth_cookie' };
+        }
         const imp = await agentLbApiBg(
           `/accounts/${encodeURIComponent(accountName)}/import-session`,
           'POST',
@@ -956,7 +984,7 @@ function startTabLoginAutofill({
         if (res.status === 'logged_in') {
           if (canAutoSave && redirectedToLogin && lastOpenedMuseSession?.tabId === tabId) {
             setAutofillBadge('SAVE', '#1f6feb');
-            const cookies = await waitForFreshMuseCookiesInStore(storeId, token);
+            const cookies = await waitForFreshMuseCookiesInStore(storeId, token, { tabId });
             const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
             if (!token.cancelled && lastOpenedMuseSession?.tabId === tabId && museCount > 0) {
               try {

@@ -23,6 +23,9 @@ import {
   installMuseImmutableAssetRoute,
   createMuseVmAuthTracker,
   dismissMusePromoOverlays,
+  isBlankOrBrowserErrorUrl,
+  gotoMuseWith503Retry,
+  reloadMuseOnTransient503,
 } from './page-guards.js';
 import {
   parseResetTimestampIso,
@@ -1532,21 +1535,45 @@ async function handleCheckSession(body) {
           }
         });
       }
-      try {
-        const document = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        if (document?.status() === 503 && new URL(document.url()).origin === museOrigin) {
-          return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
-        }
-      } catch (navErr) {
-        return { status: 200, data: { state: 'error', detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` } };
+      const navRes = await gotoMuseWith503Retry(page, targetUrl, museOrigin, {
+        timeoutMs: 30000,
+        retryDelayMs: 2000,
+        onBeforeRetry: () => { museUnavailable = false; },
+      });
+      if (!navRes.ok) {
+        return { status: 200, data: { state: 'error', detail: navRes.detail } };
       }
       // Wait for WebSocket hydration (Settings + chat log / Connected) or login redirect
       let hydration = await waitForMuseChatHydration(page, 16000);
       await page.waitForTimeout(1000);
       let curUrl = page.url();
       let txt = await getCleanVisibleText(page, 6000);
-      if (!curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://')) {
+      if (isBlankOrBrowserErrorUrl(curUrl)) {
         return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
+      }
+      // If transient 503 prevented chat/Settings hydration on the first load (and we are not on login), retry once.
+      if (
+        museUnavailable
+        && !hydration?.connected
+        && !hydration?.logLen
+        && new URL(curUrl).origin === museOrigin
+        && !(await isMuseLoginPage(page, curUrl, txt, museOrigin))
+      ) {
+        const relRes = await reloadMuseOnTransient503(page, museOrigin, {
+          timeoutMs: 25000,
+          retryDelayMs: 2000,
+          onBeforeRetry: () => { museUnavailable = false; },
+        });
+        if (!relRes.ok) {
+          return { status: 200, data: { state: 'error', detail: relRes.detail } };
+        }
+        hydration = await waitForMuseChatHydration(page, 12000);
+        await page.waitForTimeout(800);
+        curUrl = page.url();
+        txt = await getCleanVisibleText(page, 6000);
+        if (isBlankOrBrowserErrorUrl(curUrl)) {
+          return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
+        }
       }
       const needsLogin = await isMuseLoginPage(page, curUrl, txt, museOrigin);
       if (renewSession && needsLogin && body.accountEmail) {

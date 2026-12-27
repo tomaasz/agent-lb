@@ -570,7 +570,7 @@ export function createMuseControlHandler({
           action: 'report',
           source: 'agent-lb',
         }).catch(() => {});
-      } else if ((wasTokenLimited || (renewSession && readUsage
+      } else if ((wasTokenLimited || (readUsage
         && internal.usage?.weeklyUsedPct >= 100 && probe.usage.weeklyUsedPct < 100))
         && (readUsage || internal.transport === 'http-api')
         && updated && !updated.tokenLimitReportedAt
