@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.5.1';
+const EXT_VERSION = '2.5.2';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -297,8 +297,48 @@ async function revealAccountPasswordInBg(accountName, conn) {
   return '';
 }
 
+function setAutofillBadge(text, color, clearAfterMs = 0) {
+  if (activeJob && (activeJob.state === 'running' || activeJob.state === 'paused')) return;
+  setBadge(text, color);
+  if (clearAfterMs > 0) {
+    setTimeout(() => {
+      if (!activeJob || (activeJob.state !== 'running' && activeJob.state !== 'paused')) {
+        setBadge('', '#1f6feb');
+      }
+    }, clearAfterMs);
+  }
+}
+
+async function waitForFreshMuseCookiesInStore(storeId, token) {
+  let latestCookies = [];
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    if (token?.cancelled) return [];
+    const cookies = await collectMuseCookiesFromStore(storeId);
+    const museCookies = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai'));
+    if (museCookies.length > 0) {
+      latestCookies = cookies;
+      if (museCookies.some((c) => c.name === 'hatch_vml')) {
+        return cookies;
+      }
+    }
+    if (attempt < 5) {
+      await sleep(1500);
+    }
+  }
+  return latestCookies;
+}
+
+async function notifyAgentLbTabMuseRefresh(conn, payload) {
+  try {
+    const tab = await findOpenAgentLbTabBg(conn?.agentLbTabId || null);
+    if (!tab?.id) return;
+    await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_MUSE_REFRESH', ...payload });
+  } catch { /* non-fatal */ }
+}
+
 function startTabLoginAutofill({
   tabId,
+  storeId = null,
   email,
   password = '',
   freshLogin = true,
@@ -308,7 +348,8 @@ function startTabLoginAutofill({
 }) {
   const cleanEmail = typeof email === 'string' && !CONTROL_CHAR_RE.test(email) ? email.trim().toLowerCase().slice(0, 160) : '';
   let secretPassword = typeof password === 'string' && !CONTROL_CHAR_RE.test(password) ? password : '';
-  if (!tabId || (!cleanEmail && !secretPassword && !hasPassword)) return false;
+  const canAutoSave = Boolean(accountName && conn && storeId);
+  if (!tabId || (!cleanEmail && !secretPassword && !hasPassword && !canAutoSave)) return false;
   if (!chrome.scripting || typeof chrome.scripting.executeScript !== 'function') return false;
 
   const prev = activeTabAutofills.get(tabId);
@@ -322,17 +363,18 @@ function startTabLoginAutofill({
     let passwordRevealAttempted = Boolean(secretPassword);
     let lastSubmittedOtp = '';
     let lastClickAt = 0;
+    let manualHandoff = false;
     const loginStartedAtMs = Date.now();
     const seenEmailIds = new Set();
     const tmailTabContext = { tabId: null };
     let tmailToken = '';
     let tmailApiBase = null;
     let tmailInitFailed = false;
-    let deadline = Date.now() + (freshLogin ? 120_000 : 15_000);
+    let deadline = Date.now() + (freshLogin ? 150_000 : 15_000);
     let redirectedToLogin = freshLogin;
     try {
       while (!token.cancelled && Date.now() < deadline) {
-        await sleep(1100);
+        await sleep(manualHandoff ? 2000 : 1100);
         if (token.cancelled) break;
         let tab;
         try {
@@ -352,11 +394,11 @@ function startTabLoginAutofill({
             continue;
           }
           redirectedToLogin = true;
-          deadline = Date.now() + 120_000;
+          deadline = Date.now() + 150_000;
         }
         if (tab.status === 'loading') continue;
 
-        if (!passwordRevealAttempted && hasPassword && accountName && conn) {
+        if (!manualHandoff && !passwordRevealAttempted && hasPassword && accountName && conn) {
           passwordRevealAttempted = true;
           secretPassword = await revealAccountPasswordInBg(accountName, conn);
           if (token.cancelled) break;
@@ -367,15 +409,26 @@ function startTabLoginAutofill({
           const exec = await chrome.scripting.executeScript({
             target: { tabId },
             func: inspectAndActOnLoginPage,
-            args: [{
-              email: cleanEmail,
-              password: secretPassword,
-              otpCode: '',
-              emailSubmitted,
-              passwordSubmitted,
-              lastSubmittedOtp,
-              canClickButton: (Date.now() - lastClickAt) > 2500,
-            }],
+            args: [manualHandoff
+              ? {
+                passive: true,
+                email: '',
+                password: '',
+                otpCode: '',
+                emailSubmitted: true,
+                passwordSubmitted: true,
+                lastSubmittedOtp: '',
+                canClickButton: false,
+              }
+              : {
+                email: cleanEmail,
+                password: secretPassword,
+                otpCode: '',
+                emailSubmitted,
+                passwordSubmitted,
+                lastSubmittedOtp,
+                canClickButton: (Date.now() - lastClickAt) > 2500,
+              }],
           });
           res = exec?.[0]?.result || null;
         } catch {
@@ -383,13 +436,77 @@ function startTabLoginAutofill({
         }
         if (!res || token.cancelled) continue;
 
-        if (res.status === 'logged_in' || res.status === 'human_gate') {
+        if (res.status === 'logged_in') {
+          if (canAutoSave && redirectedToLogin && lastOpenedMuseSession?.tabId === tabId) {
+            setAutofillBadge('SAVE', '#1f6feb');
+            const cookies = await waitForFreshMuseCookiesInStore(storeId, token);
+            const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
+            if (!token.cancelled && lastOpenedMuseSession?.tabId === tabId && museCount > 0) {
+              try {
+                const imp = await agentLbApiBg(
+                  `/accounts/${encodeURIComponent(accountName)}/import-session`,
+                  'POST',
+                  { cookies, verify: true },
+                  conn,
+                );
+                if (imp && imp.ok) {
+                  setAutofillBadge('OK', '#2ea043', 6000);
+                  await notifyAgentLbTabMuseRefresh(conn, {
+                    accountName,
+                    ok: true,
+                    cookieCount: imp.data?.imported?.cookieCount || cookies.length,
+                    state: imp.data?.probe?.state || null,
+                    weeklyUsedPct: typeof imp.data?.probe?.usage?.weeklyUsedPct === 'number'
+                      ? imp.data.probe.usage.weeklyUsedPct
+                      : null,
+                  });
+                } else {
+                  setAutofillBadge('ERR', '#f85149', 8000);
+                  await notifyAgentLbTabMuseRefresh(conn, {
+                    accountName,
+                    ok: false,
+                    error: imp?.data?.error || imp?.error || `HTTP ${imp?.status || 0}`,
+                  });
+                }
+              } catch (saveErr) {
+                setAutofillBadge('ERR', '#f85149', 8000);
+                await notifyAgentLbTabMuseRefresh(conn, {
+                  accountName,
+                  ok: false,
+                  error: saveErr?.message || 'auto_save_failed',
+                });
+              }
+            } else {
+              setAutofillBadge('', '#1f6feb');
+            }
+          }
           break;
+        }
+        if (manualHandoff) {
+          continue;
+        }
+        if (res.status === 'human_gate') {
+          manualHandoff = true;
+          secretPassword = '';
+          tmailToken = '';
+          await closeTabSafe(tmailTabContext.tabId);
+          tmailTabContext.tabId = null;
+          setAutofillBadge('WAIT', '#d29922');
+          if (!canAutoSave) break;
+          continue;
         }
         if (res.status === 'needs_otp') {
           if (!cleanEmail || !secretPassword || tmailInitFailed || !isSupportedTmailAutoOtpEmail(cleanEmail)) {
-            break;
+            manualHandoff = true;
+            secretPassword = '';
+            tmailToken = '';
+            await closeTabSafe(tmailTabContext.tabId);
+            tmailTabContext.tabId = null;
+            setAutofillBadge('OTP', '#d29922');
+            if (!canAutoSave) break;
+            continue;
           }
+          setAutofillBadge('OTP', '#d29922');
           if (!tmailApiBase) {
             try {
               const sess = await tmailCreateSession(
@@ -402,7 +519,13 @@ function startTabLoginAutofill({
               tmailApiBase = sess.apiBase;
             } catch {
               tmailInitFailed = true;
-              break;
+              manualHandoff = true;
+              secretPassword = '';
+              tmailToken = '';
+              await closeTabSafe(tmailTabContext.tabId);
+              tmailTabContext.tabId = null;
+              if (!canAutoSave) break;
+              continue;
             }
           }
           let foundOtp = null;
@@ -450,7 +573,13 @@ function startTabLoginAutofill({
             await sleep(2500);
           }
           if (!foundOtp || token.cancelled) {
-            break;
+            manualHandoff = true;
+            secretPassword = '';
+            tmailToken = '';
+            await closeTabSafe(tmailTabContext.tabId);
+            tmailTabContext.tabId = null;
+            if (!canAutoSave) break;
+            continue;
           }
           if (foundOtp.emailId) seenEmailIds.add(String(foundOtp.emailId));
           try {
@@ -470,7 +599,7 @@ function startTabLoginAutofill({
             if (fillExec?.[0]?.result?.status === 'submitted_otp') {
               lastSubmittedOtp = foundOtp.code;
               lastClickAt = Date.now();
-              deadline = Math.max(deadline, Date.now() + 30_000);
+              deadline = Math.max(deadline, Date.now() + 45_000);
             }
           } catch { /* retry next tick */ }
           await closeTabSafe(tmailTabContext.tabId);
@@ -635,9 +764,10 @@ async function applyMuseCookiesAndOpen(rawCookiesOrOpts, rawTargetUrl) {
   }
 
   const autofillStarted = Boolean(
-    (email || password || opts.hasPassword)
+    (email || password || opts.hasPassword || (freshLogin && accountName && opts.conn))
     && startTabLoginAutofill({
       tabId,
+      storeId,
       email,
       password,
       freshLogin,
@@ -1191,6 +1321,10 @@ function inspectAndActOnLoginPage(stepInput) {
 
   if (isMuseHost && !isLoggedOutPath && (hasComposer || (hasLoggedInNav && !hasLandingLoginBtn))) {
     return { status: 'logged_in', url, title };
+  }
+
+  if (stepInput && stepInput.passive) {
+    return { status: 'waiting', url, title };
   }
 
   // 3. Collect visible text-like inputs
@@ -1795,7 +1929,7 @@ async function waitWhilePaused(job) {
             const [{ result } = {}] = await chrome.scripting.executeScript({
               target: { tabId: job.tabId },
               func: inspectAndActOnLoginPage,
-              args: [{ canClickButton: false, emailSubmitted: true, passwordSubmitted: true }],
+              args: [{ passive: true, canClickButton: false, emailSubmitted: true, passwordSubmitted: true }],
             });
             if (result?.status === 'logged_in') {
               addJobLog(job, 'Wykryto ręczne dokończenie logowania na muse.ai — wznawiam zapis sesji.');

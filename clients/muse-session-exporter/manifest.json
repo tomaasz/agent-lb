@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AgentLB Muse Session Bridge",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "incognito": "spanning",
   "description": "Mostek sesji muse.ai dla AgentLB: zapis sesji bez noVNC (również z okna prywatnego), otwieranie kont w oknie prywatnym z autowypełnianiem logowania, auto-dodawanie OTP oraz 1-klik aktualizacja.",
   "permissions": [

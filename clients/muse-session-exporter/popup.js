@@ -64,7 +64,7 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.5.1' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.5.2' };
   let savedOnboardRegion = '';
   let latestServerExt = null;
   let selfUpdateInFlight = false;
@@ -534,7 +534,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.5.1';
+    const localVersion = nativeUpdaterState.version || '2.5.2';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0

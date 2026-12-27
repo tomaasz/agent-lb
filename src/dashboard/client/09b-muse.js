@@ -100,6 +100,25 @@ var museFleetModule = (function () {
       if (!window.location || !window.location.origin || window.location.origin === 'null' || ev.origin !== window.location.origin) return;
       var data = ev.data;
       if (!data || typeof data !== 'object' || data.channel !== 'agentlb-muse-ext-res') return;
+      if (data.event === 'session_auto_saved') {
+        var autoAcc = typeof data.accountName === 'string' && data.accountName ? data.accountName : 'Muse';
+        if (data.ok) {
+          var autoCnt = typeof data.cookieCount === 'number' && data.cookieCount > 0 ? String(data.cookieCount) : '?';
+          var extraParts = [];
+          if (typeof data.weeklyUsedPct === 'number') extraParts.push(data.weeklyUsedPct + '%');
+          if (data.state === 'healthy') extraParts.push('OK');
+          var autoMsg = t('museExtAutoSavedMsg').replace('{name}', autoAcc).replace('{count}', autoCnt)
+            + (extraParts.length ? (' · ' + extraParts.join(' · ')) : '');
+          notifyMuse(autoMsg);
+          loadMuseFleet();
+        } else {
+          notifyMuse(
+            t('museExtAutoSaveErr').replace('{name}', autoAcc).replace('{err}', data.error || 'save_failed'),
+            true,
+          );
+        }
+        return;
+      }
       var entry = data.reqId ? extPending[data.reqId] : null;
       if (!entry) return;
       delete extPending[data.reqId];

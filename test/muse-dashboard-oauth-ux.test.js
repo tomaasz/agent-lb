@@ -661,6 +661,27 @@ test("Dashboard extension bridge renders Open in tab & Save from browser buttons
   assert.equal(apiCalls.some((c) => c.url.endsWith("/import-session") && c.body?.verify === true), true);
   assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Zaimportowano sesję")), true);
 
+  // Extension auto-save event notifies user and reloads Muse fleet automatically
+  const loadsBeforeAuto = apiCalls.filter((c) => c.url === "/agent-lb/api/muse/accounts").length;
+  for (const fn of winListeners.get("message") || []) {
+    fn({
+      source: mockWin,
+      origin: "https://agentlb.gotova.pl",
+      data: {
+        channel: "agentlb-muse-ext-res",
+        event: "session_auto_saved",
+        accountName: "jan@gmail.com",
+        ok: true,
+        cookieCount: 12,
+        state: "healthy",
+        weeklyUsedPct: 21,
+      },
+    });
+  }
+  await flushMicrotasks();
+  assert.equal(notes.some((n) => n.kind === "ok" && n.text.includes("Automatycznie zapisano sesję dla jan@gmail.com") && n.text.includes("21%")), true);
+  assert.equal(apiCalls.filter((c) => c.url === "/agent-lb/api/muse/accounts").length, loadsBeforeAuto + 1);
+
   // Manifest includes https://agentlb.gotova.pl/* and MV3 service worker + bridge content script, with valid Chrome match patterns only
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "clients/muse-session-exporter/manifest.json"), "utf8"));
   assert.equal(manifest.manifest_version, 3);

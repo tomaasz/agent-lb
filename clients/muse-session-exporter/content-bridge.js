@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.5.1';
+  const EXT_VERSION = '2.5.2';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
@@ -137,6 +137,23 @@
     if (!message || typeof message !== 'object') return false;
     if (message.type === 'AGENTLB_TAB_PING') {
       sendResponse({ ok: true, origin: pageOrigin, version: EXT_VERSION });
+      return false;
+    }
+    if (message.type === 'AGENTLB_TAB_MUSE_REFRESH') {
+      window.postMessage(
+        {
+          channel: RES_CHANNEL,
+          event: 'session_auto_saved',
+          accountName: typeof message.accountName === 'string' ? message.accountName : '',
+          ok: Boolean(message.ok),
+          cookieCount: typeof message.cookieCount === 'number' ? message.cookieCount : 0,
+          state: typeof message.state === 'string' ? message.state : null,
+          weeklyUsedPct: typeof message.weeklyUsedPct === 'number' ? message.weeklyUsedPct : null,
+          error: typeof message.error === 'string' ? message.error : null,
+        },
+        pageOrigin,
+      );
+      sendResponse({ ok: true });
       return false;
     }
     if (message.type === 'AGENTLB_TAB_API') {
