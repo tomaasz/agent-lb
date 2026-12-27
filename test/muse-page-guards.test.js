@@ -6,6 +6,8 @@ import {
   isCacheableImmutableAsset,
   installMuseImmutableAssetRoute,
   createMuseVmAuthTracker,
+  classifyMusePromoOverlayText,
+  dismissMusePromoOverlays,
 } from '../docker/muse-bridge/page-guards.js';
 
 function createFakePage() {
@@ -255,4 +257,116 @@ test('createMuseVmAuthTracker flags 401 hatch_vm_auth_no_match and ignores stale
   });
   resolveSlowBody(JSON.stringify({ code: 'hatch_vm_auth_no_match' }));
   assert.deepEqual(await tracker.getState(), { failed: false, detail: null });
+});
+
+test('classifyMusePromoOverlayText matches Muse Network & desktop promos while strictly protecting Settings, approvals, and limits', () => {
+  // Real Polish promo overlays from Muse UI
+  assert.equal(
+    classifyMusePromoOverlayText(
+      'Twój Muse. Ich Muse. W kontakcie. Dzięki Muse Network możesz połączyć swojego Muse z Muse innych osób, aby wspólnie wykonywać zadania, pracować nad projektami i uzgadniać plany. Przejdź do Muse Network',
+    ),
+    'muse_network_promo',
+  );
+  assert.equal(
+    classifyMusePromoOverlayText(
+      'Poznaj aplikację Muse dla systemu Windows Korzystaj z aplikacji Muse na komputerze – wystarczy kliknięcie lub skrót, a Twoje pliki i aplikacje będą zawsze pod ręką. Pobierz dla systemu Windows',
+    ),
+    'desktop_app_promo',
+  );
+  // English equivalents
+  assert.equal(
+    classifyMusePromoOverlayText('Your Muse. Their Muse. Connected. Go to Muse Network to collaborate.'),
+    'muse_network_promo',
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Get the Muse app for macOS. Download Muse for macOS for faster access.'),
+    'desktop_app_promo',
+  );
+
+  // Protected UI surfaces must NEVER be classified as dismissible promos
+  assert.equal(
+    classifyMusePromoOverlayText('Ustawienia Ogólne Przejdź do Muse Network'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Łączniki Przejdź do Muse Network'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Zatwierdź połączenie lub Odrzuć — Przejdź do Muse Network'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Wymaga zatwierdzenia: Dysk Google — Zezwól na zapis w folderze _akta_trans_exchange'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Osiągnięto limit tygodniowy tokenów. Limit użycia zresetuje się 31 gru.'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Limit wiadomości przekroczony — spróbuj ponownie później. Przejdź do Muse Network'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Zaloguj się ponownie, aby przejść do Muse Network'),
+    null,
+  );
+  assert.equal(
+    classifyMusePromoOverlayText('Muse jest odłączony. Aby ponownie korzystać z Muse, zaloguj się.'),
+    null,
+  );
+});
+
+test('dismissMusePromoOverlays closes stacked modal and floating promo card sequentially, falls back to next candidate if first fails, and stops on repeat', async () => {
+  const clicks = [];
+  const keys = [];
+  const queue = [
+    [
+      { kind: 'muse_network_promo', isModal: true, method: 'click', x: 650, y: 230 },
+      { kind: 'muse_network_promo', isModal: true, method: 'escape', x: 0, y: 0 },
+      { kind: 'desktop_app_promo', isModal: false, method: 'click', x: 318, y: 468 },
+    ],
+    [
+      { kind: 'desktop_app_promo', isModal: false, method: 'click', x: 318, y: 468 },
+    ],
+    [],
+  ];
+  const fakePage = {
+    isClosed: () => false,
+    async evaluate() {
+      return queue.shift() ?? [];
+    },
+    mouse: {
+      async click(x, y) { clicks.push([x, y]); },
+    },
+    keyboard: {
+      async press(k) { keys.push(k); },
+    },
+  };
+
+  const res = await dismissMusePromoOverlays(fakePage, { waitMs: 1, sleep: async () => {} });
+  assert.deepEqual(res, { dismissed: 2, kinds: ['muse_network_promo', 'desktop_app_promo'] });
+  assert.deepEqual(clicks, [[650, 230], [318, 468]]);
+  assert.deepEqual(keys, []);
+
+  // If clicking modal fails to dismiss it, fallback tries Escape and then moves on to the floating card without looping
+  const stuckClicks = [];
+  const stuckKeys = [];
+  const stuckPage = {
+    isClosed: () => false,
+    async evaluate() {
+      return [
+        { kind: 'muse_network_promo', isModal: true, method: 'click', x: 650, y: 230 },
+        { kind: 'muse_network_promo', isModal: true, method: 'escape', x: 0, y: 0 },
+        { kind: 'desktop_app_promo', isModal: false, method: 'click', x: 318, y: 468 },
+      ];
+    },
+    mouse: { async click(x, y) { stuckClicks.push([x, y]); } },
+    keyboard: { async press(k) { stuckKeys.push(k); } },
+  };
+  const stuckRes = await dismissMusePromoOverlays(stuckPage, { maxPasses: 5, waitMs: 1, sleep: async () => {} });
+  assert.deepEqual(stuckRes, { dismissed: 3, kinds: ['muse_network_promo', 'muse_network_promo', 'desktop_app_promo'] });
+  assert.deepEqual(stuckClicks, [[650, 230], [318, 468]]);
+  assert.deepEqual(stuckKeys, ['Escape']);
 });

@@ -22,6 +22,7 @@ import {
   createImmutableAssetCache,
   installMuseImmutableAssetRoute,
   createMuseVmAuthTracker,
+  dismissMusePromoOverlays,
 } from './page-guards.js';
 import {
   parseResetTimestampIso,
@@ -561,6 +562,7 @@ async function handleSend(body) {
       // Wait for WebSocket hydration so Muse Connected & [role="log"] are live BEFORE touching composer!
       await waitForMuseChatHydration(page, 18000);
       await page.waitForTimeout(1000);
+      await dismissMusePromoOverlays(page);
       if (wantsNewThread) {
         const sideChatSelectors = [
           'button:has-text("Nowy czat poboczny")',
@@ -1270,6 +1272,7 @@ async function openMuseSettingsDialog(page, diag = []) {
     diag.push('s0_open');
     return existing;
   }
+  await dismissMusePromoOverlays(page);
 
   // Strategy 1: Exact Settings / Ustawienia trigger button (waits up to 6s for slow sidebar hydration)
   const trigger = await findFirstVisible(page, EXACT_SETTINGS_TRIGGER_SELECTORS, 6000);
@@ -1563,6 +1566,7 @@ async function handleCheckSession(body) {
           data: { state: 'login_required', detail: vmAuthBeforeScrape.detail || 'hatch_vm_auth_no_match' },
         };
       }
+      await dismissMusePromoOverlays(page);
       if (renewSession && (needsLogin || visitedLogin) && !await museAccountMatches(page, body.accountEmail)) {
         return { status: 200, data: { state: 'login_required', detail: 'muse_account_identity_unconfirmed' } };
       }
