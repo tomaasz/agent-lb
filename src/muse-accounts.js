@@ -14,6 +14,31 @@ import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
 import { getMuseResetTime } from './muse-reset-date.js';
 
 const USAGE_CHECK_RESULTS = new Set(['read', 'no_reading', 'login_required', 'vpn_unavailable', 'muse_unavailable']);
+const VM_AUTH_EXPIRING_SOON_MS = 6 * 3_600_000;
+
+/**
+ * Extract the `hatch_vml` Gateway VM auth cookie expiry from a Playwright `sessionBlob`
+ * as an ISO-8601 timestamp (read-only metadata; never exposes cookie values).
+ *
+ * @param {any} sessionBlob
+ * @returns {string | null}
+ */
+export function extractVmAuthExpiresAt(sessionBlob) {
+  const cookies = Array.isArray(sessionBlob?.cookies) ? sessionBlob.cookies : null;
+  if (!cookies || cookies.length === 0) return null;
+  let bestMs = null;
+  for (const c of cookies) {
+    if (!c || typeof c !== 'object') continue;
+    if (String(c.name || '') !== 'hatch_vml') continue;
+    const dom = String(c.domain || '').trim().toLowerCase();
+    if (dom !== 'muse.ai' && dom !== '.muse.ai') continue;
+    const rawExp = Number(c.expires ?? c.expirationDate);
+    if (!Number.isFinite(rawExp) || rawExp <= 0) continue;
+    const ms = Math.floor(rawExp) * 1000;
+    if (bestMs === null || ms > bestMs) bestMs = ms;
+  }
+  return bestMs !== null ? new Date(bestMs).toISOString() : null;
+}
 
 function normalizeUsageCheck(check) {
   if (!USAGE_CHECK_RESULTS.has(check?.result) || !Number.isFinite(Date.parse(check?.at))) return null;
@@ -1354,6 +1379,11 @@ export class MuseAccountStore {
     const limitResetTime = acc.tokenLimitResetAt ? getMuseResetTime(acc) : NaN;
     const limitResetFromUsage = limitResetTime === weeklyResetDay
       && acc.tokenLimitReason?.startsWith('Weekly limit 100% (resets ');
+    const hasWebSession = Boolean(acc.sessionBlob && acc.transport !== 'http-api');
+    const vmAuthExpiresAt = hasWebSession ? extractVmAuthExpiresAt(acc.sessionBlob) : null;
+    const vmAuthExpiryMs = vmAuthExpiresAt ? Date.parse(vmAuthExpiresAt) : NaN;
+    const vmAuthExpiringSoon = hasWebSession
+      && (!Number.isFinite(vmAuthExpiryMs) || (vmAuthExpiryMs - now) <= VM_AUTH_EXPIRING_SOON_MS);
     return {
       name: acc.name,
       label: acc.label,
@@ -1368,6 +1398,8 @@ export class MuseAccountStore {
       enabled: acc.enabled,
       state,
       hasSession: Boolean(acc.sessionBlob),
+      vmAuthExpiresAt,
+      vmAuthExpiringSoon,
       hasPassword: Boolean(acc.password),
       hasMuseCodeAuth: this._hasMuseCodeAuth(acc),
       museCodeConnected: this._hasMuseCodeAuth(acc),

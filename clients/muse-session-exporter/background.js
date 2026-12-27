@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.5.2';
+const EXT_VERSION = '2.6.0';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -109,7 +109,13 @@ function normalizeMuseTargetUrl(rawUrl) {
 
 const ALLOWED_AUTOFILL_HOSTS_RE = /(?:^|\.)(?:muse\.ai|auth\.meta\.com|accountscenter\.meta\.com|meta\.ai)$/i;
 const TMAIL_AUTO_OTP_DOMAINS = new Set(['wapium.com', 'tmailgo.com', 'tmail.pk']);
+const AUTO_RENEW_ALARM = 'agentlb_muse_auto_renew';
+const DEFAULT_AUTO_RENEW_INTERVAL_MIN = 60;
+const DEFAULT_AUTO_RENEW_LEAD_HOURS = 6;
+const RENEW_ACCOUNT_COOLDOWN_MS = 30 * 60_000;
 const activeTabAutofills = new Map();
+const renewAccountCooldowns = new Map();
+let activeRenewJob = null;
 
 function isSupportedTmailAutoOtpEmail(email) {
   if (typeof email !== 'string') return false;
@@ -206,7 +212,9 @@ async function findIncognitoMuseStoreInfo() {
     if (chrome.tabs && typeof chrome.tabs.query === 'function') {
       const allTabs = await chrome.tabs.query({}).catch(() => []);
       const incognitoMuseTabs = (Array.isArray(allTabs) ? allTabs : []).filter(
-        (t) => t && t.incognito === true && t.id && /^https:\/\/([^/]*\.)?(?:muse\.ai|meta\.com|meta\.ai)\//i.test(String(t.url || '')),
+        (t) => t && t.incognito === true && t.id
+          && !(activeRenewJob?.windowId && t.windowId === activeRenewJob.windowId)
+          && /^https:\/\/([^/]*\.)?(?:muse\.ai|meta\.com|meta\.ai)\//i.test(String(t.url || '')),
       );
       for (const tab of incognitoMuseTabs) {
         if (typeof tab.cookieStoreId === 'string' && tab.cookieStoreId) {
@@ -334,6 +342,515 @@ async function notifyAgentLbTabMuseRefresh(conn, payload) {
     if (!tab?.id) return;
     await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_MUSE_REFRESH', ...payload });
   } catch { /* non-fatal */ }
+}
+
+async function notifyAgentLbTabRenewDone(conn, payload) {
+  try {
+    const tab = await findOpenAgentLbTabBg(conn?.agentLbTabId || null);
+    if (!tab?.id) return;
+    await sendToTabAsync(tab.id, { type: 'AGENTLB_TAB_MUSE_RENEW_DONE', ...payload });
+  } catch { /* non-fatal */ }
+}
+
+function clampInt(val, min, max, fallback) {
+  const n = Math.round(Number(val));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+async function readAutoRenewConfig() {
+  const defaults = {
+    enabled: true,
+    intervalMin: DEFAULT_AUTO_RENEW_INTERVAL_MIN,
+    leadHours: DEFAULT_AUTO_RENEW_LEAD_HOURS,
+    lastRunAt: null,
+    lastSummary: null,
+  };
+  if (!chrome.storage?.local?.get) return defaults;
+  try {
+    const stored = await chrome.storage.local.get([
+      'autoRenewEnabled',
+      'autoRenewIntervalMin',
+      'autoRenewLeadHours',
+      'autoRenewLastRunAt',
+      'autoRenewLastSummary',
+    ]);
+    return {
+      enabled: stored.autoRenewEnabled !== false,
+      intervalMin: clampInt(stored.autoRenewIntervalMin, 15, 720, DEFAULT_AUTO_RENEW_INTERVAL_MIN),
+      leadHours: clampInt(stored.autoRenewLeadHours, 1, 24, DEFAULT_AUTO_RENEW_LEAD_HOURS),
+      lastRunAt: typeof stored.autoRenewLastRunAt === 'string' ? stored.autoRenewLastRunAt : null,
+      lastSummary: typeof stored.autoRenewLastSummary === 'string' ? stored.autoRenewLastSummary : null,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+async function syncAutoRenewAlarm() {
+  if (!chrome.alarms || typeof chrome.alarms.create !== 'function') return;
+  const cfg = await readAutoRenewConfig();
+  if (!cfg.enabled) {
+    try { await chrome.alarms.clear(AUTO_RENEW_ALARM); } catch { /* ignore */ }
+    return;
+  }
+  try {
+    const existing = typeof chrome.alarms.get === 'function' ? await chrome.alarms.get(AUTO_RENEW_ALARM) : null;
+    if (!existing || existing.periodInMinutes !== cfg.intervalMin) {
+      await chrome.alarms.create(AUTO_RENEW_ALARM, {
+        delayInMinutes: Math.min(cfg.intervalMin, 5),
+        periodInMinutes: cfg.intervalMin,
+      });
+    }
+  } catch { /* ignore */ }
+}
+
+function selectMuseAccountsForRenewal(accounts, {
+  nowMs = Date.now(),
+  leadHours = DEFAULT_AUTO_RENEW_LEAD_HOURS,
+  cooldownMap = null,
+  ignoreCooldown = false,
+} = {}) {
+  if (!Array.isArray(accounts)) return [];
+  const leadMs = clampInt(leadHours, 1, 24, DEFAULT_AUTO_RENEW_LEAD_HOURS) * 3_600_000;
+  const out = [];
+  for (const acc of accounts) {
+    if (!acc || !acc.name || acc.enabled === false) continue;
+    if (!acc.hasPassword || !isSupportedTmailAutoOtpEmail(acc.email)) continue;
+    if (acc.state === 'vpn_unavailable' || (acc.egress && acc.egress.ok === false)) continue;
+    if (!ignoreCooldown && cooldownMap) {
+      const lastAttempt = cooldownMap.get(acc.name);
+      if (lastAttempt && (nowMs - lastAttempt) < RENEW_ACCOUNT_COOLDOWN_MS) continue;
+    }
+    const vmMs = acc.vmAuthExpiresAt ? Date.parse(acc.vmAuthExpiresAt) : NaN;
+    const needsRenew = acc.state === 'login_required'
+      || !acc.hasSession
+      || acc.vmAuthExpiringSoon === true
+      || !Number.isFinite(vmMs)
+      || (vmMs - nowMs) <= leadMs;
+    if (needsRenew) out.push(acc);
+  }
+  out.sort((a, b) => {
+    const aLogin = a.state === 'login_required' || !a.hasSession ? 0 : 1;
+    const bLogin = b.state === 'login_required' || !b.hasSession ? 0 : 1;
+    if (aLogin !== bLogin) return aLogin - bLogin;
+    return String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: 'base' });
+  });
+  return out;
+}
+
+async function runIncognitoSingleAccountLogin({
+  tabId,
+  storeId,
+  accountName,
+  email,
+  password,
+  conn,
+  isCancelled,
+}) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  let secretPassword = String(password || '');
+  const tmailTabContext = { tabId: null };
+  let tmailToken = '';
+  let tmailApiBase = null;
+  const seenEmailIds = new Set();
+  const loginStartedAtMs = Date.now();
+  let emailSubmitted = false;
+  let passwordSubmitted = false;
+  let lastSubmittedOtp = '';
+  let lastClickAt = 0;
+
+  try {
+    await clearExistingMuseCookies(storeId);
+    await chrome.tabs.update(tabId, { url: 'https://muse.ai/', active: true });
+    await waitForTabReady(tabId, 15000);
+
+    const deadline = Date.now() + 120_000;
+    while (!isCancelled() && Date.now() < deadline) {
+      await sleep(1100);
+      if (isCancelled()) return { ok: false, reason: 'cancelled' };
+      let tab;
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch {
+        return { ok: false, reason: 'tab_closed' };
+      }
+      if (!tab) return { ok: false, reason: 'tab_closed' };
+      const tabUrl = String(tab.url || '');
+      if (!tabUrl || tabUrl === 'about:blank' || tab.status === 'loading') continue;
+      if (!isAllowedAutofillUrl(tabUrl)) continue;
+
+      let res = null;
+      try {
+        const exec = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: inspectAndActOnLoginPage,
+          args: [{
+            email: cleanEmail,
+            password: secretPassword,
+            otpCode: '',
+            emailSubmitted,
+            passwordSubmitted,
+            lastSubmittedOtp,
+            canClickButton: (Date.now() - lastClickAt) > 2500,
+          }],
+        });
+        res = exec?.[0]?.result || null;
+      } catch {
+        continue;
+      }
+      if (!res || isCancelled()) continue;
+
+      if (res.status === 'human_gate') {
+        return { ok: false, reason: `human_gate:${res.reason || 'captcha'}` };
+      }
+
+      if (res.status === 'logged_in') {
+        const fakeToken = { get cancelled() { return isCancelled(); } };
+        const cookies = await waitForFreshMuseCookiesInStore(storeId, fakeToken);
+        const museCount = cookies.filter((c) => c.domain === 'muse.ai' || c.domain.endsWith('.muse.ai')).length;
+        if (isCancelled()) return { ok: false, reason: 'cancelled' };
+        if (museCount === 0) return { ok: false, reason: 'no_muse_cookies' };
+        const imp = await agentLbApiBg(
+          `/accounts/${encodeURIComponent(accountName)}/import-session`,
+          'POST',
+          { cookies, verify: true },
+          conn,
+        );
+        if (!imp || !imp.ok) {
+          return { ok: false, reason: imp?.data?.error || imp?.error || `import_http_${imp?.status || 0}` };
+        }
+        await notifyAgentLbTabMuseRefresh(conn, {
+          accountName,
+          ok: true,
+          cookieCount: imp.data?.imported?.cookieCount || cookies.length,
+          state: imp.data?.probe?.state || null,
+          weeklyUsedPct: typeof imp.data?.probe?.usage?.weeklyUsedPct === 'number'
+            ? imp.data.probe.usage.weeklyUsedPct
+            : null,
+        });
+        return { ok: true, cookieCount: imp.data?.imported?.cookieCount || cookies.length };
+      }
+
+      if (res.status === 'needs_otp') {
+        if (!cleanEmail || !secretPassword || !isSupportedTmailAutoOtpEmail(cleanEmail)) {
+          return { ok: false, reason: 'otp_unsupported' };
+        }
+        if (!tmailApiBase) {
+          try {
+            const sess = await tmailCreateSession(
+              cleanEmail,
+              secretPassword,
+              AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+              tmailTabContext,
+            );
+            tmailToken = sess.token || '';
+            tmailApiBase = sess.apiBase;
+          } catch (err) {
+            return { ok: false, reason: err?.humanGate ? 'tmail_human_gate' : 'tmail_login_failed' };
+          }
+        }
+        let foundOtp = null;
+        const otpDeadline = Math.min(deadline, Date.now() + 75_000);
+        while (!isCancelled() && Date.now() < otpDeadline) {
+          try {
+            const { otp } = await tmailFindOtpOnce({
+              email: cleanEmail,
+              token: tmailToken,
+              apiBase: tmailApiBase,
+              seenIds: seenEmailIds,
+              minTimestampMs: loginStartedAtMs,
+              tabContext: tmailTabContext,
+            });
+            if (otp && otp.code && otp.code !== lastSubmittedOtp) {
+              foundOtp = otp;
+              break;
+            }
+          } catch (err) {
+            if (err?.humanGate) return { ok: false, reason: 'tmail_human_gate' };
+            if (err?.status === 401) {
+              try {
+                const refreshed = await tmailCreateSession(
+                  cleanEmail,
+                  secretPassword,
+                  AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                  tmailTabContext,
+                );
+                tmailToken = refreshed.token || '';
+              } catch {
+                return { ok: false, reason: 'tmail_auth_failed' };
+              }
+            }
+          }
+          await sleep(2500);
+        }
+        if (!foundOtp || isCancelled()) {
+          return { ok: false, reason: isCancelled() ? 'cancelled' : 'otp_timeout' };
+        }
+        if (foundOtp.emailId) seenEmailIds.add(String(foundOtp.emailId));
+        try {
+          const fillExec = await chrome.scripting.executeScript({
+            target: { tabId },
+            func: inspectAndActOnLoginPage,
+            args: [{
+              email: cleanEmail,
+              password: secretPassword,
+              otpCode: foundOtp.code,
+              emailSubmitted: true,
+              passwordSubmitted,
+              lastSubmittedOtp,
+              canClickButton: true,
+            }],
+          });
+          if (fillExec?.[0]?.result?.status === 'submitted_otp') {
+            lastSubmittedOtp = foundOtp.code;
+            lastClickAt = Date.now();
+          }
+        } catch { /* retry next tick */ }
+        await closeTabSafe(tmailTabContext.tabId);
+        tmailTabContext.tabId = null;
+        await sleep(2000);
+        continue;
+      }
+
+      if (res.status === 'submitted_email') {
+        emailSubmitted = true;
+        lastClickAt = Date.now();
+        await sleep(1200);
+        continue;
+      }
+      if (res.status === 'submitted_password') {
+        passwordSubmitted = true;
+        lastClickAt = Date.now();
+        await sleep(1500);
+        continue;
+      }
+      if (
+        res.status === 'clicked_login'
+        || res.status === 'clicked_continue'
+        || res.status === 'clicked_switch_account'
+        || res.status === 'clicked_email_code'
+      ) {
+        lastClickAt = Date.now();
+        await sleep(1000);
+      }
+    }
+    return { ok: false, reason: 'timeout' };
+  } finally {
+    secretPassword = '';
+    tmailToken = '';
+    await closeTabSafe(tmailTabContext.tabId);
+    tmailTabContext.tabId = null;
+  }
+}
+
+async function resolveBackgroundAgentLbConn(inputConn = null) {
+  if (inputConn && (inputConn.agentLbTabId || (inputConn.serverUrl && inputConn.apiKey))) {
+    return inputConn;
+  }
+  const openTab = await findOpenAgentLbTabBg(null);
+  if (openTab?.id) {
+    return { agentLbTabId: openTab.id, serverUrl: '', apiKey: '' };
+  }
+  if (chrome.storage?.local?.get) {
+    try {
+      const saved = await chrome.storage.local.get(['serverUrl', 'apiKey']);
+      if (saved?.serverUrl && saved?.apiKey) {
+        return { agentLbTabId: null, serverUrl: String(saved.serverUrl), apiKey: String(saved.apiKey) };
+      }
+    } catch { /* ignore */ }
+  }
+  return null;
+}
+
+async function persistAutoRenewSummary(summary) {
+  if (!chrome.storage?.local?.set) return;
+  try {
+    await chrome.storage.local.set({
+      autoRenewLastRunAt: new Date().toISOString(),
+      autoRenewLastSummary: String(summary || '').slice(0, 240),
+    });
+  } catch { /* ignore */ }
+}
+
+async function hasOpenManualPrivateMuseSession() {
+  if (activeTabAutofills.size > 0) return true;
+  if (!lastOpenedMuseSession?.tabId) return false;
+  if (!chrome.tabs || typeof chrome.tabs.get !== 'function') return true;
+  try {
+    const tab = await chrome.tabs.get(lastOpenedMuseSession.tabId);
+    if (tab && tab.id) return true;
+  } catch { /* tab already closed */ }
+  lastOpenedMuseSession = null;
+  return false;
+}
+
+async function runMuseAutoRenew({ trigger = 'alarm', conn = null } = {}) {
+  if (activeRenewJob) {
+    return { ok: false, error: 'Odnawianie kont Muse już trwa.' };
+  }
+  if (activeJob && (activeJob.state === 'running' || activeJob.state === 'paused')) {
+    return { ok: false, error: 'Trwa zadanie Auto-dodaj — poczekaj na zakończenie.' };
+  }
+  const job = {
+    trigger,
+    cancelled: false,
+    total: 0,
+    done: 0,
+    renewed: 0,
+    failed: 0,
+    currentAccount: null,
+    windowId: null,
+  };
+  activeRenewJob = job;
+  let runnerStarted = false;
+
+  try {
+    if (await hasOpenManualPrivateMuseSession()) {
+      const busyMsg = 'Otwarte jest ręczne okno prywatne Muse — zamknij je przed automatycznym odnawianiem.';
+      if (trigger === 'manual') await persistAutoRenewSummary(busyMsg);
+      return { ok: false, error: busyMsg };
+    }
+    if (!(await isIncognitoAllowed())) {
+      const err = 'Włącz „Zezwalaj w trybie incognito” dla wtyczki AgentLB Muse Bridge (chrome://extensions).';
+      await persistAutoRenewSummary(`Błąd: ${err}`);
+      return { ok: false, error: err };
+    }
+    const effConn = await resolveBackgroundAgentLbConn(conn);
+    if (!effConn) {
+      const msg = 'Brak otwartej karty AgentLB ani zapisanego klucza API.';
+      if (trigger === 'manual') await persistAutoRenewSummary(msg);
+      return { ok: false, error: msg };
+    }
+
+    const cfg = await readAutoRenewConfig();
+    const listRes = await agentLbApiBg('/accounts', 'GET', null, effConn);
+    if (!listRes || !listRes.ok || !Array.isArray(listRes.data?.accounts)) {
+      const err = listRes?.data?.error || listRes?.error || `HTTP ${listRes?.status || 0}`;
+      await persistAutoRenewSummary(`Błąd pobierania kont: ${err}`);
+      return { ok: false, error: err };
+    }
+
+    const targets = selectMuseAccountsForRenewal(listRes.data.accounts, {
+      nowMs: Date.now(),
+      leadHours: cfg.leadHours,
+      cooldownMap: renewAccountCooldowns,
+      ignoreCooldown: trigger === 'manual',
+    });
+    if (targets.length === 0) {
+      await persistAutoRenewSummary('Wszystkie konta Tmail aktualne (0 do odnowienia)');
+      return { ok: true, started: false, total: 0, renewed: 0, failed: 0 };
+    }
+
+    if (!chrome.windows || typeof chrome.windows.create !== 'function') {
+      return { ok: false, error: 'Brak API chrome.windows.create.' };
+    }
+
+    job.total = targets.length;
+    job.currentAccount = targets[0].name;
+    runnerStarted = true;
+
+    const runner = (async () => {
+      let win = null;
+      try {
+        win = await chrome.windows.create({
+          url: 'about:blank',
+          incognito: true,
+          focused: trigger === 'manual',
+        });
+        job.windowId = win?.id ?? null;
+        const tab = win?.tabs?.[0] || null;
+        const tabId = tab?.id ?? null;
+        const storeId = await resolveCookieStoreIdForTab(tabId, tab);
+        if (!tabId || !storeId) {
+          throw new Error('Nie udało się uzyskać izolowanego sklepu cookies Incognito.');
+        }
+
+        for (let i = 0; i < targets.length; i += 1) {
+          if (job.cancelled) break;
+          const acc = targets[i];
+          job.currentAccount = acc.name;
+          setAutofillBadge(`${i + 1}/${targets.length}`, '#1f6feb');
+
+          let pwd = await revealAccountPasswordInBg(acc.name, effConn);
+          if (!pwd) {
+            job.failed += 1;
+            job.done += 1;
+            renewAccountCooldowns.set(acc.name, Date.now());
+            continue;
+          }
+          try {
+            const outcome = await runIncognitoSingleAccountLogin({
+              tabId,
+              storeId,
+              accountName: acc.name,
+              email: acc.email,
+              password: pwd,
+              conn: effConn,
+              isCancelled: () => job.cancelled,
+            });
+            if (outcome.ok) {
+              job.renewed += 1;
+              renewAccountCooldowns.delete(acc.name);
+            } else if (outcome.reason === 'tab_closed' || outcome.reason === 'cancelled') {
+              job.cancelled = true;
+              break;
+            } else {
+              job.failed += 1;
+              renewAccountCooldowns.set(acc.name, Date.now());
+            }
+          } finally {
+            pwd = '';
+          }
+          job.done += 1;
+          if (i + 1 < targets.length && !job.cancelled) {
+            await sleep(3000);
+          }
+        }
+
+        const summary = job.cancelled
+          ? `Przerwano: odnowiono ${job.renewed}/${job.total}`
+          : `Odnowiono ${job.renewed}/${job.total}${job.failed > 0 ? ` (błędy: ${job.failed})` : ''}`;
+        await persistAutoRenewSummary(summary);
+        setAutofillBadge(job.failed === 0 ? 'OK' : 'ERR', job.failed === 0 ? '#2ea043' : '#d29922', 6000);
+        await notifyAgentLbTabRenewDone(effConn, {
+          ok: true,
+          total: job.total,
+          renewed: job.renewed,
+          failed: job.failed,
+        });
+      } catch (err) {
+        const errMsg = err?.message || 'auto_renew_failed';
+        await persistAutoRenewSummary(`Błąd: ${errMsg}`);
+        setAutofillBadge('ERR', '#f85149', 8000);
+        await notifyAgentLbTabRenewDone(effConn, {
+          ok: false,
+          total: job.total,
+          renewed: job.renewed,
+          failed: job.failed,
+          error: errMsg,
+        });
+      } finally {
+        if (win?.id && typeof chrome.windows.remove === 'function') {
+          chrome.windows.remove(win.id).catch(() => {});
+        }
+        if (activeRenewJob === job) {
+          activeRenewJob = null;
+        }
+      }
+    })();
+
+    if (trigger === 'alarm') {
+      await runner;
+      return { ok: true, started: true, total: job.total, renewed: job.renewed, failed: job.failed };
+    }
+    runner.catch(() => {});
+    return { ok: true, started: true, total: targets.length };
+  } finally {
+    if (!runnerStarted && activeRenewJob === job) {
+      activeRenewJob = null;
+    }
+  }
 }
 
 function startTabLoginAutofill({
@@ -653,6 +1170,9 @@ async function applyMuseCookiesAndOpen(rawCookiesOrOpts, rawTargetUrl) {
   const email = typeof opts.email === 'string' ? opts.email.trim().toLowerCase() : '';
   let password = typeof opts.password === 'string' ? opts.password : '';
 
+  if (activeRenewJob) {
+    throw new Error('Trwa automatyczne odnawianie kont Muse — poczekaj chwilę lub kliknij Zatrzymaj w popupie.');
+  }
   if (!(await isIncognitoAllowed())) {
     throw new Error('Włącz „Zezwalaj w trybie incognito” dla wtyczki AgentLB Muse Bridge w ustawieniach rozszerzeń (chrome://extensions), aby otwierać konta w oknie prywatnym.');
   }
@@ -2762,6 +3282,68 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (type === 'AGENTLB_MUSE_RENEW_EXPIRED') {
+    const conn = {
+      agentLbTabId: sender.tab ? sender.tab.id : (message.agentLbTabId || null),
+      serverUrl: sender.tab ? '' : (message.serverUrl || ''),
+      apiKey: sender.tab ? '' : (message.apiKey || ''),
+    };
+    runMuseAutoRenew({ trigger: 'manual', conn })
+      .then((out) => sendResponse(out))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'renew_expired_failed' }));
+    return true;
+  }
+
+  if (type === 'AGENTLB_MUSE_RENEW_CANCEL') {
+    if (activeRenewJob) {
+      activeRenewJob.cancelled = true;
+      sendResponse({ ok: true, cancelled: true });
+    } else {
+      sendResponse({ ok: true, cancelled: false });
+    }
+    return false;
+  }
+
+  if (type === 'AGENTLB_MUSE_AUTO_RENEW_STATUS') {
+    readAutoRenewConfig()
+      .then((config) => {
+        sendResponse({
+          ok: true,
+          config,
+          running: Boolean(activeRenewJob),
+          currentAccount: activeRenewJob?.currentAccount || null,
+          done: activeRenewJob?.done || 0,
+          total: activeRenewJob?.total || 0,
+          renewed: activeRenewJob?.renewed || 0,
+          failed: activeRenewJob?.failed || 0,
+        });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'auto_renew_status_failed' }));
+    return true;
+  }
+
+  if (type === 'AGENTLB_MUSE_AUTO_RENEW_CONFIG') {
+    (async () => {
+      const patch = {};
+      if (typeof message.enabled === 'boolean') patch.autoRenewEnabled = message.enabled;
+      if (message.intervalMin !== undefined) {
+        patch.autoRenewIntervalMin = clampInt(message.intervalMin, 15, 720, DEFAULT_AUTO_RENEW_INTERVAL_MIN);
+      }
+      if (message.leadHours !== undefined) {
+        patch.autoRenewLeadHours = clampInt(message.leadHours, 1, 24, DEFAULT_AUTO_RENEW_LEAD_HOURS);
+      }
+      if (chrome.storage?.local?.set && Object.keys(patch).length > 0) {
+        await chrome.storage.local.set(patch);
+      }
+      await syncAutoRenewAlarm();
+      const config = await readAutoRenewConfig();
+      return { ok: true, config };
+    })()
+      .then((out) => sendResponse(out))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'auto_renew_config_failed' }));
+    return true;
+  }
+
   if (type === 'AGENTLB_MUSE_RELOAD') {
     sendResponse({ ok: true, reloading: true });
     setTimeout(() => {
@@ -2786,14 +3368,30 @@ if (chrome.tabs?.onRemoved?.addListener) {
   });
 }
 
+if (chrome.alarms?.onAlarm?.addListener) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (!alarm || alarm.name !== AUTO_RENEW_ALARM) return;
+    readAutoRenewConfig()
+      .then((cfg) => {
+        if (!cfg.enabled) return;
+        return runMuseAutoRenew({ trigger: 'alarm' });
+      })
+      .catch(() => {});
+  });
+}
+
 if (chrome.runtime?.onInstalled?.addListener) {
   chrome.runtime.onInstalled.addListener(() => {
     reinjectAgentLbTabs().catch(() => {});
+    syncAutoRenewAlarm().catch(() => {});
   });
 }
 
 if (chrome.runtime?.onStartup?.addListener) {
   chrome.runtime.onStartup.addListener(() => {
     reinjectAgentLbTabs().catch(() => {});
+    syncAutoRenewAlarm().catch(() => {});
   });
 }
+
+syncAutoRenewAlarm().catch(() => {});

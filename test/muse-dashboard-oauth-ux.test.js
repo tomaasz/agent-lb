@@ -242,6 +242,48 @@ test("Muse cards keep read confirmation secondary while showing failed usage che
   assert.equal(readStatus.classList.contains("muse-meta-secondary"), true);
 });
 
+test("Muse cards display vmAuthExpiresAt status and keep expiring-soon warning visible in compact mode", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    apiHandler: (url) => url === "/agent-lb/api/muse/accounts" ? {
+      ok: true,
+      enabled: true,
+      accounts: [
+        {
+          name: "muse-10",
+          state: "healthy",
+          enabled: true,
+          hasSession: true,
+          vmAuthExpiresAt: "2026-12-28T22:59:00.000Z",
+          vmAuthExpiringSoon: false,
+        },
+        {
+          name: "muse-5",
+          state: "healthy",
+          enabled: true,
+          hasSession: true,
+          vmAuthExpiresAt: "2026-12-27T17:00:00.000Z",
+          vmAuthExpiringSoon: true,
+        },
+      ],
+    } : { ok: true },
+  });
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const vmNodes = collectNodes(
+    nodesById.listMuse,
+    (node) => node.classList.contains("muse-vm-auth-status"),
+  );
+  assert.equal(vmNodes.length, 2);
+  const okNode = vmNodes.find((n) => /Token VM do:/.test(n.textContent));
+  const warnNode = vmNodes.find((n) => /Token VM wygasa:/.test(n.textContent));
+  assert.ok(okNode);
+  assert.ok(warnNode);
+  assert.equal(okNode.classList.contains("muse-meta-secondary"), true);
+  assert.equal(warnNode.classList.contains("muse-meta-secondary"), false);
+  assert.equal(warnNode.classList.contains("muse-vm-auth-problem"), true);
+});
+
 test("Muse card shows green API OAuth status without red missing-session error when OAuth-only", async () => {
   const { sandbox, nodesById } = loadMuseDashboardSandbox({
     lang: "pl",

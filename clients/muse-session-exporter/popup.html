@@ -200,7 +200,7 @@
   </style>
 </head>
 <body>
-  <h1>AgentLB · Muse Bridge <span class="ver">v2.5.2</span></h1>
+  <h1>AgentLB · Muse Bridge <span class="ver">v2.6.0</span></h1>
   <div id="tabStatus" class="pill">Szukanie otwartej karty AgentLB…</div>
   <div id="updateBanner" class="pill warn" style="display:none;">
     <div id="updateBannerText" style="margin-bottom:6px;"></div>
@@ -238,6 +238,20 @@
     </div>
     <div class="row">
       <button id="btnMaxPerms" type="button">Ustaw uprawnienia MAX (Przeglądarka + GD)</button>
+    </div>
+
+    <div style="margin-top:10px;padding:8px;border:1px solid #30363d;border-radius:6px;background:#161b22;">
+      <label class="chk" style="margin-top:0;">
+        <input id="optAutoRenew" type="checkbox" checked />
+        Auto-odnawianie cookies (Tmail) co
+        <input id="autoRenewInterval" type="number" min="15" max="720" value="60" style="width:54px;padding:2px 4px;margin:0 4px;" />
+        min
+      </label>
+      <div class="row" style="margin-top:6px;">
+        <button id="btnRenewExpired" type="button" class="warn">Odnów wygasłe teraz</button>
+        <button id="btnRenewCancel" type="button" class="danger" style="display:none;">Zatrzymaj</button>
+      </div>
+      <div id="autoRenewStatus" style="margin-top:5px;font-size:11px;color:#8b949e;"></div>
     </div>
   </div>
 

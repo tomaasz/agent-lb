@@ -154,11 +154,12 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.5.2 includes spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.6.0 includes alarms permission, spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.5.2');
+  assert.equal(manifest.version, '2.6.0');
   assert.equal(manifest.incognito, 'spanning');
+  assert.equal(manifest.permissions.includes('alarms'), true);
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
   assert.equal(manifest.host_permissions.includes('https://tmailgo.com/*'), true);
@@ -575,7 +576,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.5.2 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.6.0 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -586,7 +587,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.2' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -614,7 +615,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.2' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' };
           return [];
         },
       },
@@ -821,7 +822,7 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(h2.getState().connectClicked, true);
 });
 
-test('extension v2.5.2 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+test('extension v2.6.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
   const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
   const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
   const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -940,7 +941,7 @@ test('private window open isolates incognito cookies, reveals password via backg
         },
         sendMessage(tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.2' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_MUSE_REFRESH') {
@@ -1244,6 +1245,220 @@ test('private window open isolates incognito cookies, reveals password via backg
   });
   assert.equal(passiveOut.status, 'waiting');
   assert.equal(altCodeClicked, false, 'passive mode must never click alternative login buttons');
+});
+
+test('auto-renew selects only eligible due Tmail accounts, schedules alarms, renews in 1 private window, and closes it', async () => {
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const onboardSrc = fs.readFileSync(path.join(EXT_DIR, 'onboard-utils.js'), 'utf8');
+
+  const nowMs = Date.parse('2026-12-27T15:00:00Z');
+  const createdAlarms = [];
+  const clearedAlarms = [];
+  const removedWindows = [];
+  const renewDoneEvents = [];
+  const importedAccounts = [];
+  const storedState = { autoRenewEnabled: true, autoRenewIntervalMin: 60, autoRenewLeadHours: 6 };
+  const openTabs = new Map([
+    [1, { id: 1, windowId: 1, url: 'https://agentlb.gotova.pl/', incognito: false, status: 'complete' }],
+  ]);
+  const storeTabs = { '0': [1], '1': [] };
+  const stores = { '0': [], '1': [] };
+  let nextWinId = 200;
+  let nextTabId = 600;
+  let loginStep = 0;
+  let messageListener = null;
+
+  const mockAccounts = [
+    { name: 'muse-1', enabled: true, email: 'me@gmail.com', hasPassword: true, hasSession: true, state: 'login_required', egress: { ok: true } },
+    { name: 'muse-4', enabled: true, email: 'a@wapium.com', hasPassword: true, hasSession: true, state: 'login_required', vmAuthExpiresAt: null, vmAuthExpiringSoon: true, egress: { ok: true } },
+    { name: 'muse-10', enabled: true, email: 'b@wapium.com', hasPassword: true, hasSession: true, state: 'healthy', vmAuthExpiresAt: '2026-12-29T15:00:00.000Z', vmAuthExpiringSoon: false, egress: { ok: true } },
+    { name: 'muse-13', enabled: true, email: 'c@wapium.com', hasPassword: true, hasSession: true, state: 'vpn_unavailable', vmAuthExpiresAt: null, vmAuthExpiringSoon: true, egress: { ok: false } },
+    { name: 'muse-off', enabled: false, email: 'd@wapium.com', hasPassword: true, hasSession: false, state: 'disabled', egress: { ok: true } },
+  ];
+
+  const sandbox = {
+    URL,
+    Date,
+    Set,
+    Map,
+    RegExp,
+    Number,
+    String,
+    Array,
+    Object,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    encodeURIComponent,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    importScripts() { vm.runInContext(onboardSrc, sandbox); },
+    chrome: {
+      extension: { isAllowedIncognitoAccess(cb) { cb(true); } },
+      alarms: {
+        onAlarm: { addListener() {} },
+        async get() { return null; },
+        async create(name, info) { createdAlarms.push({ name, info }); },
+        async clear(name) { clearedAlarms.push(name); },
+      },
+      storage: {
+        local: {
+          async get(keys) {
+            const out = {};
+            for (const k of keys || []) if (k in storedState) out[k] = storedState[k];
+            return out;
+          },
+          async set(patch) { Object.assign(storedState, patch); },
+        },
+      },
+      runtime: {
+        id: 'ext-renew',
+        lastError: null,
+        onMessage: { addListener(fn) { messageListener = fn; } },
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+      },
+      windows: {
+        async create(opts) {
+          assert.equal(opts.incognito, true);
+          const id = ++nextWinId;
+          const tabId = ++nextTabId;
+          const tab = { id: tabId, windowId: id, url: opts.url, incognito: true, status: 'complete' };
+          openTabs.set(tabId, tab);
+          storeTabs['1'].push(tabId);
+          return { id, incognito: true, tabs: [tab] };
+        },
+        async remove(id) {
+          removedWindows.push(id);
+          for (const [tid, t] of openTabs.entries()) {
+            if (t.windowId === id) {
+              openTabs.delete(tid);
+              storeTabs['1'] = storeTabs['1'].filter((x) => x !== tid);
+            }
+          }
+        },
+      },
+      tabs: {
+        onRemoved: { addListener() {} },
+        async create(opts) {
+          const tabId = ++nextTabId;
+          const tab = { id: tabId, windowId: 1, url: opts.url, incognito: false, status: 'complete' };
+          openTabs.set(tabId, tab);
+          return tab;
+        },
+        async remove(tabId) { openTabs.delete(tabId); },
+        async update(tabId, props) {
+          const t = openTabs.get(tabId);
+          Object.assign(t, props);
+          return t;
+        },
+        async get(tabId) { return openTabs.get(tabId) || null; },
+        async query() { return Array.from(openTabs.values()); },
+        sendMessage(_tabId, msg, cb) {
+          if (msg?.type === 'AGENTLB_TAB_PING') {
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.0' });
+            return;
+          }
+          if (msg?.type === 'AGENTLB_TAB_MUSE_RENEW_DONE') {
+            renewDoneEvents.push(msg);
+            cb({ ok: true });
+            return;
+          }
+          if (msg?.type === 'AGENTLB_TAB_API') {
+            if (msg.method === 'GET' && msg.path === '/agent-lb/api/muse/accounts') {
+              cb({ ok: true, status: 200, data: { ok: true, accounts: mockAccounts } });
+              return;
+            }
+            if (msg.method === 'POST' && msg.path.endsWith('/password/reveal')) {
+              cb({ ok: true, status: 200, data: { ok: true, password: 'pw-4' } });
+              return;
+            }
+            if (msg.method === 'POST' && msg.path.endsWith('/import-session')) {
+              importedAccounts.push(msg.path);
+              cb({ ok: true, status: 200, data: { ok: true, imported: { cookieCount: msg.body.cookies.length }, probe: { state: 'healthy', usage: { weeklyUsedPct: 0 } } } });
+              return;
+            }
+          }
+          cb({ ok: true });
+        },
+      },
+      cookies: {
+        async getAllCookieStores() {
+          return Object.entries(storeTabs).map(([id, tabIds]) => ({ id, tabIds: [...tabIds] }));
+        },
+        async getAll({ domain, storeId }) {
+          const sid = storeId || '0';
+          return (stores[sid] || []).filter((c) => c.domain === domain || c.domain === `.${domain}`);
+        },
+        async remove(details) {
+          const sid = details.storeId || '0';
+          stores[sid] = (stores[sid] || []).filter((c) => c.name !== details.name);
+        },
+      },
+      scripting: {
+        async executeScript({ func, args }) {
+          if (func && func.name === 'tmailFetchInPage') {
+            const reqPath = String(args?.[0]?.path || '');
+            if (reqPath.includes('/api/auth/login')) return [{ result: { ok: true, status: 200, json: { token: 'tk' } } }];
+            if (reqPath.includes('/api/emails/list')) {
+              return [{
+                result: {
+                  ok: true,
+                  status: 200,
+                  json: { emails: [{ id: 'm1', from_address: 'security@mail.meta.com', subject: 'Use code 771122 to log in', received_at: new Date().toISOString() }] },
+                },
+              }];
+            }
+          }
+          loginStep += 1;
+          if (loginStep === 1) return [{ result: { status: 'submitted_email' } }];
+          if (loginStep === 2) return [{ result: { status: 'needs_otp' } }];
+          if (loginStep === 3) {
+            stores['1'].push({ name: 'hatch_vml', value: 'new-vml', domain: '.muse.ai', path: '/', secure: true, httpOnly: true, sameSite: 'lax', storeId: '1' });
+            return [{ result: { status: 'submitted_otp', code: '771122' } }];
+          }
+          return [{ result: { status: 'logged_in' } }];
+        },
+      },
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${bgSrc}\nthis.__selectRenew = selectMuseAccountsForRenewal;`, sandbox, { filename: 'background.js' });
+
+  // 1. Selector filters strictly to enabled due Tmail accounts with healthy egress
+  const picked = sandbox.__selectRenew(mockAccounts, { nowMs, leadHours: 6 });
+  assert.deepEqual(Array.from(picked, (a) => a.name), ['muse-4']);
+
+  // 2. Alarm config updates period cleanly and disables when enabled: false
+  const callBg = (message) => new Promise((resolve) => {
+    messageListener(
+      message,
+      { id: 'ext-renew', url: 'https://agentlb.gotova.pl/', tab: { id: 1, url: 'https://agentlb.gotova.pl/' } },
+      resolve,
+    );
+  });
+  const cfgRes = await callBg({ type: 'AGENTLB_MUSE_AUTO_RENEW_CONFIG', enabled: true, intervalMin: 45 });
+  assert.equal(cfgRes.ok, true);
+  assert.equal(cfgRes.config.intervalMin, 45);
+  assert.equal(createdAlarms.some((a) => a.name === 'agentlb_muse_auto_renew' && a.info.periodInMinutes === 45), true);
+
+  const offRes = await callBg({ type: 'AGENTLB_MUSE_AUTO_RENEW_CONFIG', enabled: false });
+  assert.equal(offRes.config.enabled, false);
+  assert.equal(clearedAlarms.includes('agentlb_muse_auto_renew'), true);
+
+  // 3. Manual renew_expired runs in 1 incognito window, imports muse-4, emits renew_batch_done, and closes the window
+  const started = await callBg({ type: 'AGENTLB_MUSE_RENEW_EXPIRED' });
+  assert.equal(started.ok, true);
+  assert.equal(started.started, true);
+  assert.equal(started.total, 1);
+  for (let i = 0; i < 10; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(importedAccounts, ['/agent-lb/api/muse/accounts/muse-4/import-session']);
+  assert.equal(renewDoneEvents.length, 1);
+  assert.equal(renewDoneEvents[0].renewed, 1);
+  assert.equal(removedWindows.length, 1, 'batch renew must close temporary private window when finished');
 });
 
 test('content-bridge allows POST /password/reveal via AGENTLB_TAB_API and never forwards plaintext password from postMessage', async () => {

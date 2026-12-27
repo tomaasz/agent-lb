@@ -8,6 +8,7 @@ var museFleetModule = (function () {
   var checkingAccounts = {};
   var checkingDriveAccounts = Object.create(null);
   var checkingAll = false;
+  var renewingExpired = false;
   var expandedMoreAccounts = Object.create(null);
   var loginRequestSeq = 0;
   var guidedStatusText = null;
@@ -39,6 +40,46 @@ var museFleetModule = (function () {
     return 0;
   }
 
+  function countMuseRenewCandidates(data) {
+    if (!data || !Array.isArray(data.accounts)) return 0;
+    var n = 0;
+    for (var i = 0; i < data.accounts.length; i += 1) {
+      var a = data.accounts[i];
+      if (!a || !a.enabled || !a.hasPassword) continue;
+      if (a.state === 'vpn_unavailable' || (a.egress && a.egress.ok === false)) continue;
+      var em = String(a.email || '').trim().toLowerCase();
+      if (!/@(?:wapium\.com|tmailgo\.com|tmail\.pk)$/.test(em)) continue;
+      if (a.state === 'login_required' || !a.hasSession || a.vmAuthExpiringSoon) {
+        n += 1;
+      }
+    }
+    return n;
+  }
+
+  function refreshExtRenewButton() {
+    var btn = byId('btnMuseExtRenewExpired');
+    if (!btn) return;
+    var dueCount = countMuseRenewCandidates(lastMuseData);
+    var supported = Boolean(
+      extBridgeVersion
+      && compareSemver(extBridgeVersion, '2.6.0') >= 0
+      && !(lastMuseData && lastMuseData.viewerMode)
+      && (dueCount > 0 || renewingExpired),
+    );
+    if (!supported) {
+      btn.classList.add('is-hidden');
+      return;
+    }
+    btn.classList.remove('is-hidden');
+    btn.disabled = renewingExpired;
+    var lbl = btn.querySelector('.btn-label');
+    if (lbl) {
+      lbl.textContent = renewingExpired
+        ? t('museExtRenewingBtn')
+        : (t('museExtRenewExpiredBtn') + ' (' + dueCount + ')');
+    }
+  }
+
   function refreshExtUpdateButton() {
     var btn = byId('btnMuseExtUpdate');
     if (!btn) return;
@@ -51,11 +92,13 @@ var museFleetModule = (function () {
     );
     if (!hasUpdate) {
       btn.classList.add('is-hidden');
+      refreshExtRenewButton();
       return;
     }
     btn.classList.remove('is-hidden');
     var lbl = btn.querySelector('.btn-label');
     if (lbl) lbl.textContent = t('museExtUpdateBtn') + ' (v' + serverExtMeta.version + ')';
+    refreshExtRenewButton();
   }
 
   function checkServerExtVersion() {
@@ -117,6 +160,23 @@ var museFleetModule = (function () {
             true,
           );
         }
+        return;
+      }
+      if (data.event === 'renew_batch_done') {
+        renewingExpired = false;
+        refreshExtRenewButton();
+        if (data.ok) {
+          var rTotal = typeof data.total === 'number' ? data.total : 0;
+          var rOk = typeof data.renewed === 'number' ? data.renewed : 0;
+          notifyMuse(
+            rTotal === 0
+              ? t('museExtRenewNoneMsg')
+              : t('museExtRenewDoneMsg').replace('{ok}', String(rOk)).replace('{total}', String(rTotal)),
+          );
+        } else if (data.error) {
+          notifyMuse(data.error, true);
+        }
+        loadMuseFleet();
         return;
       }
       var entry = data.reqId ? extPending[data.reqId] : null;
@@ -451,6 +511,7 @@ var museFleetModule = (function () {
     }
     sec.classList.remove('is-hidden');
     if (countEl) countEl.textContent = String(accounts.length);
+    refreshExtRenewButton();
 
     clearEl(pillsEl);
     var regions = (data && data.regions && typeof data.regions === 'object') ? data.regions : {};
@@ -501,6 +562,20 @@ var museFleetModule = (function () {
         var d = new Date(iso);
         if (isNaN(d.getTime())) return '';
         return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      } catch (_e) {
+        return '';
+      }
+    }
+
+    function fmtFutureOrDate(iso) {
+      if (!iso) return '';
+      try {
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return '';
+        var sameDay = d.toDateString() === new Date().toDateString();
+        return sameDay
+          ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : (d.toLocaleDateString([], { day: '2-digit', month: '2-digit' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
       } catch (_e) {
         return '';
       }
@@ -639,6 +714,18 @@ var museFleetModule = (function () {
         var ts = fmtTime(acc.sessionUpdatedAt);
         var sentPart = acc.sendCount > 0 ? ' · ' + t('museSentCount').replace('{n}', String(acc.sendCount)) : '';
         card.appendChild(el('div', 'col-hint muse-session-ok', '✓ ' + t('museSessionSaved') + (ts ? ' (' + ts + ')' : '') + sentPart));
+        if (acc.transport !== 'http-api') {
+          if (acc.vmAuthExpiresAt) {
+            var vmTs = fmtFutureOrDate(acc.vmAuthExpiresAt);
+            if (acc.vmAuthExpiringSoon) {
+              card.appendChild(el('div', 'col-hint muse-vm-auth-problem muse-vm-auth-status', t('museVmAuthExpiringSoon').replace('{at}', vmTs)));
+            } else {
+              card.appendChild(el('div', 'col-hint muse-meta-secondary muse-vm-auth-status', t('museVmAuthValidUntil').replace('{at}', vmTs)));
+            }
+          } else if (acc.vmAuthExpiringSoon === true && acc.state !== 'login_required') {
+            card.appendChild(el('div', 'col-hint muse-vm-auth-problem muse-vm-auth-status', t('museVmAuthMissing')));
+          }
+        }
       }
       if (acc.museCodeConnected) {
         var oauthTs = fmtTime(acc.museCodeUpdatedAt);
@@ -1517,6 +1604,36 @@ var museFleetModule = (function () {
             btnExtUpd.disabled = false;
             refreshExtUpdateButton();
             notifyMuse((err && err.message) || 'Extension self-update failed', true);
+          });
+      });
+    }
+
+    var btnExtRenew = byId('btnMuseExtRenewExpired');
+    if (btnExtRenew) {
+      btnExtRenew.addEventListener('click', function () {
+        if (renewingExpired) return;
+        renewingExpired = true;
+        refreshExtRenewButton();
+        callMuseExtension('renew_expired')
+          .then(function (res) {
+            if (!res || !res.ok) {
+              renewingExpired = false;
+              refreshExtRenewButton();
+              notifyMuse((res && res.error) || 'Failed to renew Muse accounts', true);
+              return;
+            }
+            if (res.started) {
+              notifyMuse(t('museExtRenewStartedMsg'));
+            } else {
+              renewingExpired = false;
+              refreshExtRenewButton();
+              notifyMuse(t('museExtRenewNoneMsg'));
+            }
+          })
+          .catch(function (err) {
+            renewingExpired = false;
+            refreshExtRenewButton();
+            notifyMuse((err && err.message) || 'Failed to renew Muse accounts', true);
           });
       });
     }

@@ -16,6 +16,11 @@
   const btnCopy = document.getElementById('btnCopy');
   const btnRefresh = document.getElementById('btnRefresh');
   const btnMaxPerms = document.getElementById('btnMaxPerms');
+  const optAutoRenew = document.getElementById('optAutoRenew');
+  const elAutoRenewInterval = document.getElementById('autoRenewInterval');
+  const btnRenewExpired = document.getElementById('btnRenewExpired');
+  const btnRenewCancel = document.getElementById('btnRenewCancel');
+  const elAutoRenewStatus = document.getElementById('autoRenewStatus');
 
   // Self-updater controls
   const elUpdateBanner = document.getElementById('updateBanner');
@@ -64,7 +69,8 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.5.2' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.6.0' };
+  let renewPollTimer = null;
   let savedOnboardRegion = '';
   let latestServerExt = null;
   let selfUpdateInFlight = false;
@@ -534,7 +540,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.5.2';
+    const localVersion = nativeUpdaterState.version || '2.6.0';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -942,5 +948,78 @@
     }
   });
 
-  init();
+  async function refreshAutoRenewStatus() {
+    if (!elAutoRenewStatus) return;
+    const res = await sendBg({ type: 'AGENTLB_MUSE_AUTO_RENEW_STATUS' });
+    if (!res || !res.ok) return;
+    if (optAutoRenew && res.config) optAutoRenew.checked = res.config.enabled !== false;
+    if (elAutoRenewInterval && res.config && document.activeElement !== elAutoRenewInterval) {
+      elAutoRenewInterval.value = String(res.config.intervalMin || 60);
+    }
+    if (res.running) {
+      if (btnRenewExpired) btnRenewExpired.disabled = true;
+      if (btnRenewCancel) btnRenewCancel.style.display = 'inline-block';
+      elAutoRenewStatus.textContent = `⏳ Odnawianie ${res.done + 1}/${res.total}: ${res.currentAccount || '…'} (OK: ${res.renewed})`;
+      if (!renewPollTimer) {
+        renewPollTimer = setInterval(refreshAutoRenewStatus, 2500);
+      }
+    } else {
+      if (btnRenewExpired) btnRenewExpired.disabled = false;
+      if (btnRenewCancel) btnRenewCancel.style.display = 'none';
+      if (renewPollTimer) {
+        clearInterval(renewPollTimer);
+        renewPollTimer = null;
+      }
+      if (res.config?.lastSummary) {
+        const at = res.config.lastRunAt
+          ? new Date(res.config.lastRunAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : '';
+        elAutoRenewStatus.textContent = (at ? `[${at}] ` : '') + res.config.lastSummary;
+      } else {
+        elAutoRenewStatus.textContent = res.config?.enabled !== false
+          ? `Aktywne co ${res.config?.intervalMin || 60} min (odświeża wygasłe i < ${res.config?.leadHours || 6}h)`
+          : 'Auto-odnawianie wyłączone.';
+      }
+    }
+  }
+
+  async function saveAutoRenewConfig() {
+    const enabled = optAutoRenew ? Boolean(optAutoRenew.checked) : true;
+    const intervalMin = elAutoRenewInterval ? Number(elAutoRenewInterval.value) || 60 : 60;
+    await sendBg({ type: 'AGENTLB_MUSE_AUTO_RENEW_CONFIG', enabled, intervalMin });
+    await refreshAutoRenewStatus();
+  }
+
+  if (optAutoRenew) optAutoRenew.addEventListener('change', saveAutoRenewConfig);
+  if (elAutoRenewInterval) elAutoRenewInterval.addEventListener('change', saveAutoRenewConfig);
+  if (btnRenewExpired) {
+    btnRenewExpired.addEventListener('click', async () => {
+      btnRenewExpired.disabled = true;
+      setStatus('Uruchamianie odnawiania wygasłych kont Muse…', '');
+      const res = await sendBg({
+        type: 'AGENTLB_MUSE_RENEW_EXPIRED',
+        agentLbTabId: activeAgentLbTab?.id || null,
+        serverUrl: activeAgentLbTab ? '' : (elServer.value || '').trim(),
+        apiKey: activeAgentLbTab ? '' : (elKey.value || '').trim(),
+      });
+      if (!res || !res.ok) {
+        btnRenewExpired.disabled = false;
+        setStatus(`Nie udało się uruchomić odnawiania: ${(res && res.error) || 'unknown'}`, 'err');
+      } else if (res.started) {
+        setStatus(`Uruchomiono odnawianie ${res.total || 0} kont w oknie prywatnym.`, 'ok');
+      } else {
+        btnRenewExpired.disabled = false;
+        setStatus('Wszystkie konta Tmail są aktualne.', 'ok');
+      }
+      await refreshAutoRenewStatus();
+    });
+  }
+  if (btnRenewCancel) {
+    btnRenewCancel.addEventListener('click', async () => {
+      await sendBg({ type: 'AGENTLB_MUSE_RENEW_CANCEL' });
+      await refreshAutoRenewStatus();
+    });
+  }
+
+  init().then(() => refreshAutoRenewStatus()).catch(() => {});
 })();

@@ -2,13 +2,14 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.5.2';
+  const EXT_VERSION = '2.6.0';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {
     ping: 'AGENTLB_MUSE_PING',
     get_cookies: 'AGENTLB_MUSE_GET_COOKIES',
     open_session: 'AGENTLB_MUSE_OPEN_SESSION',
+    renew_expired: 'AGENTLB_MUSE_RENEW_EXPIRED',
     check_updater: 'AGENTLB_MUSE_CHECK_NATIVE_UPDATER',
     self_update: 'AGENTLB_MUSE_SELF_UPDATE',
     reload_extension: 'AGENTLB_MUSE_RELOAD',
@@ -149,6 +150,22 @@
           cookieCount: typeof message.cookieCount === 'number' ? message.cookieCount : 0,
           state: typeof message.state === 'string' ? message.state : null,
           weeklyUsedPct: typeof message.weeklyUsedPct === 'number' ? message.weeklyUsedPct : null,
+          error: typeof message.error === 'string' ? message.error : null,
+        },
+        pageOrigin,
+      );
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (message.type === 'AGENTLB_TAB_MUSE_RENEW_DONE') {
+      window.postMessage(
+        {
+          channel: RES_CHANNEL,
+          event: 'renew_batch_done',
+          ok: Boolean(message.ok),
+          total: typeof message.total === 'number' ? message.total : 0,
+          renewed: typeof message.renewed === 'number' ? message.renewed : 0,
+          failed: typeof message.failed === 'number' ? message.failed : 0,
           error: typeof message.error === 'string' ? message.error : null,
         },
         pageOrigin,

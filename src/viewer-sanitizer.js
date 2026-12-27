@@ -331,6 +331,8 @@ export function sanitizeMuseForViewer(payload) {
     hasSession: Boolean(a.hasSession),
     hasMuseCodeAuth: Boolean(a.hasMuseCodeAuth),
     museCodeConnected: Boolean(a.museCodeConnected),
+    vmAuthExpiresAt: a.vmAuthExpiresAt || null,
+    vmAuthExpiringSoon: Boolean(a.vmAuthExpiringSoon),
     tokenLimitReportedAt: a.tokenLimitReportedAt || null,
     tokenLimitResetAt: a.tokenLimitResetAt || null,
     tokenLimitResetDatePassed: Boolean(a.tokenLimitResetDatePassed),

@@ -154,3 +154,39 @@ test('a late periodic probe cannot overwrite a session just saved by the user', 
   assert.equal(store.getPublic('muse-1').state, 'healthy');
   assert.deepEqual(store.getInternalAccount('muse-1').sessionBlob, manual);
 });
+
+test('exposes vmAuthExpiresAt and vmAuthExpiringSoon from hatch_vml cookie without leaking values', async () => {
+  const nowMs = Date.parse('2026-12-27T12:00:00Z');
+  const store = new MuseAccountStore({ now: () => nowMs });
+  await store.addAccount({ name: 'muse-fresh' });
+  await store.saveSession('muse-fresh', {
+    cookies: [{ name: 'hatch_vml', value: 'secret-tok', domain: '.muse.ai', expires: Math.floor(Date.parse('2026-12-28T22:00:00Z') / 1000) }],
+  });
+  await store.addAccount({ name: 'muse-soon' });
+  await store.saveSession('muse-soon', {
+    cookies: [{ name: 'hatch_vml', value: 'secret-tok-2', domain: '.muse.ai', expires: Math.floor(Date.parse('2026-12-27T15:00:00Z') / 1000) }],
+  });
+  await store.addAccount({ name: 'muse-missing' });
+  await store.saveSession('muse-missing', {
+    cookies: [{ name: 'hatch_sess', value: 'secret-sess', domain: '.muse.ai', expires: Math.floor(Date.parse('2027-01-26T12:00:00Z') / 1000) }],
+  });
+
+  const fresh = store.getPublic('muse-fresh');
+  assert.equal(fresh.vmAuthExpiresAt, '2026-12-28T22:00:00.000Z');
+  assert.equal(fresh.vmAuthExpiringSoon, false);
+
+  const soon = store.getPublic('muse-soon');
+  assert.equal(soon.vmAuthExpiresAt, '2026-12-27T15:00:00.000Z');
+  assert.equal(soon.vmAuthExpiringSoon, true);
+
+  const missing = store.getPublic('muse-missing');
+  assert.equal(missing.vmAuthExpiresAt, null);
+  assert.equal(missing.vmAuthExpiringSoon, true);
+
+  const sanitized = sanitizeMuseForViewer({ accounts: [fresh, soon, missing] }).accounts;
+  assert.equal(sanitized[0].vmAuthExpiresAt, '2026-12-28T22:00:00.000Z');
+  assert.equal(sanitized[0].vmAuthExpiringSoon, false);
+  assert.equal(sanitized[1].vmAuthExpiringSoon, true);
+  assert.equal(sanitized[2].vmAuthExpiresAt, null);
+  assert.equal(sanitized[2].vmAuthExpiringSoon, true);
+});

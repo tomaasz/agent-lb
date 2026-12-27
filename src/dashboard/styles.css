@@ -1244,7 +1244,8 @@
   .muse-usage-fill.is-warn { background: var(--warn); }
   .muse-usage-fill.is-bad { background: var(--bad); }
   .muse-usage-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1); color: var(--dim); font-size: var(--fs-xs); }
-  .col-hint.muse-usage-check-problem { color: var(--warn); }
+  .col-hint.muse-usage-check-problem,
+  .col-hint.muse-vm-auth-problem { color: var(--warn); }
   .muse-gd-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-size: var(--fs-xs); }
   .muse-approval-box { margin-top: var(--space-1); padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); font-size: var(--fs-xs); overflow-wrap: anywhere; }
   .muse-card-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); align-items: center; }
