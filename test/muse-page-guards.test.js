@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { EventEmitter } from 'node:events';
+import {
+  createImmutableAssetCache,
+  isCacheableImmutableAsset,
+  installMuseImmutableAssetRoute,
+  createMuseVmAuthTracker,
+} from '../docker/muse-bridge/page-guards.js';
+
+function createFakePage() {
+  const emitter = new EventEmitter();
+  let routeEntry = null;
+  return {
+    on: (ev, fn) => emitter.on(ev, fn),
+    emit: (ev, arg) => emitter.emit(ev, arg),
+    async route(pattern, handler) {
+      routeEntry = { pattern, handler };
+    },
+    getRoute: () => routeEntry,
+  };
+}
+
+test('immutable asset cache enforces LRU eviction, byte bounds, and strips unsafe headers', () => {
+  const cache = createImmutableAssetCache({ maxBytes: 10, maxEntries: 2, maxItemBytes: 8 });
+  assert.equal(cache.set('a', {
+    headers: {
+      'content-type': 'application/javascript',
+      'cache-control': 'public, max-age=31536000, immutable',
+      'content-encoding': 'br',
+      'content-length': '2',
+      'set-cookie': 'bad=1',
+    },
+    body: Buffer.from('12345'),
+  }), true);
+  assert.equal(cache.set('b', {
+    headers: { 'content-type': 'text/css' },
+    body: Buffer.from('67890'),
+  }), true);
+  assert.equal(cache.size, 2);
+  assert.equal(cache.bytes, 10);
+
+  // Touch 'a' so 'b' becomes least-recently used
+  const hitA = cache.get('a');
+  assert.deepEqual(hitA.headers, {
+    'content-type': 'application/javascript',
+    'cache-control': 'public, max-age=31536000, immutable',
+  });
+
+  // Adding 'c' evicts 'b'
+  assert.equal(cache.set('c', { headers: {}, body: Buffer.from('abcde') }), true);
+  assert.equal(cache.get('b'), null);
+  assert.ok(cache.get('a'));
+  assert.ok(cache.get('c'));
+
+  // Oversized or empty items are ignored
+  assert.equal(cache.set('big', { headers: {}, body: Buffer.alloc(9, 1) }), false);
+  assert.equal(cache.set('empty', { headers: {}, body: Buffer.alloc(0) }), false);
+});
+
+test('isCacheableImmutableAsset rejects non-immutable, private, non-GET, or Set-Cookie responses', () => {
+  const origin = 'https://muse.ai';
+  const url = 'https://muse.ai/_next/static/immutable/chunks/abc.js';
+  assert.equal(isCacheableImmutableAsset(url, origin, 'GET', 200, {
+    'cache-control': 'public,max-age=31536000,immutable',
+  }), true);
+  assert.equal(isCacheableImmutableAsset(url, origin, 'GET', 200, {
+    'cache-control': 'public,max-age=31536000,immutable',
+    'set-cookie': 'sid=1',
+  }), false);
+  assert.equal(isCacheableImmutableAsset(url, origin, 'GET', 200, {
+    'cache-control': 'private, immutable',
+  }), false);
+  assert.equal(isCacheableImmutableAsset(url, origin, 'POST', 200, {
+    'cache-control': 'public, immutable',
+  }), false);
+  assert.equal(isCacheableImmutableAsset('https://muse.ai/api/hatch/token', origin, 'GET', 200, {
+    'cache-control': 'public, immutable',
+  }), false);
+  assert.equal(isCacheableImmutableAsset('https://evil.example/_next/static/immutable/a.js', origin, 'GET', 200, {
+    'cache-control': 'public, immutable',
+  }), false);
+});
+
+test('installMuseImmutableAssetRoute retries 503s, caches clean decoded body, and serves subsequent hits from memory', async () => {
+  const page = createFakePage();
+  const cache = createImmutableAssetCache();
+  const delays = [];
+  await installMuseImmutableAssetRoute(page, 'https://muse.ai', {
+    cache,
+    maxRetries: 3,
+    retryBaseDelayMs: 10,
+    sleep: async (ms) => { delays.push(ms); },
+  });
+
+  const url = 'https://muse.ai/_next/static/immutable/chunks/chunk1.js';
+  assert.equal(page.getRoute().pattern, 'https://muse.ai/_next/static/immutable/**');
+
+  let fetchCalls = 0;
+  const fulfilled = [];
+  const makeRoute = () => ({
+    request: () => ({ method: () => 'GET', url: () => url }),
+    async fetch() {
+      fetchCalls += 1;
+      if (fetchCalls <= 2) {
+        return { status: () => 503, headers: () => ({}), body: async () => Buffer.from('') };
+      }
+      return {
+        status: () => 200,
+        headers: () => ({
+          'content-type': 'application/javascript; charset=utf-8',
+          'cache-control': 'public,max-age=31536000,immutable',
+          'content-encoding': 'br',
+          'content-length': '5',
+        }),
+        body: async () => Buffer.from('console.log("ok");'),
+      };
+    },
+    async fulfill(payload) { fulfilled.push(payload); },
+    async continue() {},
+  });
+
+  // First request retries twice on 503 then caches on 200 without content-encoding/content-length
+  await page.getRoute().handler(makeRoute());
+  assert.equal(fetchCalls, 3);
+  assert.deepEqual(delays, [10, 20]);
+  assert.equal(fulfilled.length, 1);
+  assert.equal(fulfilled[0].status, 200);
+  assert.equal(fulfilled[0].headers['content-encoding'], undefined);
+  assert.equal(fulfilled[0].headers['content-length'], undefined);
+  assert.equal(fulfilled[0].body.toString('utf8'), 'console.log("ok");');
+
+  // Second request is served directly from cache with zero network fetches
+  await page.getRoute().handler(makeRoute());
+  assert.equal(fetchCalls, 3);
+  assert.equal(fulfilled.length, 2);
+  assert.equal(fulfilled[1].body.toString('utf8'), 'console.log("ok");');
+});
+
+test('installMuseImmutableAssetRoute passes persistent 503 through after exhausting retries', async () => {
+  const page = createFakePage();
+  const cache = createImmutableAssetCache();
+  await installMuseImmutableAssetRoute(page, 'https://muse.ai', {
+    cache,
+    maxRetries: 2,
+    retryBaseDelayMs: 1,
+    sleep: async () => {},
+  });
+
+  const url = 'https://muse.ai/_next/static/immutable/chunks/down.js';
+  let fetchCalls = 0;
+  let fulfilled = null;
+  const resp503 = { status: () => 503, headers: () => ({}), body: async () => Buffer.from('') };
+  await page.getRoute().handler({
+    request: () => ({ method: () => 'GET', url: () => url }),
+    async fetch() {
+      fetchCalls += 1;
+      return resp503;
+    },
+    async fulfill(payload) { fulfilled = payload; },
+    async continue() {},
+  });
+
+  assert.equal(fetchCalls, 3);
+  assert.equal(fulfilled.response, resp503);
+  assert.equal(cache.size, 0);
+});
+
+test('installMuseImmutableAssetRoute disables redirects, skips caching mismatched final URLs, and stops when page closes', async () => {
+  let closed = false;
+  const page = { ...createFakePage(), isClosed: () => closed };
+  const cache = createImmutableAssetCache();
+  await installMuseImmutableAssetRoute(page, 'https://muse.ai', {
+    cache,
+    maxRetries: 3,
+    retryBaseDelayMs: 1,
+    sleep: async () => { closed = true; },
+  });
+
+  const url = 'https://muse.ai/_next/static/immutable/chunks/redir.js';
+  const fetchOpts = [];
+  let fulfilled = null;
+  await page.getRoute().handler({
+    request: () => ({ method: () => 'GET', url: () => url }),
+    async fetch(opts) {
+      fetchOpts.push(opts);
+      return {
+        status: () => 200,
+        url: () => 'https://muse.ai/login',
+        headers: () => ({ 'cache-control': 'public, immutable', 'content-type': 'text/html' }),
+        body: async () => Buffer.from('<html>login</html>'),
+      };
+    },
+    async fulfill(payload) { fulfilled = payload; },
+    async continue() {},
+  });
+  assert.deepEqual(fetchOpts, [{ maxRedirects: 0 }]);
+  assert.equal(cache.size, 0);
+  assert.ok(fulfilled?.response);
+
+  // When page closes during retry sleep, no further fetches are attempted
+  let retryFetches = 0;
+  closed = false;
+  await page.getRoute().handler({
+    request: () => ({ method: () => 'GET', url: () => url }),
+    async fetch() {
+      retryFetches += 1;
+      return { status: () => 503, headers: () => ({}), body: async () => Buffer.from('') };
+    },
+    async fulfill() { throw new Error('should not fulfill closed page'); },
+    async continue() { throw new Error('should not continue closed page'); },
+  });
+  assert.equal(retryFetches, 1);
+});
+
+test('createMuseVmAuthTracker flags 401 hatch_vm_auth_no_match and ignores stale reads after a newer 200', async () => {
+  const page = createFakePage();
+  const tracker = createMuseVmAuthTracker(page, 'https://muse.ai');
+
+  // Unrelated path or origin does not trigger failure
+  page.emit('response', {
+    url: () => 'https://muse.ai/api/other',
+    status: () => 401,
+    text: async () => '{"code":"hatch_vm_auth_no_match"}',
+  });
+  page.emit('response', {
+    url: () => 'https://other.example/api/hatch/token',
+    status: () => 401,
+    text: async () => '{"code":"hatch_vm_auth_no_match"}',
+  });
+  assert.deepEqual(await tracker.getState(), { failed: false, detail: null });
+
+  // 401 on /api/hatch/token flags login required with exact code
+  page.emit('response', {
+    url: () => 'https://muse.ai/api/hatch/token',
+    status: () => 401,
+    text: async () => JSON.stringify({
+      error: 'Gateway VM auth token unavailable',
+      code: 'hatch_vm_auth_no_match',
+    }),
+  });
+  assert.deepEqual(await tracker.getState(), { failed: true, detail: 'hatch_vm_auth_no_match' });
+
+  // Stale async 403/401 body read resolving after a newer 200 must not flip state back to failed
+  let resolveSlowBody;
+  page.emit('response', {
+    url: () => 'https://muse.ai/api/hatch/token',
+    status: () => 403,
+    text: () => new Promise((r) => { resolveSlowBody = r; }),
+  });
+  page.emit('response', {
+    url: () => 'https://muse.ai/api/hatch/token',
+    status: () => 200,
+    text: async () => '{"token":"ok"}',
+  });
+  resolveSlowBody(JSON.stringify({ code: 'hatch_vm_auth_no_match' }));
+  assert.deepEqual(await tracker.getState(), { failed: false, detail: null });
+});

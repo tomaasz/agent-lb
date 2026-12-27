@@ -735,7 +735,10 @@ var museFleetModule = (function () {
         var checkLabel = t(check.automatic ? 'museUsageLastAutomaticCheck' : 'museUsageLastCheck')
           .replace('{at}', fmtReplyTimestamp(check.at));
         if (usageCheckLabels[check.result]) {
-          card.appendChild(el('div', 'col-hint muse-meta-secondary', checkLabel + ' · ' + t(usageCheckLabels[check.result])));
+          var checkCls = check.result === 'read'
+            ? 'col-hint muse-meta-secondary muse-usage-check-status'
+            : 'col-hint muse-usage-check-status muse-usage-check-problem';
+          card.appendChild(el('div', checkCls, checkLabel + ' · ' + t(usageCheckLabels[check.result])));
         }
       }
 

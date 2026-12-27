@@ -19,6 +19,11 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { startNoVncGate } from './novnc-gate.js';
 import {
+  createImmutableAssetCache,
+  installMuseImmutableAssetRoute,
+  createMuseVmAuthTracker,
+} from './page-guards.js';
+import {
   parseResetTimestampIso,
   parseUsageSection,
   parseTokenLimitFromText,
@@ -42,6 +47,7 @@ const GLUETUN_CONTROL_URL = (process.env.MUSE_GLUETUN_CONTROL_URL || '').trim().
 const NOVNC_WEB_ROOT = process.env.NOVNC_WEB_ROOT || '/usr/share/novnc';
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_CONCURRENT_HEADLESS = Math.max(1, Math.min(6, Number(process.env.MUSE_MAX_CONCURRENT_BROWSERS || 2)));
+const IMMUTABLE_ASSET_CACHE = createImmutableAssetCache();
 
 const CHROMIUM_ARGS = [
   '--no-sandbox',
@@ -547,6 +553,9 @@ async function handleSend(body) {
       const targetUrl = !wantsNewThread && body.threadId
         ? `${baseClean}/chat/${encodeURIComponent(body.threadId)}`
         : `${baseClean}/`;
+      const museOrigin = new URL(targetUrl).origin;
+      await installMuseImmutableAssetRoute(page, museOrigin, { cache: IMMUTABLE_ASSET_CACHE });
+      const vmAuth = createMuseVmAuthTracker(page, museOrigin);
 
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: Math.min(body.timeoutMs || 60000, 60000) });
       // Wait for WebSocket hydration so Muse Connected & [role="log"] are live BEFORE touching composer!
@@ -599,7 +608,8 @@ async function handleSend(body) {
       }
 
       const initialPageText = await getCleanVisibleText(page, 6000);
-      if (looksLikeLoginRequired(page.url(), initialPageText)) {
+      const initialVmAuth = await vmAuth.getState();
+      if (looksLikeLoginRequired(page.url(), initialPageText) || initialVmAuth.failed) {
         return {
           status: 200,
           data: {
@@ -608,7 +618,7 @@ async function handleSend(body) {
             loginRequired: true,
             tokenLimited: false,
             awaitingApproval: false,
-            error: 'login_required',
+            error: initialVmAuth.failed ? (initialVmAuth.detail || 'hatch_vm_auth_no_match') : 'login_required',
           },
         };
       }
@@ -696,7 +706,8 @@ async function handleSend(body) {
       );
       if (!composer) {
         const textAgain = await getCleanVisibleText(page, 6000);
-        if (looksLikeLoginRequired(page.url(), textAgain)) {
+        const vmAuthAgain = await vmAuth.getState();
+        if (looksLikeLoginRequired(page.url(), textAgain) || vmAuthAgain.failed) {
           return {
             status: 200,
             data: {
@@ -705,7 +716,7 @@ async function handleSend(body) {
               loginRequired: true,
               tokenLimited: false,
               awaitingApproval: false,
-              error: 'login_required',
+              error: vmAuthAgain.failed ? (vmAuthAgain.detail || 'hatch_vm_auth_no_match') : 'login_required',
             },
           };
         }
@@ -789,6 +800,20 @@ async function handleSend(body) {
               awaitingApproval: false,
               loginRequired: false,
               error: 'token_limited',
+            },
+          };
+        }
+        const vmAuthPostSend = await vmAuth.getState();
+        if (vmAuthPostSend.failed) {
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'login_required',
+              loginRequired: true,
+              tokenLimited: false,
+              awaitingApproval: false,
+              error: vmAuthPostSend.detail || 'hatch_vm_auth_no_match',
             },
           };
         }
@@ -953,6 +978,20 @@ async function handleSend(body) {
       // If no assistant reply, no approval prompt, and Muse never even entered "Muse is working",
       // return an explicit diagnostic error instead of a misleading 200 OK.
       if (!latestReply && !awaiting && !sawMuseWorking && autoApprovedActions.length === 0) {
+        const vmAuthAfterWait = await vmAuth.getState();
+        if (vmAuthAfterWait.failed) {
+          return {
+            status: 200,
+            data: {
+              ok: false,
+              state: 'login_required',
+              loginRequired: true,
+              tokenLimited: false,
+              awaitingApproval: false,
+              error: vmAuthAfterWait.detail || 'hatch_vm_auth_no_match',
+            },
+          };
+        }
         const finalSnap = await getChatLogSnapshot(page, 48000);
         const finalDelta = extractAppendedDelta(effectiveBeforeFor(finalSnap), finalSnap.text);
         return {
@@ -1469,6 +1508,8 @@ async function handleCheckSession(body) {
       const renewSession = body.renewSession === true;
       let visitedLogin = false;
       let museUnavailable = false;
+      await installMuseImmutableAssetRoute(page, museOrigin, { cache: IMMUTABLE_ASSET_CACHE });
+      const vmAuth = createMuseVmAuthTracker(page, museOrigin);
       page.on('response', (response) => {
         if (response.status() === 503 && new URL(response.url()).origin === museOrigin
           && ['document', 'script', 'stylesheet', 'fetch', 'xhr'].includes(response.request().resourceType())) {
@@ -1514,6 +1555,13 @@ async function handleCheckSession(body) {
       if (await isMuseLoginPage(page, curUrl, txt, museOrigin) || new URL(curUrl).origin !== museOrigin) {
         if (museUnavailable) return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
+      }
+      const vmAuthBeforeScrape = await vmAuth.getState();
+      if (vmAuthBeforeScrape.failed && !hydration?.connected) {
+        return {
+          status: 200,
+          data: { state: 'login_required', detail: vmAuthBeforeScrape.detail || 'hatch_vm_auth_no_match' },
+        };
       }
       if (renewSession && (needsLogin || visitedLogin) && !await museAccountMatches(page, body.accountEmail)) {
         return { status: 200, data: { state: 'login_required', detail: 'muse_account_identity_unconfirmed' } };
@@ -1581,6 +1629,13 @@ async function handleCheckSession(body) {
         ? await scrapeUsageAndConnectors(page)
         : { usage: null, connectors: null, diag: '' };
       const { usage, connectors } = scraped;
+      const vmAuthAfterScrape = await vmAuth.getState();
+      if (vmAuthAfterScrape.failed && usage?.weeklyUsedPct == null && !bannerLimit.tokenLimited) {
+        return {
+          status: 200,
+          data: { state: 'login_required', detail: vmAuthAfterScrape.detail || 'hatch_vm_auth_no_match' },
+        };
+      }
       if (includeUsage && usage?.weeklyUsedPct == null && museUnavailable && !bannerLimit.tokenLimited) {
         return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
       }

@@ -183,10 +183,63 @@ test("Muse cards replace an expired reset date with the last recorded usage", as
   assert.match(allText, /100%/);
   assert.match(allText, /Termin resetu minął/);
   assert.match(allText, /Próba automatu .*Muse nie załadował danych \(503\)/);
+  const problemStatusNodes = collectNodes(
+    nodesById.listMuse,
+    (node) => node.classList.contains("muse-usage-check-problem"),
+  );
+  assert.equal(problemStatusNodes.length, 1);
+  assert.equal(
+    problemStatusNodes[0].classList.contains("muse-meta-secondary"),
+    false,
+    "failed usage check status must stay visible in compact view",
+  );
   assert.ok(timers.some((timer) => timer.ms === 30000 && !timer.cleared));
   assert.doesNotMatch(allText, /24 gru|Dec 24|2027-12-24/);
   assert.match(allText, /reset: Dec 31/);
   assert.match(allText, /reset: 2026-12-31T12:00:00Z/);
+});
+
+test("Muse cards keep read confirmation secondary while showing failed usage checks in compact mode", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    apiHandler: (url) => url === "/agent-lb/api/muse/accounts" ? {
+      ok: true,
+      enabled: true,
+      accounts: [
+        {
+          name: "muse-4",
+          state: "login_required",
+          enabled: true,
+          hasSession: true,
+          usage: { weeklyUsedPct: 87, weeklyResetsText: "Dec 23", resetDatePassed: true },
+          lastUsageCheck: { at: "2026-12-27T13:08:00Z", result: "login_required", automatic: false },
+        },
+        {
+          name: "muse-10",
+          state: "healthy",
+          enabled: true,
+          hasSession: true,
+          usage: { weeklyUsedPct: 24, weeklyResetsText: "Dec 23", resetDatePassed: true },
+          lastUsageCheck: { at: "2026-12-27T13:10:00Z", result: "read", automatic: true },
+        },
+      ],
+    } : { ok: true },
+  });
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+
+  const statusNodes = collectNodes(
+    nodesById.listMuse,
+    (node) => node.classList.contains("muse-usage-check-status"),
+  );
+  assert.equal(statusNodes.length, 2);
+  const loginStatus = statusNodes.find((n) => /zaloguj konto ponownie/.test(n.textContent));
+  const readStatus = statusNodes.find((n) => /odczytano limit z Muse/.test(n.textContent));
+  assert.ok(loginStatus);
+  assert.ok(readStatus);
+  assert.equal(loginStatus.classList.contains("muse-usage-check-problem"), true);
+  assert.equal(loginStatus.classList.contains("muse-meta-secondary"), false);
+  assert.equal(readStatus.classList.contains("muse-usage-check-problem"), false);
+  assert.equal(readStatus.classList.contains("muse-meta-secondary"), true);
 });
 
 test("Muse card shows green API OAuth status without red missing-session error when OAuth-only", async () => {
