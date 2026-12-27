@@ -45,10 +45,13 @@ var museFleetModule = (function () {
     var n = 0;
     for (var i = 0; i < data.accounts.length; i += 1) {
       var a = data.accounts[i];
-      if (!a || !a.enabled || !a.hasPassword) continue;
+      if (!a || !a.enabled) continue;
       if (a.state === 'vpn_unavailable' || (a.egress && a.egress.ok === false)) continue;
       var em = String(a.email || '').trim().toLowerCase();
-      if (!/@(?:wapium\.com|tmailgo\.com|tmail\.pk)$/.test(em)) continue;
+      var isTuan89 = /@(?:tuan89\.site|shoptoolgiare\.com)$/.test(em);
+      var isTmail = /@(?:wapium\.com|tmailgo\.com|tmail\.pk)$/.test(em);
+      if (!isTuan89 && !isTmail) continue;
+      if (!isTuan89 && !a.hasPassword) continue;
       if (a.state === 'login_required' || !a.hasSession || a.vmAuthExpiringSoon) {
         n += 1;
       }

@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const EXT_VERSION = '2.6.1';
+  const EXT_VERSION = '2.6.2';
   const REQ_CHANNEL = 'agentlb-muse-ext-req';
   const RES_CHANNEL = 'agentlb-muse-ext-res';
   const ACTION_TO_MSG = Object.assign(Object.create(null), {

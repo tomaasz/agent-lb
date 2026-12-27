@@ -12,11 +12,21 @@
 
   const DEFAULT_TMAIL_API_BASE = 'https://tmailgo.com';
   const DEFAULT_TMAIL_ACCESS_URL = 'https://tmailgo.com/login';
+  const TUAN89_API_BASE = 'https://tuan89.site';
+  const TUAN89_ACCESS_URL = 'https://tuan89.site/';
   const ALLOWED_TMAIL_HOSTS = new Set([
     'tmailgo.com',
     'www.tmailgo.com',
     'tmail.pk',
     'www.tmail.pk',
+  ]);
+  const ALLOWED_TUAN89_HOSTS = new Set([
+    'tuan89.site',
+    'www.tuan89.site',
+  ]);
+  const TUAN89_EMAIL_DOMAINS = new Set([
+    'tuan89.site',
+    'shoptoolgiare.com',
   ]);
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const MUSE_NUM_RE = /^muse-(\d+)$/i;
@@ -46,10 +56,24 @@
     'i',
   );
 
-  function resolveTmailApiBase(rawAccessUrl) {
+  function isTuan89ApiBase(apiBase) {
+    return typeof apiBase === 'string' && /^https:\/\/(?:www\.)?tuan89\.site(?:\/|$)/i.test(apiBase.trim());
+  }
+
+  function isTuan89Email(rawEmail) {
+    const clean = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+    const at = clean.lastIndexOf('@');
+    if (at <= 0) return false;
+    return TUAN89_EMAIL_DOMAINS.has(clean.slice(at + 1));
+  }
+
+  function resolveTmailApiBase(rawAccessUrl, rawEmail) {
     const trimmed = typeof rawAccessUrl === 'string' ? rawAccessUrl.trim() : '';
     if (!trimmed) {
-      return { ok: true, apiBase: DEFAULT_TMAIL_API_BASE, accessUrl: DEFAULT_TMAIL_ACCESS_URL };
+      if (isTuan89Email(rawEmail)) {
+        return { ok: true, provider: 'tuan89', apiBase: TUAN89_API_BASE, accessUrl: TUAN89_ACCESS_URL };
+      }
+      return { ok: true, provider: 'tmail', apiBase: DEFAULT_TMAIL_API_BASE, accessUrl: DEFAULT_TMAIL_ACCESS_URL };
     }
     let normalized = trimmed;
     if (!/^https?:\/\//i.test(normalized)) {
@@ -59,12 +83,55 @@
       const u = new URL(normalized);
       const host = u.hostname.toLowerCase();
       if ((u.protocol === 'https:' || u.protocol === 'http:') && ALLOWED_TMAIL_HOSTS.has(host)) {
-        return { ok: true, apiBase: DEFAULT_TMAIL_API_BASE, accessUrl: `https://${host}${u.pathname || '/login'}` };
+        return { ok: true, provider: 'tmail', apiBase: DEFAULT_TMAIL_API_BASE, accessUrl: `https://${host}${u.pathname || '/login'}` };
       }
-      return { ok: false, apiBase: null, accessUrl: trimmed, error: `Nieobsługiwany host poczty: ${host}` };
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && ALLOWED_TUAN89_HOSTS.has(host)) {
+        return { ok: true, provider: 'tuan89', apiBase: TUAN89_API_BASE, accessUrl: TUAN89_ACCESS_URL };
+      }
+      return { ok: false, provider: null, apiBase: null, accessUrl: trimmed, error: `Nieobsługiwany host poczty: ${host}` };
     } catch {
-      return { ok: false, apiBase: null, accessUrl: trimmed, error: 'Nieprawidłowy URL Email Access' };
+      return { ok: false, provider: null, apiBase: null, accessUrl: trimmed, error: 'Nieprawidłowy URL Email Access' };
     }
+  }
+
+  function looksLikeMailboxUrlToken(rawToken) {
+    const s = sanitizeFieldValue(rawToken);
+    if (!s || /\s/.test(s)) return false;
+    if (/^https?:\/\//i.test(s)) return true;
+    return /^(?:www\.)?(?:tuan89\.site|tmailgo\.com|tmail\.pk)(?:\/|\?|$)/i.test(s);
+  }
+
+  function extractEmailFromMailboxUrl(rawUrl) {
+    try {
+      const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      const u = new URL(normalized);
+      const em = (u.searchParams.get('email') || '').trim().toLowerCase();
+      return EMAIL_RE.test(em) ? em : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function splitPasswordAndAccessUrl(rawVal) {
+    const val = sanitizeFieldValue(rawVal);
+    if (!val) return { password: '', accessUrl: '', extractedEmail: '' };
+    if (looksLikeMailboxUrlToken(val)) {
+      return { password: '', accessUrl: val, extractedEmail: extractEmailFromMailboxUrl(val) };
+    }
+    if (val.includes('|')) {
+      const parts = val.split('|').map((p) => sanitizeFieldValue(p)).filter(Boolean);
+      const urlIdx = parts.findIndex((p) => looksLikeMailboxUrlToken(p));
+      if (urlIdx >= 0) {
+        const accessUrl = parts[urlIdx];
+        const rest = parts.filter((_, idx) => idx !== urlIdx);
+        return {
+          password: rest.join(' | ').trim(),
+          accessUrl,
+          extractedEmail: extractEmailFromMailboxUrl(accessUrl),
+        };
+      }
+    }
+    return { password: val, accessUrl: '', extractedEmail: '' };
   }
 
   function sanitizeFieldValue(raw) {
@@ -84,11 +151,12 @@
       const password = (cur.password || '').trim();
       if (email && EMAIL_RE.test(email) && !seenEmails.has(email)) {
         seenEmails.add(email);
-        const tmail = resolveTmailApiBase(cur.accessUrl);
+        const tmail = resolveTmailApiBase(cur.accessUrl, email);
         entries.push({
           email,
           password,
           accessUrl: tmail.accessUrl || DEFAULT_TMAIL_ACCESS_URL,
+          mailProvider: tmail.ok ? (tmail.provider || 'tmail') : null,
           tmailApiBase: tmail.ok ? tmail.apiBase : null,
           tmailSupported: Boolean(tmail.ok),
           tmailError: tmail.ok ? null : tmail.error,
@@ -117,7 +185,14 @@
         }
         if (key === 'password' || key === 'pass' || key === 'pwd' || key === 'hasło' || key === 'haslo') {
           if (!cur) cur = {};
-          cur.password = val;
+          const parsedPwd = splitPasswordAndAccessUrl(val);
+          cur.password = parsedPwd.password;
+          if (parsedPwd.accessUrl && !cur.accessUrl) {
+            cur.accessUrl = parsedPwd.accessUrl;
+          }
+          if (parsedPwd.extractedEmail && !cur.email) {
+            cur.email = parsedPwd.extractedEmail;
+          }
           continue;
         }
         if (
@@ -131,6 +206,8 @@
         ) {
           if (!cur) cur = {};
           cur.accessUrl = val;
+          const fromUrl = extractEmailFromMailboxUrl(val);
+          if (fromUrl && !cur.email) cur.email = fromUrl;
           continue;
         }
         if (key === 'name' || key === 'account' || key === 'konto' || key === 'nazwa') {
@@ -143,15 +220,25 @@
         }
       }
 
-      // Compact 1-line fallback: "email@domain.com:password" or "email@domain.com | password [| url]"
+      // Compact 1-line fallback: "email@domain.com:password", "email | password [| url]", or "email | url [| password]"
       const compact = /^([^\s@|:;]+@[^\s@|:;]+\.[^\s@|:;]+)\s*(?:\||;|,|\t|:(?!\/\/))\s*([^\s|;,\t]+)(?:\s*(?:\||;|,|\t)\s*(\S+))?$/.exec(line);
       if (compact) {
         flushCurrent();
-        cur = {
-          email: compact[1].trim().toLowerCase(),
-          password: compact[2].trim(),
-          accessUrl: compact[3] ? compact[3].trim() : '',
-        };
+        const col2 = compact[2].trim();
+        const col3 = compact[3] ? compact[3].trim() : '';
+        if (looksLikeMailboxUrlToken(col2)) {
+          cur = {
+            email: compact[1].trim().toLowerCase(),
+            password: col3,
+            accessUrl: col2,
+          };
+        } else {
+          cur = {
+            email: compact[1].trim().toLowerCase(),
+            password: col2,
+            accessUrl: col3,
+          };
+        }
         flushCurrent();
       }
     }
@@ -239,7 +326,13 @@
       return raw > 1e12 ? raw : raw * 1000;
     }
     if (typeof raw === 'string' && raw.trim()) {
-      const parsed = Date.parse(raw.trim());
+      const s = raw.trim();
+      // SQL timestamps without explicit timezone (e.g. "2026-12-27 23:20:00" from remote UTC+7 mailers)
+      // cannot be safely compared against local UTC clock; rely on baseline seenIds instead.
+      if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(s)) {
+        return null;
+      }
+      const parsed = Date.parse(s);
       if (Number.isFinite(parsed)) return parsed;
     }
     return null;
@@ -264,9 +357,13 @@
   }
 
   function isLikelyMetaOrMuseEmail(emailObj) {
-    const from = String(emailObj?.from_address || emailObj?.fromAddress || emailObj?.sender || emailObj?.from || '').toLowerCase();
+    const from = String(
+      emailObj?.from_address || emailObj?.fromAddress || emailObj?.from_email || emailObj?.sender || emailObj?.from || '',
+    ).toLowerCase();
     const subject = String(emailObj?.subject || '').toLowerCase();
-    const fromName = String(emailObj?.from_name || emailObj?.fromName || '').toLowerCase();
+    const fromName = String(
+      emailObj?.from_name || emailObj?.fromName || emailObj?.sender_name || emailObj?.senderName || '',
+    ).toLowerCase();
     if (/meta\.com|meta\.ai|muse\.ai|facebookmail\.com|instagram\.com/.test(from)) return true;
     if (/\b(meta|muse)\b/.test(fromName) || /\b(meta|muse)\b/.test(subject)) return true;
     if (/use code \d{6} to log in|kod logowania|login code|verification code/.test(subject)) return true;
@@ -293,11 +390,13 @@
       }
 
       const subject = String(item.subject || '');
-      const bodyText = String(item.body_text || item.bodyText || item.body || item.preview || '')
+      const bodyText = String(item.body_text || item.bodyText || item.body || item.snippet || item.preview || '')
         || stripHtml(item.body_html || item.bodyHtml || '');
 
       let code = null;
-      if (typeof item.code === 'string' && /^\d{6}$/.test(item.code.trim())) {
+      if (typeof item.otp_code === 'string' && /^\d{6}$/.test(item.otp_code.trim())) {
+        code = item.otp_code.trim();
+      } else if (typeof item.code === 'string' && /^\d{6}$/.test(item.code.trim())) {
         code = item.code.trim();
       } else if (typeof item.otp === 'string' && /^\d{6}$/.test(item.otp.trim())) {
         code = item.otp.trim();
@@ -312,7 +411,9 @@
         code,
         emailId: id,
         subject: subject.slice(0, 140),
-        from: String(item.from_address || item.fromAddress || item.sender || item.from || '').slice(0, 120),
+        from: String(
+          item.from_address || item.fromAddress || item.from_email || item.sender || item.from || '',
+        ).slice(0, 120),
         receivedAt: ts ? new Date(ts).toISOString() : null,
         ts: ts ?? 0,
         metaMatch,
@@ -346,8 +447,15 @@
   return {
     DEFAULT_TMAIL_API_BASE,
     DEFAULT_TMAIL_ACCESS_URL,
+    TUAN89_API_BASE,
+    TUAN89_ACCESS_URL,
     ALLOWED_TMAIL_HOSTS,
+    ALLOWED_TUAN89_HOSTS,
+    TUAN89_EMAIL_DOMAINS,
+    isTuan89ApiBase,
+    isTuan89Email,
     resolveTmailApiBase,
+    splitPasswordAndAccessUrl,
     parseCredentialBlocks,
     assignAccountNames,
     extractSixDigitCodeFromText,

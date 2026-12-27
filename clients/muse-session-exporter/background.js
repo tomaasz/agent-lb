@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.6.1';
+const EXT_VERSION = '2.6.2';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -109,6 +109,7 @@ function normalizeMuseTargetUrl(rawUrl) {
 
 const ALLOWED_AUTOFILL_HOSTS_RE = /(?:^|\.)(?:muse\.ai|auth\.meta\.com|accountscenter\.meta\.com|meta\.ai)$/i;
 const TMAIL_AUTO_OTP_DOMAINS = new Set(['wapium.com', 'tmailgo.com', 'tmail.pk']);
+const TUAN89_AUTO_OTP_DOMAINS = new Set(['tuan89.site', 'shoptoolgiare.com']);
 const AUTO_RENEW_ALARM = 'agentlb_muse_auto_renew';
 const DEFAULT_AUTO_RENEW_INTERVAL_MIN = 60;
 const DEFAULT_AUTO_RENEW_LEAD_HOURS = 6;
@@ -117,12 +118,20 @@ const activeTabAutofills = new Map();
 const renewAccountCooldowns = new Map();
 let activeRenewJob = null;
 
-function isSupportedTmailAutoOtpEmail(email) {
-  if (typeof email !== 'string') return false;
+function resolveAutoOtpProviderForEmail(email) {
+  if (typeof email !== 'string') return null;
   const at = email.lastIndexOf('@');
-  if (at <= 0) return false;
+  if (at <= 0) return null;
   const domain = email.slice(at + 1).trim().toLowerCase();
-  return TMAIL_AUTO_OTP_DOMAINS.has(domain);
+  if (TUAN89_AUTO_OTP_DOMAINS.has(domain)) return 'tuan89';
+  if (TMAIL_AUTO_OTP_DOMAINS.has(domain)) return 'tmail';
+  return null;
+}
+
+function defaultAccessUrlForEmail(email) {
+  return resolveAutoOtpProviderForEmail(email) === 'tuan89'
+    ? (AgentLbOnboardUtils.TUAN89_ACCESS_URL || 'https://tuan89.site/')
+    : AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL;
 }
 let lastOpenedMuseSession = null;
 
@@ -441,7 +450,9 @@ function selectMuseAccountsForRenewal(accounts, {
   const out = [];
   for (const acc of accounts) {
     if (!acc || !acc.name || acc.enabled === false) continue;
-    if (!acc.hasPassword || !isSupportedTmailAutoOtpEmail(acc.email)) continue;
+    const provider = resolveAutoOtpProviderForEmail(acc.email);
+    if (!provider) continue;
+    if (provider !== 'tuan89' && !acc.hasPassword) continue;
     if (acc.state === 'vpn_unavailable' || (acc.egress && acc.egress.ok === false)) continue;
     if (!ignoreCooldown && cooldownMap) {
       const lastAttempt = cooldownMap.get(acc.name);
@@ -486,6 +497,20 @@ async function runIncognitoSingleAccountLogin({
   let lastClickAt = 0;
 
   try {
+    const mailProvider = resolveAutoOtpProviderForEmail(cleanEmail);
+    if (mailProvider === 'tuan89') {
+      try {
+        const baseline = await tmailListEmails(
+          cleanEmail,
+          '',
+          AgentLbOnboardUtils.TUAN89_API_BASE || 'https://tuan89.site',
+          null,
+        );
+        for (const m of baseline) {
+          if (m && m.id != null) seenEmailIds.add(String(m.id));
+        }
+      } catch { /* retry on OTP screen */ }
+    }
     await clearExistingMuseCookies(storeId);
     await chrome.tabs.update(tabId, { url: 'https://muse.ai/', active: true });
     await waitForTabReady(tabId, 15000);
@@ -561,7 +586,8 @@ async function runIncognitoSingleAccountLogin({
       }
 
       if (res.status === 'needs_otp') {
-        if (!cleanEmail || !secretPassword || !isSupportedTmailAutoOtpEmail(cleanEmail)) {
+        const otpProvider = resolveAutoOtpProviderForEmail(cleanEmail);
+        if (!cleanEmail || !otpProvider || (otpProvider !== 'tuan89' && !secretPassword)) {
           return { ok: false, reason: 'otp_unsupported' };
         }
         if (!tmailApiBase) {
@@ -569,7 +595,7 @@ async function runIncognitoSingleAccountLogin({
             const sess = await tmailCreateSession(
               cleanEmail,
               secretPassword,
-              AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+              defaultAccessUrlForEmail(cleanEmail),
               tmailTabContext,
             );
             tmailToken = sess.token || '';
@@ -601,7 +627,7 @@ async function runIncognitoSingleAccountLogin({
                 const refreshed = await tmailCreateSession(
                   cleanEmail,
                   secretPassword,
-                  AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                  defaultAccessUrlForEmail(cleanEmail),
                   tmailTabContext,
                 );
                 tmailToken = refreshed.token || '';
@@ -800,8 +826,9 @@ async function runMuseAutoRenew({ trigger = 'alarm', conn = null } = {}) {
           job.currentAccount = acc.name;
           setAutofillBadge(`${i + 1}/${targets.length}`, '#1f6feb');
 
-          let pwd = await revealAccountPasswordInBg(acc.name, effConn);
-          if (!pwd) {
+          const accProvider = resolveAutoOtpProviderForEmail(acc.email);
+          let pwd = acc.hasPassword ? await revealAccountPasswordInBg(acc.name, effConn) : '';
+          if (!pwd && accProvider !== 'tuan89') {
             job.failed += 1;
             job.done += 1;
             renewAccountCooldowns.set(acc.name, Date.now());
@@ -915,6 +942,19 @@ function startTabLoginAutofill({
     let tmailToken = '';
     let tmailApiBase = null;
     let tmailInitFailed = false;
+    if (resolveAutoOtpProviderForEmail(cleanEmail) === 'tuan89') {
+      try {
+        const baseline = await tmailListEmails(
+          cleanEmail,
+          '',
+          AgentLbOnboardUtils.TUAN89_API_BASE || 'https://tuan89.site',
+          null,
+        );
+        for (const m of baseline) {
+          if (m && m.id != null) seenEmailIds.add(String(m.id));
+        }
+      } catch { /* retry on OTP screen */ }
+    }
     let deadline = Date.now() + (freshLogin ? 150_000 : 15_000);
     let redirectedToLogin = freshLogin;
     try {
@@ -1041,7 +1081,8 @@ function startTabLoginAutofill({
           continue;
         }
         if (res.status === 'needs_otp') {
-          if (!cleanEmail || !secretPassword || tmailInitFailed || !isSupportedTmailAutoOtpEmail(cleanEmail)) {
+          const otpProvider = resolveAutoOtpProviderForEmail(cleanEmail);
+          if (!cleanEmail || !otpProvider || (otpProvider !== 'tuan89' && !secretPassword) || tmailInitFailed) {
             manualHandoff = true;
             secretPassword = '';
             tmailToken = '';
@@ -1057,7 +1098,7 @@ function startTabLoginAutofill({
               const sess = await tmailCreateSession(
                 cleanEmail,
                 secretPassword,
-                AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                defaultAccessUrlForEmail(cleanEmail),
                 tmailTabContext,
               );
               tmailToken = sess.token || '';
@@ -1105,7 +1146,7 @@ function startTabLoginAutofill({
                   const refreshed = await tmailCreateSession(
                     cleanEmail,
                     secretPassword,
-                    AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                    defaultAccessUrlForEmail(cleanEmail),
                     tmailTabContext,
                   );
                   tmailToken = refreshed.token || '';
@@ -1539,14 +1580,35 @@ async function tmailRequest({ apiBase, path, method, headers, body, tabContext }
 }
 
 async function tmailCreateSession(email, password, rawAccessUrl, tabContext) {
-  const resolved = AgentLbOnboardUtils.resolveTmailApiBase(rawAccessUrl);
+  const resolved = AgentLbOnboardUtils.resolveTmailApiBase(rawAccessUrl, email);
   if (!resolved.ok || !resolved.apiBase) {
     throw new Error(resolved.error || 'Nieobsługiwany adres poczty.');
   }
-  if (!email || !password) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (!normalizedEmail) {
+    throw new Error('Brak adresu email do skrzynki pocztowej.');
+  }
+  if (resolved.provider === 'tuan89' || AgentLbOnboardUtils.isTuan89ApiBase(resolved.apiBase)) {
+    const res = await fetch(
+      `${resolved.apiBase}/api/temp-mail/inbox?email=${encodeURIComponent(normalizedEmail)}`,
+      { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' } },
+    );
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.success !== true) {
+      const msg = (json && typeof json.message === 'string' && json.message) || `HTTP ${res.status}`;
+      throw new Error(`tuan89.site odrzucił skrzynkę (${msg}).`);
+    }
+    return {
+      token: '',
+      cookieAuth: false,
+      provider: 'tuan89',
+      apiBase: resolved.apiBase,
+      authEndpoint: '/api/temp-mail/inbox',
+    };
+  }
+  if (!password) {
     throw new Error('Brak adresu email lub hasła do tmailgo.com.');
   }
-  const normalizedEmail = email.trim().toLowerCase();
   const payload = JSON.stringify({ email: normalizedEmail, password });
   const endpoints = ['/api/auth/login', '/api/mailbox/session'];
   let lastStatus = 0;
@@ -1568,7 +1630,7 @@ async function tmailCreateSession(email, password, rawAccessUrl, tabContext) {
       || (typeof json?.session?.token === 'string' && json.session.token)
       || '';
     if (res.ok && (token || (json && (json.ok === true || json.success === true || json.email || json.user)))) {
-      return { token, cookieAuth: !token, apiBase: resolved.apiBase, authEndpoint: ep };
+      return { token, cookieAuth: !token, provider: 'tmail', apiBase: resolved.apiBase, authEndpoint: ep };
     }
     if (json && typeof json.error === 'string' && json.error) {
       lastError = json.error;
@@ -1587,7 +1649,19 @@ async function tmailCreateSession(email, password, rawAccessUrl, tabContext) {
 }
 
 async function tmailListEmails(email, token, apiBase, tabContext) {
-  const path = `/api/emails/list?recipient=${encodeURIComponent(email.trim().toLowerCase())}`;
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (AgentLbOnboardUtils.isTuan89ApiBase(apiBase)) {
+    const res = await fetch(
+      `${apiBase}/api/temp-mail/inbox?email=${encodeURIComponent(normalizedEmail)}`,
+      { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' } },
+    );
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json || json.success !== true) {
+      throw new Error(`Błąd pobierania skrzynki tuan89.site (HTTP ${res.status}).`);
+    }
+    return Array.isArray(json.messages) ? json.messages : [];
+  }
+  const path = `/api/emails/list?recipient=${encodeURIComponent(normalizedEmail)}`;
   const res = await tmailRequest({
     apiBase,
     path,
@@ -1608,8 +1682,22 @@ async function tmailListEmails(email, token, apiBase, tabContext) {
 }
 
 async function tmailFetchEmailDetail(email, id, token, apiBase, tabContext) {
+  const normalizedEmail = String(email || '').trim().toLowerCase();
+  if (AgentLbOnboardUtils.isTuan89ApiBase(apiBase)) {
+    const qs = new URLSearchParams({
+      id: String(id),
+      email: normalizedEmail,
+    });
+    const res = await fetch(
+      `${apiBase}/api/temp-mail/message?${qs.toString()}`,
+      { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' } },
+    );
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return json?.success && json?.message && typeof json.message === 'object' ? json.message : null;
+  }
   const qs = new URLSearchParams({
-    recipient: email.trim().toLowerCase(),
+    recipient: normalizedEmail,
     id: String(id),
   });
   const res = await tmailRequest({
@@ -1958,9 +2046,10 @@ function inspectAndActOnLoginPage(stepInput) {
   // 3c. Password input detection
   const passwordInput = visibleInputs.find((el) => (el.type || '').toLowerCase() === 'password');
   if (passwordInput) {
+    const codeAltRe = /(log in with code|use a? ?login code|email.*code|one-time code|send.*code|try another way|zaloguj si[eę](?: za pomoc[aą])? kod|u[zż]yj kodu|wy[sś]lij kod|spr[oó]buj u[zż]y[cć] innego sposobu)/i;
     if (stepInput.passwordSubmitted) {
       // If password was already tried, look for an email-code alternative button
-      const codeAlt = clickPrimarySubmit(/(log in with code|email.*code|one-time code|send.*code|zaloguj si[eę] kodem|wy[sś]lij kod)/i);
+      const codeAlt = clickPrimarySubmit(codeAltRe);
       if (codeAlt) {
         return { status: 'clicked_email_code', clicked: codeAlt, url, title };
       }
@@ -1971,7 +2060,7 @@ function inspectAndActOnLoginPage(stepInput) {
       const clicked = clickPrimarySubmit(/^(log in|sign in|continue|next|dalej|kontynuuj|zaloguj)/i);
       return { status: 'submitted_password', clicked, url, title };
     }
-    const codeAlt = clickPrimarySubmit(/(log in with code|email.*code|one-time code|send.*code|zaloguj si[eę] kodem|wy[sś]lij kod)/i);
+    const codeAlt = clickPrimarySubmit(codeAltRe);
     if (codeAlt) {
       return { status: 'clicked_email_code', clicked: codeAlt, url, title };
     }
@@ -2590,8 +2679,13 @@ async function runSingleAccountOnboard(job, item, conn, options) {
   const loginStartedAtMs = Date.now();
   if (!job.tmailTabContext) job.tmailTabContext = { tabId: null };
 
-  if (item.tmailSupported && item.password) {
-    job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: łączenie z tmailgo.com…`;
+  const mailHostLabel = item.mailProvider === 'tuan89' || AgentLbOnboardUtils.isTuan89ApiBase(item.accessUrl)
+    ? 'tuan89.site'
+    : 'tmailgo.com';
+  const canConnectMailbox = item.tmailSupported && (item.password || mailHostLabel === 'tuan89.site');
+
+  if (canConnectMailbox) {
+    job.currentStep = `[${job.currentIndex + 1}/${job.items.length}] ${item.accountName}: łączenie z ${mailHostLabel}…`;
     persistJobSnapshot(job);
     try {
       const sess = await tmailCreateSession(item.email, item.password, item.accessUrl, job.tmailTabContext);
@@ -2602,10 +2696,10 @@ async function runSingleAccountOnboard(job, item, conn, options) {
       for (const m of existingMails) {
         if (m && m.id != null) seenEmailIds.add(String(m.id));
       }
-      addJobLog(job, `✉ tmailgo.com gotowe dla ${item.email} (istniejących maili: ${seenEmailIds.size}).`);
+      addJobLog(job, `✉ ${mailHostLabel} gotowe dla ${item.email} (istniejących maili: ${seenEmailIds.size}).`);
     } catch (err) {
       tmailReady = false;
-      addJobLog(job, `⚠ tmailgo.com: ${err.message} (możesz dokończyć OTP ręcznie).`);
+      addJobLog(job, `⚠ ${mailHostLabel}: ${err.message} (możesz dokończyć OTP ręcznie).`);
     }
   }
 
@@ -3217,7 +3311,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         accountName: String(it.accountName || '').trim().toLowerCase(),
         email: String(it.email || '').trim().toLowerCase(),
         password: String(it.password || ''),
-        accessUrl: String(it.accessUrl || AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL),
+        accessUrl: String(it.accessUrl || defaultAccessUrlForEmail(it.email)),
+        mailProvider: String(it.mailProvider || resolveAutoOtpProviderForEmail(it.email) || ''),
         tmailSupported: Boolean(it.tmailSupported),
         exchangeDir: String(it.exchangeDir || `_akta_trans_exchange_${String(it.accountName || '').trim().toLowerCase()}`),
         batchPrefix: String(it.batchPrefix || `batch_${String(it.accountName || '').trim().toLowerCase()}`),

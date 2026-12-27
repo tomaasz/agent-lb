@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AgentLB Muse Session Bridge",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "incognito": "spanning",
   "description": "Mostek sesji muse.ai dla AgentLB: okresowe auto-odnawianie cookies (alarms), zapis sesji bez noVNC (również z okna prywatnego), otwieranie kont w oknie prywatnym z autowypełnianiem logowania i OTP oraz 1-klik aktualizacja.",
   "permissions": [
@@ -22,6 +22,8 @@
     "https://*.tmailgo.com/*",
     "https://tmail.pk/*",
     "https://*.tmail.pk/*",
+    "https://tuan89.site/*",
+    "https://*.tuan89.site/*",
     "https://agentlb.gotova.pl/*",
     "http://100.87.39.48/*",
     "http://127.0.0.1/*",

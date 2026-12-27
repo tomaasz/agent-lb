@@ -154,11 +154,12 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.6.1 includes alarms permission, spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.6.2 includes alarms permission, spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo/tuan89 host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.6.1');
+  assert.equal(manifest.version, '2.6.2');
   assert.equal(manifest.incognito, 'spanning');
+  assert.ok(manifest.host_permissions.includes('https://tuan89.site/*'));
   assert.equal(manifest.permissions.includes('alarms'), true);
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
@@ -576,7 +577,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.6.1 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.6.2 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -587,7 +588,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.2' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -615,7 +616,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.2' };
           return [];
         },
       },
@@ -822,7 +823,7 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(h2.getState().connectClicked, true);
 });
 
-test('extension v2.6.1 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+test('extension v2.6.2 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
   const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
   const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
   const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -941,7 +942,7 @@ test('private window open isolates incognito cookies, reveals password via backg
         },
         sendMessage(tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.2' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_MUSE_REFRESH') {
@@ -1357,7 +1358,7 @@ test('auto-renew selects only eligible due Tmail accounts, schedules alarms, ren
         async query() { return Array.from(openTabs.values()); },
         sendMessage(_tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.1' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.6.2' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_MUSE_RENEW_DONE') {
@@ -1607,7 +1608,7 @@ test('waitForFreshMuseCookiesInStore triggers one tab reload when hatch_vml is d
         async reload(id) { reloadedTabIds.push(id); },
         async remove() {},
         sendMessage(tabId, msg, cb) {
-          if (msg.type === 'AGENTLB_TAB_PING') return cb({ ok: true, origin: 'http://127.0.0.1:3456', version: '2.6.1' });
+          if (msg.type === 'AGENTLB_TAB_PING') return cb({ ok: true, origin: 'http://127.0.0.1:3456', version: '2.6.2' });
           if (msg.type === 'AGENTLB_TAB_API') {
             if (msg.path.endsWith('/api/muse/accounts')) {
               return cb({
@@ -1670,4 +1671,196 @@ test('waitForFreshMuseCookiesInStore triggers one tab reload when hatch_vml is d
   for (let i = 0; i < 12; i += 1) await new Promise((r) => setImmediate(r));
   assert.deepEqual(importedCalls, [], 'incomplete session without hatch_vml must not be imported by batch auto-renew');
   assert.deepEqual(reloadedTabIds, [77], 'tab should be reloaded once while waiting for hatch_vml');
+});
+
+test('parseCredentialBlocks and extractMetaOtpFromEmails support tuan89.site "Password: <url> | <pass>" format and direct API OTP', async () => {
+  const entries = onboardUtils.parseCredentialBlocks(`
+Email: demo.google.abc123@tuan89.site
+Password: https://tuan89.site/?email=demo.google.abc123%40tuan89.site | DEMO99
+
+Email: nopass.user@tuan89.site
+Password: https://tuan89.site/?email=nopass.user%40tuan89.site
+
+Email: reversed.user@shoptoolgiare.com
+Password: REV777 | https://tuan89.site/?email=reversed.user%40shoptoolgiare.com
+
+Email: pipepass@wapium.com
+Password: secret|with|pipes
+Email Access: https://tmail.pk/login
+`);
+
+  assert.equal(entries.length, 4);
+  assert.deepEqual(
+    {
+      email: entries[0].email,
+      password: entries[0].password,
+      accessUrl: entries[0].accessUrl,
+      mailProvider: entries[0].mailProvider,
+      tmailApiBase: entries[0].tmailApiBase,
+      tmailSupported: entries[0].tmailSupported,
+    },
+    {
+      email: 'demo.google.abc123@tuan89.site',
+      password: 'DEMO99',
+      accessUrl: 'https://tuan89.site/',
+      mailProvider: 'tuan89',
+      tmailApiBase: 'https://tuan89.site',
+      tmailSupported: true,
+    },
+  );
+  assert.equal(entries[1].password, '');
+  assert.equal(entries[1].mailProvider, 'tuan89');
+  assert.equal(entries[1].tmailSupported, true);
+
+  assert.equal(entries[2].password, 'REV777');
+  assert.equal(entries[2].mailProvider, 'tuan89');
+  assert.equal(entries[2].tmailSupported, true);
+
+  assert.equal(entries[3].password, 'secret|with|pipes');
+  assert.equal(entries[3].mailProvider, 'tmail');
+  assert.equal(entries[3].tmailApiBase, 'https://tmailgo.com');
+
+  // tuan89 JSON message schema with SQL received_at (no timezone) + otp_code
+  const hit = onboardUtils.extractMetaOtpFromEmails(
+    [
+      {
+        id: 101,
+        from_email: 'security@mail.meta.com',
+        sender_name: 'Meta',
+        subject: 'Your Meta login code',
+        snippet: 'Use 111222 to log in',
+        otp_code: '111222',
+        received_at: '2026-12-27 23:10:00',
+      },
+      {
+        id: 102,
+        from_email: 'security@mail.meta.com',
+        sender_name: 'Meta',
+        subject: 'Your Meta login code',
+        snippet: 'Use 654321 to log in',
+        otp_code: '654321',
+        received_at: '2026-12-27 23:15:00',
+      },
+    ],
+    { seenIds: new Set(['101']), minTimestampMs: Date.parse('2026-12-27T17:15:00Z') },
+  );
+  assert.ok(hit);
+  assert.equal(hit.code, '654321');
+  assert.equal(hit.emailId, '102');
+  assert.equal(hit.metaMatch, true);
+
+  // Direct background fetch to tuan89.site (no background tab needed) + passwordless renewal eligibility
+  const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
+  const fetchUrls = [];
+  let messageListener = null;
+  let tabCreates = 0;
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    URL,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    Set,
+    Map,
+    Promise,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    importScripts() {},
+    AgentLbOnboardUtils: onboardUtils,
+    fetch: async (url) => {
+      fetchUrls.push(String(url));
+      if (String(url).includes('/api/temp-mail/inbox?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            messages: [{
+              id: 505,
+              from_email: 'security@mail.meta.com',
+              sender_name: 'Meta',
+              subject: 'Login code',
+              snippet: 'Tap to see code',
+              otp_code: '',
+              received_at: '2026-12-27 23:20:00',
+            }],
+          }),
+        };
+      }
+      if (String(url).includes('/api/temp-mail/message?')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            message: {
+              id: 505,
+              from_email: 'security@mail.meta.com',
+              sender_name: 'Meta',
+              subject: 'Login code',
+              body_text: 'Use code 482910 to log in to Meta.',
+              received_at: '2026-12-27 23:20:00',
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+    chrome: {
+      runtime: {
+        id: 'ext-tuan89',
+        lastError: null,
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+        onMessage: { addListener(fn) { messageListener = fn; } },
+      },
+      alarms: { create() {}, clear() {}, onAlarm: { addListener() {} } },
+      action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
+      storage: { local: { async get() { return {}; }, async set() {} } },
+      tabs: {
+        async create() { tabCreates += 1; return { id: 99 }; },
+        async remove() {},
+      },
+    },
+  };
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${bgSrc}\nthis.__selectRenew = selectMuseAccountsForRenewal;`, sandbox, { filename: 'background.js' });
+
+  const otpRes = await new Promise((resolve) => {
+    messageListener(
+      {
+        type: 'AGENTLB_MUSE_TMAIL_LATEST_OTP',
+        email: 'demo.google.abc123@tuan89.site',
+        password: '',
+        accessUrl: 'https://tuan89.site/',
+      },
+      { id: 'ext-tuan89' },
+      resolve,
+    );
+  });
+  assert.equal(otpRes.ok, true);
+  assert.equal(otpRes.otp.code, '482910');
+  assert.equal(tabCreates, 0, 'tuan89.site direct API must not open a background tab');
+  assert.equal(fetchUrls.some((u) => u.startsWith('https://tuan89.site/api/temp-mail/inbox?email=')), true);
+  assert.equal(fetchUrls.some((u) => u.startsWith('https://tuan89.site/api/temp-mail/message?id=505&email=')), true);
+
+  // selectMuseAccountsForRenewal includes passwordless tuan89.site account but still requires password for wapium.com
+  const picked = sandbox.__selectRenew(
+    [
+      { name: 'muse-20', email: 'demo@tuan89.site', enabled: true, hasPassword: false, hasSession: true, state: 'login_required', egress: { ok: true } },
+      { name: 'muse-21', email: 'demo@wapium.com', enabled: true, hasPassword: false, hasSession: true, state: 'login_required', egress: { ok: true } },
+    ],
+    { nowMs: Date.parse('2026-12-27T17:20:00Z'), leadHours: 6 },
+  );
+  assert.deepEqual(Array.from(picked, (a) => a.name), ['muse-20']);
 });

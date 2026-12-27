@@ -69,7 +69,7 @@
   let parsedPlan = [];
   let pollTimer = null;
   let lastRenderedJobState = null;
-  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.6.1' };
+  let nativeUpdaterState = { installed: false, extensionId: '', version: '2.6.2' };
   let renewPollTimer = null;
   let savedOnboardRegion = '';
   let latestServerExt = null;
@@ -394,7 +394,11 @@
       } else if (!item.tmailSupported) {
         actionableCount += 1;
         badge.className = 'badge warn';
-        badge.textContent = 'nowe · brak tmail';
+        badge.textContent = 'nowe · brak OTP';
+      } else if (item.mailProvider === 'tuan89') {
+        actionableCount += 1;
+        badge.className = 'badge new';
+        badge.textContent = item.password ? 'nowe · tuan89 OK' : 'nowe · tuan89 (OTP)';
       } else {
         actionableCount += 1;
         badge.className = 'badge new';
@@ -410,7 +414,7 @@
     btnStartOnboard.textContent = optAutoLogin.checked
       ? `Dodaj i zaloguj (${actionableCount})`
       : `Dodaj rekordy (${actionableCount})`;
-    btnFetchOtp.disabled = !parsedPlan.some((it) => it.tmailSupported && it.password);
+    btnFetchOtp.disabled = !parsedPlan.some((it) => it.tmailSupported && (it.password || it.mailProvider === 'tuan89'));
   }
 
   function renderJobSnapshot(job) {
@@ -540,7 +544,7 @@
     }
     latestServerExt = verRes.data;
     const saved = await chrome.storage.local.get(['installedBundleSha256', 'installedBundleVersion']);
-    const localVersion = nativeUpdaterState.version || '2.6.1';
+    const localVersion = nativeUpdaterState.version || '2.6.2';
     const verCmp = compareSemver(latestServerExt.version, localVersion);
     const shaChanged = Boolean(
       verCmp === 0
@@ -828,9 +832,9 @@
   }
 
   btnFetchOtp.addEventListener('click', async () => {
-    const first = parsedPlan.find((it) => it.tmailSupported && it.password);
+    const first = parsedPlan.find((it) => it.tmailSupported && (it.password || it.mailProvider === 'tuan89'));
     if (!first) {
-      setStatus('Wklej dane z emailem i hasłem do tmailgo.com.', 'err');
+      setStatus('Wklej dane z obsługiwaną skrzynką (tmailgo.com / tmail.pk / tuan89.site).', 'err');
       return;
     }
     btnFetchOtp.disabled = true;
