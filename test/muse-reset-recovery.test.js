@@ -95,6 +95,9 @@ test('periodic Muse checks prioritize due resets and store confirmed quota and r
   });
   await handler.runPeriodicUsageProbe();
   assert.deepEqual(checks, []);
+  assert.deepEqual(store.getPublic('muse-2').lastUsageCheck, {
+    result: 'vpn_unavailable', automatic: true, at: new Date(time).toISOString(),
+  });
   time += 5 * minute;
   vpnUp = true;
   await handler.runPeriodicUsageProbe();
@@ -102,6 +105,7 @@ test('periodic Muse checks prioritize due resets and store confirmed quota and r
   assert.equal(store.getPublic('muse-2').state, 'token_limited');
   assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 100);
   assert.equal(store.getPublic('muse-3').usage.weeklyUsedPct, 100);
+  assert.equal(store.getPublic('muse-2').lastUsageCheck.result, 'no_reading');
   assert.deepEqual(syncs, []);
 
   time += 4 * minute;
@@ -112,6 +116,7 @@ test('periodic Muse checks prioritize due resets and store confirmed quota and r
   result = { state: 'login_required' };
   await handler.runPeriodicUsageProbe();
   assert.equal(store.getPublic('muse-2').state, 'login_required');
+  assert.equal(store.getPublic('muse-2').lastUsageCheck.result, 'login_required');
   assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 100);
 
   time += 30 * minute;
@@ -121,10 +126,11 @@ test('periodic Muse checks prioritize due resets and store confirmed quota and r
   checks.length = 0;
   await handler.runPeriodicUsageProbe();
   assert.deepEqual(checks, [['muse-2', true], ['muse-3', true], ['muse-1', false]]);
-  assert.deepEqual(syncs, [['muse-2', 'clear']]);
+  assert.deepEqual(syncs, [['muse-2', 'clear'], ['muse-3', 'clear']]);
   assert.equal(store.getPublic('muse-2').state, 'healthy');
   assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 0);
   assert.equal(store.getPublic('muse-2').tokenLimitResetAt, null);
+  assert.equal(store.getPublic('muse-2').lastUsageCheck.result, 'read');
   assert.deepEqual(store.getInternalAccount('muse-2').sessionBlob, renewed);
 });
 

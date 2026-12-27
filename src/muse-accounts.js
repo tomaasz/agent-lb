@@ -13,6 +13,13 @@
 import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
 import { getMuseResetTime } from './muse-reset-date.js';
 
+const USAGE_CHECK_RESULTS = new Set(['read', 'no_reading', 'login_required', 'vpn_unavailable', 'muse_unavailable']);
+
+function normalizeUsageCheck(check) {
+  if (!USAGE_CHECK_RESULTS.has(check?.result) || !Number.isFinite(Date.parse(check?.at))) return null;
+  return { at: check.at, result: check.result, automatic: check.automatic === true };
+}
+
 const REPLY_DRIVE_NAME_RE = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/i;
 const REPLY_DRIVE_AUTH_ERR_RE = new RegExp(
   [
@@ -407,6 +414,7 @@ export class MuseAccountStore {
           sendCount: Number(acc.sendCount) || 0,
           sessionUpdatedAt: acc.sessionUpdatedAt || null,
           usage: normalizeUsageSnapshot(acc.usage),
+          lastUsageCheck: normalizeUsageCheck(acc.lastUsageCheck),
           googleDriveConnected: loadedGdConnected,
           googleDriveEmail: loadedGdConnected === false ? null : normalizeDriveEmail(acc.googleDriveEmail),
           connectedApps: reloginFromApps ? stripDriveApps(rawApps) : rawApps,
@@ -585,6 +593,7 @@ export class MuseAccountStore {
       sendCount: 0,
       sessionUpdatedAt: null,
       usage: null,
+      lastUsageCheck: null,
       googleDriveConnected: null,
       googleDriveEmail: null,
       connectedApps: [],
@@ -1068,6 +1077,7 @@ export class MuseAccountStore {
    *   approvalPrompt?: string | null,
    *   usage?: any,
    *   requiresFreshUsage?: boolean,
+   *   usageCheck?: { result: string, automatic: boolean },
    *   connectors?: { googleDriveConnected?: boolean, connectedApps?: string[], checkedAt?: string } | null,
    *   refreshedSessionBlob?: any,
    * }} probe
@@ -1079,6 +1089,9 @@ export class MuseAccountStore {
     const backup = structuredClone(acc);
     const iso = new Date(this._now()).toISOString();
     acc.lastCheckedAt = iso;
+    if (probe?.usageCheck) {
+      acc.lastUsageCheck = normalizeUsageCheck({ ...probe.usageCheck, at: iso });
+    }
 
     if (probe?.refreshedSessionBlob && typeof probe.refreshedSessionBlob === 'object') {
       acc.sessionBlob = structuredClone(probe.refreshedSessionBlob);
@@ -1386,6 +1399,7 @@ export class MuseAccountStore {
         ...acc.usage,
         resetDatePassed,
       } : null,
+      lastUsageCheck: acc.lastUsageCheck ? { ...acc.lastUsageCheck } : null,
       googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
       googleDriveEmail: acc.googleDriveEmail || null,
       connectedApps: Array.isArray(acc.connectedApps) ? [...acc.connectedApps] : [],

@@ -349,6 +349,9 @@ export function sanitizeMuseForViewer(payload) {
           checkedAt: a.usage.checkedAt || null,
         }
       : null,
+    lastUsageCheck: a.lastUsageCheck
+      ? { at: a.lastUsageCheck.at, result: a.lastUsageCheck.result, automatic: a.lastUsageCheck.automatic === true }
+      : null,
     googleDriveConnected: typeof a.googleDriveConnected === 'boolean' ? a.googleDriveConnected : null,
     googleDriveEmail: null,
     egress: a.egress

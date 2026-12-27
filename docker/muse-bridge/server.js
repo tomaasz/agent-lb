@@ -1468,6 +1468,13 @@ async function handleCheckSession(body) {
       const museOrigin = new URL(targetUrl).origin;
       const renewSession = body.renewSession === true;
       let visitedLogin = false;
+      let museUnavailable = false;
+      page.on('response', (response) => {
+        if (response.status() === 503 && new URL(response.url()).origin === museOrigin
+          && ['document', 'script', 'stylesheet', 'fetch', 'xhr'].includes(response.request().resourceType())) {
+          museUnavailable = true;
+        }
+      });
       if (renewSession) {
         page.on('request', (request) => {
           if (!request.isNavigationRequest()) return;
@@ -1482,7 +1489,10 @@ async function handleCheckSession(body) {
         });
       }
       try {
-        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        const document = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        if (document?.status() === 503 && new URL(document.url()).origin === museOrigin) {
+          return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
+        }
       } catch (navErr) {
         return { status: 200, data: { state: 'error', detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` } };
       }
@@ -1502,6 +1512,7 @@ async function handleCheckSession(body) {
         txt = await getCleanVisibleText(page, 6000);
       }
       if (await isMuseLoginPage(page, curUrl, txt, museOrigin) || new URL(curUrl).origin !== museOrigin) {
+        if (museUnavailable) return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
       }
       if (renewSession && (needsLogin || visitedLogin) && !await museAccountMatches(page, body.accountEmail)) {
@@ -1570,7 +1581,11 @@ async function handleCheckSession(body) {
         ? await scrapeUsageAndConnectors(page)
         : { usage: null, connectors: null, diag: '' };
       const { usage, connectors } = scraped;
-      if (renewSession && !hydration?.connected && !hydration?.logLen && usage?.weeklyUsedPct == null) {
+      if (includeUsage && usage?.weeklyUsedPct == null && museUnavailable && !bannerLimit.tokenLimited) {
+        return { status: 200, data: { state: 'error', detail: 'muse_upstream_unavailable' } };
+      }
+      if (renewSession && !hydration?.connected && !hydration?.logLen
+        && usage?.weeklyUsedPct == null && !bannerLimit.tokenLimited) {
         return { status: 200, data: { state: 'error', detail: 'muse_session_check_incomplete' } };
       }
       const healthyDetail = includeUsage && (!usage || !connectors) && scraped.diag

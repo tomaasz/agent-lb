@@ -150,7 +150,7 @@ async function flushMicrotasks() {
 }
 
 test("Muse cards replace an expired reset date with the last recorded usage", async () => {
-  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+  const { sandbox, nodesById, timers } = loadMuseDashboardSandbox({
     apiHandler: (url) => url === "/agent-lb/api/muse/accounts" ? {
       ok: true,
       enabled: true,
@@ -158,11 +158,13 @@ test("Muse cards replace an expired reset date with the last recorded usage", as
         {
           name: "muse-5",
           state: "token_limited",
+          enabled: true,
           hasSession: true,
           tokenLimitResetAt: "2027-12-24T00:00:00Z",
           tokenLimitResetDatePassed: true,
           tokenLimitReason: "Weekly limit 100% (resets Dec 24)",
           usage: { weeklyUsedPct: 100, weeklyResetsText: "24 gru", resetDatePassed: true },
+          lastUsageCheck: { at: "2026-12-27T12:02:47Z", result: "muse_unavailable", automatic: true },
         },
         {
           name: "muse-10",
@@ -180,6 +182,8 @@ test("Muse cards replace an expired reset date with the last recorded usage", as
   assert.match(allText, /Ostatni odczyt limitu/);
   assert.match(allText, /100%/);
   assert.match(allText, /Termin resetu minął/);
+  assert.match(allText, /Próba automatu .*Muse nie załadował danych \(503\)/);
+  assert.ok(timers.some((timer) => timer.ms === 30000 && !timer.cleared));
   assert.doesNotMatch(allText, /24 gru|Dec 24|2027-12-24/);
   assert.match(allText, /reset: Dec 31/);
   assert.match(allText, /reset: 2026-12-31T12:00:00Z/);

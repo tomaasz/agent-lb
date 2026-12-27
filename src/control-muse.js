@@ -516,28 +516,13 @@ export function createMuseControlHandler({
     if (!internal.sessionBlob) {
       return { status: 409, body: { ok: false, error: 'muse_login_required', account: accountName } };
     }
-    try {
-      await vpnGuard.assertUsEgress(internal.vpnRegion);
-    } catch (err) {
-      if (err instanceof MuseUsVpnUnavailableError) {
-        return {
-          status: 503,
-          body: {
-            ok: false,
-            error: MUSE_US_VPN_ERROR_CODE,
-            region: err.regionId || internal.vpnRegion,
-            reason: err.reason,
-          },
-        };
-      }
-      throw err;
-    }
-
+    const showUsageCheck = includeUsage && internal.transport !== 'http-api';
     const wasTokenLimited = internal.state === 'token_limited' || Boolean(internal.tokenLimitReportedAt);
     const resetTime = getMuseResetTime(internal);
     const renewSession = internal.transport !== 'http-api' && resetTime <= now();
     beginPendingOp(accountName);
     try {
+      await vpnGuard.assertUsEgress(internal.vpnRegion);
       const probe = await transport.checkSession({
         account: internal,
         sessionBlob: internal.sessionBlob,
@@ -548,9 +533,17 @@ export function createMuseControlHandler({
       if (isPeriodic && !isDeepStrictEqual(internal, store.getInternalAccount(accountName))) {
         return { status: 409, body: { ok: false, error: 'muse_account_changed', account: accountName } };
       }
+      const usableProbe = ['healthy', 'awaiting_approval', 'token_limited'].includes(probe.state);
+      const readUsage = usableProbe && Number.isFinite(probe.usage?.weeklyUsedPct);
+      const usageResult = probe.state === 'login_required' ? 'login_required'
+        : readUsage ? 'read'
+        : probe.detail === 'muse_upstream_unavailable' ? 'muse_unavailable'
+        : 'no_reading';
       const updated = await store.recordProbeResult(accountName, {
         ...probe,
+        usage: usableProbe ? probe.usage : null,
         requiresFreshUsage: internal.transport !== 'http-api' && (wasTokenLimited || renewSession),
+        ...(showUsageCheck ? { usageCheck: { result: usageResult, automatic: isPeriodic } } : {}),
       });
       if (Array.isArray(probe.autoApprovedActions)) {
         for (const act of probe.autoApprovedActions) {
@@ -577,7 +570,10 @@ export function createMuseControlHandler({
           action: 'report',
           source: 'agent-lb',
         }).catch(() => {});
-      } else if (wasTokenLimited && updated && !updated.tokenLimitReportedAt
+      } else if ((wasTokenLimited || (renewSession && readUsage
+        && internal.usage?.weeklyUsedPct >= 100 && probe.usage.weeklyUsedPct < 100))
+        && (readUsage || internal.transport === 'http-api')
+        && updated && !updated.tokenLimitReportedAt
         && (updated.state === 'healthy' || updated.state === 'awaiting_approval')) {
         syncToAkta({
           aktaSyncConfig: cfg?.aktaSync,
@@ -613,7 +609,13 @@ export function createMuseControlHandler({
         },
       };
     } catch (err) {
-      if (err instanceof MuseUsVpnUnavailableError) {
+      const vpnUnavailable = err instanceof MuseUsVpnUnavailableError;
+      if (showUsageCheck && isDeepStrictEqual(internal, store.getInternalAccount(accountName))) {
+        await store.recordProbeResult(accountName, {
+          usageCheck: { result: vpnUnavailable ? 'vpn_unavailable' : 'no_reading', automatic: isPeriodic },
+        }).catch(() => {});
+      }
+      if (vpnUnavailable) {
         return {
           status: 503,
           body: {

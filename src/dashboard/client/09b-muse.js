@@ -13,6 +13,10 @@ var museFleetModule = (function () {
   var guidedStatusText = null;
   var guidedStatusIsError = false;
   var lastMuseData = null;
+  var museFleetGeneration = 0;
+  var museFleetRequestPending = false;
+  var museFleetRefreshQueued = false;
+  var recoveryRefreshTimer = null;
   var extBridgeVersion = (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.agentlbMuseExt) || null;
   var serverExtMeta = null;
   var serverExtChecked = false;
@@ -693,7 +697,9 @@ var museFleetModule = (function () {
             + (acc.usage.additionalRemainingText ? (' (' + acc.usage.additionalRemainingText + ')') : '');
           metaParts.push(addStr.trim());
         }
-        var checkedTs = fmtTime(acc.usage.checkedAt || acc.lastCheckedAt);
+        var checkedTs = acc.usage.resetDatePassed
+          ? fmtReplyTimestamp(acc.usage.checkedAt)
+          : fmtTime(acc.usage.checkedAt || acc.lastCheckedAt);
         if (metaParts.length > 0 || checkedTs) {
           var metaEl = el('div', 'muse-usage-meta');
           metaEl.appendChild(el('span', '', metaParts.join(' · ')));
@@ -714,6 +720,23 @@ var museFleetModule = (function () {
           if (acc.tokenLimitResetAt) limParts.push(t('museUsageReset') + ': ' + acc.tokenLimitResetAt);
         }
         if (limParts.length) card.appendChild(el('div', 'col-hint muse-session-missing', limParts.join(' · ')));
+      }
+
+      if (acc.enabled && acc.lastUsageCheck
+        && (acc.usage?.resetDatePassed || acc.tokenLimitResetDatePassed || acc.lastUsageCheck.result !== 'read')) {
+        var usageCheckLabels = {
+          read: 'museUsageCheckRead',
+          no_reading: 'museUsageCheckNoReading',
+          login_required: 'museUsageCheckLogin',
+          vpn_unavailable: 'museUsageCheckVpn',
+          muse_unavailable: 'museUsageCheckUnavailable',
+        };
+        var check = acc.lastUsageCheck;
+        var checkLabel = t(check.automatic ? 'museUsageLastAutomaticCheck' : 'museUsageLastCheck')
+          .replace('{at}', fmtReplyTimestamp(check.at));
+        if (usageCheckLabels[check.result]) {
+          card.appendChild(el('div', 'col-hint muse-meta-secondary', checkLabel + ' · ' + t(usageCheckLabels[check.result])));
+        }
       }
 
       if ((acc.state === 'awaiting_approval' || acc.awaitingApproval) && (acc.approvalPrompt || acc.approvalType)) {
@@ -1385,12 +1408,40 @@ var museFleetModule = (function () {
 
   function loadMuseFleet() {
     if (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed) return;
+    if (museFleetRequestPending) {
+      museFleetRefreshQueued = true;
+      return;
+    }
+    museFleetRequestPending = true;
+    var generation = museFleetGeneration;
     apiCall('/agent-lb/api/muse/accounts', 'GET').then(function (data) {
-      if (data && data.ok) {
+      if (generation === museFleetGeneration && data && data.ok) {
         renderMusePayload(data);
         if (!data.viewerMode) checkServerExtVersion();
       }
-    }).catch(function () {});
+    }).catch(function () {}).finally(function () {
+      if (generation !== museFleetGeneration) return;
+      museFleetRequestPending = false;
+      if (museFleetRefreshQueued) {
+        museFleetRefreshQueued = false;
+        loadMuseFleet();
+      } else {
+        refreshMuseRecoveryStatus();
+      }
+    });
+  }
+
+  function refreshMuseRecoveryStatus() {
+    if (recoveryRefreshTimer || document.hidden
+      || (typeof dashboardAuthed !== 'undefined' && !dashboardAuthed)) return;
+    if (!lastMuseData || !lastMuseData.enabled || !Array.isArray(lastMuseData.accounts)) return;
+    if (!lastMuseData.accounts.some(function (acc) {
+      return acc.enabled && (acc.usage?.weeklyResetsText || acc.tokenLimitResetAt);
+    })) return;
+    recoveryRefreshTimer = setTimeout(function () {
+      recoveryRefreshTimer = null;
+      if (!document.hidden) loadMuseFleet();
+    }, 30000);
   }
 
   function bindEvents() {
@@ -1496,11 +1547,19 @@ var museFleetModule = (function () {
   if (typeof registerDashboardHook === 'function') {
     registerDashboardHook('authed', function () { loadMuseFleet(); });
     registerDashboardHook('accountsUpdated', function () { loadMuseFleet(); });
+    registerDashboardHook('visibility', function (state) {
+      if (!state.hidden) loadMuseFleet();
+    });
     registerDashboardHook('langChange', function () {
       renderLoginBanner();
       loadMuseFleet();
     });
     registerDashboardHook('logout', function () {
+      if (recoveryRefreshTimer) clearTimeout(recoveryRefreshTimer);
+      recoveryRefreshTimer = null;
+      museFleetGeneration += 1;
+      museFleetRequestPending = false;
+      museFleetRefreshQueued = false;
       loginRequestSeq += 1;
       startingAccount = null;
       checkingDriveAccounts = Object.create(null);
