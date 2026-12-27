@@ -680,32 +680,11 @@ export function createProxyServer(
   });
   /** @type {ReturnType<typeof setInterval> | null} */
   let museUsageTimer = null;
-  let museUsageProbeRunning = false;
-  const runMusePeriodicUsageProbe = async () => {
-    if (museUsageProbeRunning) return;
-    if (!resolveMuseConfig().enabled) return;
-    if (handleMuseControl.hasActiveLoginSession?.()) return;
-    if (handleMuseControl.isBridgeBusy?.()) return;
-    museUsageProbeRunning = true;
-    try {
-      const accounts = museStore.listPublic();
-      for (const acc of accounts) {
-        if (!resolveMuseConfig().enabled) break;
-        if (handleMuseControl.hasActiveLoginSession?.()) break;
-        if (handleMuseControl.isBridgeBusy?.()) break;
-        if (!acc.enabled || !acc.hasSession) continue;
-        await handleMuseControl.probeAccount(acc.name, { includeUsage: true, isPeriodic: true }).catch(() => {});
-      }
-    } finally {
-      museUsageProbeRunning = false;
-    }
-  };
   const startMuseUsageTimer = () => {
     if (museUsageTimer || hooks.museVpnGuard || hooks.museTransport) return;
-    const intervalMs = Math.max(300_000, Number(resolveMuseConfig().periodicCheckIntervalMs) || 1_800_000);
     museUsageTimer = setInterval(() => {
-      runMusePeriodicUsageProbe().catch(() => {});
-    }, intervalMs);
+      handleMuseControl.runPeriodicUsageProbe().catch(() => {});
+    }, 60_000);
     museUsageTimer.unref?.();
   };
   const stopMuseUsageTimer = () => {

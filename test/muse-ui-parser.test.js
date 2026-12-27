@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseResetTimestampIso,
+  parseUsageSection,
   parseTokenLimitFromText,
   detectApprovalPrompt,
   extractLatestReply,
@@ -11,6 +12,23 @@ import {
 
 describe('Muse UI parser & approval safety evaluator', () => {
   const fixedNow = Date.parse('2026-12-17T12:00:00.000Z');
+
+  it('keeps past weekly banner resets in the observed calendar year', () => {
+    const probe = parseTokenLimitFromText('You have reached your limit for Muse. Weekly limit resets on Dec 23 at 10:00 AM.', {
+      nowMs: Date.parse('2026-12-27T12:00:00Z'),
+    });
+    assert.equal(probe.tokenLimitResetAt, '2026-12-23T10:00:00.000Z');
+  });
+
+  it('does not use the additional token bar or its text as the weekly limit', () => {
+    const text = 'Free plan Weekly limit resets on Dec 23 Additional tokens 0% used';
+    const additional = { label: 'Additional tokens', now: '0' };
+    const partial = parseUsageSection(text, [additional, { label: 'Free plan', now: null }]);
+    assert.equal(partial.weeklyUsedPct, null);
+    assert.equal(partial.additionalUsedPct, 0);
+    assert.equal(parseUsageSection(text, [additional, { label: 'Free plan', now: '100' }]).weeklyUsedPct, 100);
+    assert.equal(parseUsageSection('Free plan Weekly limit resets on Dec 23 0% used', []).weeklyUsedPct, 0);
+  });
 
   it('parses reset timestamps from ISO, relative durations, calendar dates, and clock times', () => {
     assert.equal(

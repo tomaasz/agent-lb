@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createMuseControlHandler } from '../src/control-muse.js';
+import { MuseAccountStore } from '../src/muse-accounts.js';
+import { getMuseResetTime } from '../src/muse-reset-date.js';
+import { MuseUsVpnUnavailableError } from '../src/muse-vpn-guard.js';
+
+test('calendar reset labels use the year of the recorded usage', () => {
+  const reset = (weeklyResetsText, checkedAt) => getMuseResetTime({ usage: { weeklyResetsText, checkedAt } });
+  assert.equal(reset('Dec 23', '2026-12-27T12:00:00Z'), Date.UTC(2026, 11, 23));
+  assert.equal(reset('24 gru', '2026-12-27T12:00:00Z'), Date.UTC(2026, 11, 24));
+  assert.equal(reset('Jan 5', '2026-12-27T12:00:00Z'), Date.UTC(2027, 0, 5));
+  assert.equal(reset('Dec 31', '2027-01-03T12:00:00Z'), Date.UTC(2026, 11, 31));
+  assert.equal(getMuseResetTime({
+    tokenLimitResetAt: '2027-12-23T10:00:00Z',
+    usage: { weeklyResetsText: 'Dec 23', checkedAt: '2026-12-27T12:00:00Z' },
+  }), Date.UTC(2026, 11, 23, 10));
+  assert.ok(Number.isNaN(reset('Feb 30', '2026-02-25T12:00:00Z')));
+});
+
+test('periodic Muse checks prioritize due resets and store confirmed quota and renewed sessions', async () => {
+  const minute = 60_000;
+  let time = Date.parse('2026-12-24T11:00:00Z');
+  const now = () => time;
+  const store = new MuseAccountStore({ now });
+  const oldUsage = { weeklyUsedPct: 100, weeklyResetsText: '24 gru', checkedAt: '2026-12-23T12:00:00Z' };
+  for (const name of ['muse-1', 'muse-2', 'muse-3', 'muse-4']) {
+    await store.addAccount({ name, enabled: name !== 'muse-4' });
+    await store.saveSession(name, { cookies: [{ name: 'sid', value: 'old' }] });
+  }
+  await store.recordProbeResult('muse-2', {
+    state: 'token_limited',
+    tokenLimitResetAt: new Date(time - minute).toISOString(),
+    usage: oldUsage,
+  });
+  await store.recordProbeResult('muse-3', { state: 'healthy', usage: { ...oldUsage, additionalUsedPct: 1 } });
+  await store.recordProbeResult('muse-4', { state: 'healthy', usage: oldUsage });
+
+  const checks = [];
+  const syncs = [];
+  const renewed = { cookies: [{ name: 'sid', value: 'renewed' }] };
+  let vpnUp = false;
+  let result = { state: 'healthy', usage: { plan: 'Free plan', additionalUsedPct: 0 } };
+  const handler = createMuseControlHandler({
+    now,
+    getMuseConfig: () => ({ enabled: true, periodicCheckIntervalMs: 30 * minute }),
+    getMuseStore: () => store,
+    getMuseVpnGuard: () => ({
+      assertUsEgress() {
+        if (!vpnUp) throw new MuseUsVpnUnavailableError('test VPN down');
+      },
+      statusSnapshot: () => ({}),
+    }),
+    getMuseTransport: () => ({
+      checkSession: async ({ account, renewSession, autoApprove }) => {
+        checks.push([account.name, renewSession]);
+        assert.equal(autoApprove, false);
+        return account.name === 'muse-1' ? { state: 'healthy' } : result;
+      },
+    }),
+    syncToAkta: async ({ workerName, action }) => { syncs.push([workerName, action]); },
+  });
+  await handler.runPeriodicUsageProbe();
+  assert.deepEqual(checks, []);
+  time += 5 * minute;
+  vpnUp = true;
+  await handler.runPeriodicUsageProbe();
+  assert.deepEqual(checks, [['muse-2', true], ['muse-3', true]]);
+  assert.equal(store.getPublic('muse-2').state, 'token_limited');
+  assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 100);
+  assert.equal(store.getPublic('muse-3').usage.weeklyUsedPct, 100);
+  assert.deepEqual(syncs, []);
+
+  time += 4 * minute;
+  await handler.runPeriodicUsageProbe();
+  assert.equal(checks.length, 2);
+
+  time += minute;
+  result = { state: 'login_required' };
+  await handler.runPeriodicUsageProbe();
+  assert.equal(store.getPublic('muse-2').state, 'login_required');
+  assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 100);
+
+  time += 30 * minute;
+  result = {
+    state: 'healthy', usage: { weeklyUsedPct: 0, weeklyResetsText: 'Dec 31' }, refreshedSessionBlob: renewed,
+  };
+  checks.length = 0;
+  await handler.runPeriodicUsageProbe();
+  assert.deepEqual(checks, [['muse-2', true], ['muse-3', true], ['muse-1', false]]);
+  assert.deepEqual(syncs, [['muse-2', 'clear']]);
+  assert.equal(store.getPublic('muse-2').state, 'healthy');
+  assert.equal(store.getPublic('muse-2').usage.weeklyUsedPct, 0);
+  assert.equal(store.getPublic('muse-2').tokenLimitResetAt, null);
+  assert.deepEqual(store.getInternalAccount('muse-2').sessionBlob, renewed);
+});
+
+test('a late periodic probe cannot overwrite a session just saved by the user', async () => {
+  const store = new MuseAccountStore({});
+  await store.addAccount({ name: 'muse-1' });
+  await store.saveSession('muse-1', { cookies: [{ name: 'sid', value: 'old' }] });
+  const manual = { cookies: [{ name: 'sid', value: 'manual' }] };
+  const handler = createMuseControlHandler({
+    getMuseConfig: () => ({ enabled: true }),
+    getMuseStore: () => store,
+    getMuseVpnGuard: () => ({ assertUsEgress() {}, statusSnapshot: () => ({}) }),
+    getMuseTransport: () => ({
+      checkSession: async () => {
+        await store.saveSession('muse-1', manual);
+        return { state: 'login_required' };
+      },
+    }),
+  });
+  await handler.runPeriodicUsageProbe();
+  assert.equal(store.getPublic('muse-1').state, 'healthy');
+  assert.deepEqual(store.getInternalAccount('muse-1').sessionBlob, manual);
+});

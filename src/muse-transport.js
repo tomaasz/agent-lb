@@ -258,9 +258,9 @@ export class BrowserBridgeTransport {
    * Check whether a stored session is still authenticated without sending a prompt,
    * optionally scraping Muse Usage/Limits and Connected Integrations (Google Drive).
    *
-   * @param {{ account: any, sessionBlob: any, includeUsage?: boolean }} params
+   * @param {{ account: any, sessionBlob: any, includeUsage?: boolean, autoApprove?: boolean, renewSession?: boolean }} params
    */
-  async checkSession({ account, sessionBlob, includeUsage = true, autoApprove = false }) {
+  async checkSession({ account, sessionBlob, includeUsage = true, autoApprove = false, renewSession = false }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
     const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
@@ -281,6 +281,8 @@ export class BrowserBridgeTransport {
         autoApprove: Boolean(autoApprove && account.autoApproveDriveTools),
         sessionBlob,
         includeUsage: includeUsage !== false,
+        renewSession,
+        ...(renewSession && account.email ? { accountEmail: account.email } : {}),
       },
     });
     if (res.status === 503 && res.json?.error === 'muse_us_vpn_unavailable') {

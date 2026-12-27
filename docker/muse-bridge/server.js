@@ -20,6 +20,7 @@ import { chromium } from 'playwright';
 import { startNoVncGate } from './novnc-gate.js';
 import {
   parseResetTimestampIso,
+  parseUsageSection,
   parseTokenLimitFromText,
   detectApprovalPrompt,
   extractAppendedDelta,
@@ -1006,62 +1007,6 @@ async function getCleanVisibleText(page, maxLen = 6000) {
   }, maxLen).catch(() => '');
 }
 
-function parseUsageSection(usageText, bars) {
-  const safeText = String(usageText || '');
-  const list = Array.isArray(bars) ? bars : [];
-  const primaryBar = list.find((b) => b && !/additional|dodatkowe/i.test(String(b.label || ''))) || list[0] || null;
-  const additionalBar = list.find((b) => b && /additional|dodatkowe/i.test(String(b.label || ''))) || null;
-
-  const parsePct = (bar) => {
-    if (!bar) return null;
-    const now = Number(bar.now);
-    const max = Number(bar.max || 100);
-    if (!Number.isFinite(now) || !Number.isFinite(max) || max <= 0) return null;
-    return Math.max(0, Math.min(100, Math.round((now / max) * 100)));
-  };
-
-  let weeklyUsedPct = parsePct(primaryBar);
-  if (weeklyUsedPct === null) {
-    const m = safeText.match(/Weekly limit[\s\S]{0,80}?(\d{1,3})%\s*used/i)
-      || safeText.match(/Limit tygodniowy[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
-    if (m) weeklyUsedPct = Math.max(0, Math.min(100, Number(m[1])));
-  }
-
-  let additionalUsedPct = parsePct(additionalBar);
-  if (additionalUsedPct === null) {
-    const m = safeText.match(/Additional tokens[\s\S]{0,80}?(\d{1,3})%\s*used/i)
-      || safeText.match(/Dodatkowe tokeny[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
-    if (m) additionalUsedPct = Math.max(0, Math.min(100, Number(m[1])));
-  }
-
-  const planMatch = safeText.match(/\b((?:Free|Plus|Pro|Max|Team|Enterprise)\s+plan|Plan\s+(?:bezpłatny|Plus|Pro|Max|Team|Enterprise))\b/i);
-  const plan = primaryBar?.label
-    ? String(primaryBar.label).trim().slice(0, 48)
-    : (planMatch ? planMatch[1].trim().slice(0, 48) : null);
-
-  const resetMatch = safeText.match(/Weekly limit resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
-    || safeText.match(/resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
-    || safeText.match(/(?:Limit tygodniowy\s+)?zostanie zresetowany w dniu\s+(\d{1,2}\s+[A-Za-ząćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,14}\.?(?:\s+\d{4})?)/i);
-  const weeklyResetsText = resetMatch ? resetMatch[1].trim().slice(0, 40) : null;
-
-  const remMatch = safeText.match(/(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,120}?\(([^)]{1,64})\)/i);
-  const additionalRemainingText = remMatch ? remMatch[1].replace(/\u00a0/g, ' ').trim().slice(0, 64) : null;
-  const additionalNeverExpires = /(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,60}?(?:Never expires|Nigdy nie wygasa)/i.test(safeText);
-
-  if (weeklyUsedPct === null && additionalUsedPct === null && !plan) {
-    return null;
-  }
-  return {
-    plan,
-    weeklyUsedPct,
-    weeklyResetsText,
-    additionalUsedPct,
-    additionalRemainingText,
-    additionalNeverExpires,
-    checkedAt: new Date().toISOString(),
-  };
-}
-
 const SETTINGS_MODAL_CONTENT_RE = /\b(?:Usage|Użycie|Wykorzystanie|Zużycie|Connectors|Łączniki|Integrations|Integracje|General|Ogólne|Browser|Przeglądarka|Wallet|Portfel|Devices|Urządzenia)\b/i;
 
 async function readDialogSpacedText(page, maxLen = 2000, preferTabPanel = false) {
@@ -1450,6 +1395,51 @@ async function scrapeUsageAndConnectors(page) {
   return { usage, connectors, diag: diag.join(',') };
 }
 
+const MUSE_LOGIN_LABEL = /^(?:log in|sign in|log in again|sign in again|zaloguj się|zaloguj się ponownie)$/i;
+const MUSE_LOGIN_PATH = /^\/(?:login|oidc)(?:\/|$)/i;
+
+function museLoginControl(page) {
+  return page.getByRole('button', { name: MUSE_LOGIN_LABEL })
+    .or(page.getByRole('link', { name: MUSE_LOGIN_LABEL }));
+}
+
+async function isMuseLoginPage(page, url, text, museOrigin) {
+  if (looksLikeLoginRequired(url, text)) return true;
+  const parsed = new URL(url);
+  if (parsed.origin !== museOrigin) return false;
+  return MUSE_LOGIN_PATH.test(parsed.pathname)
+    || await museLoginControl(page).first().isVisible().catch(() => false);
+}
+
+async function tryResumeMuseSession(page, museOrigin) {
+  if (new URL(page.url()).origin === museOrigin) {
+    const login = museLoginControl(page);
+    if (await login.count() === 1 && await login.isVisible()) {
+      await login.click({ timeout: 2500 }).catch(() => {});
+    }
+  }
+  // Give an existing Meta SSO session time to return to Muse. Leave any
+  // password, account picker, consent or verification screen to the operator.
+  await page.waitForFunction((origin) => location.origin === origin
+    && Boolean(document.querySelector('button[aria-label="Settings"], button[aria-label="Ustawienia"], [role="log"]')),
+  museOrigin, { timeout: 12_000 }).catch(() => {});
+}
+
+async function museAccountMatches(page, expectedEmail) {
+  if (typeof expectedEmail !== 'string' || !expectedEmail.trim()) return false;
+  try {
+    const dialog = await openMuseSettingsDialog(page, []);
+    if (!dialog) return false;
+    const accountEmail = await dialog.getByLabel(/^(?:email(?: address)?|e-mail|adres e-mail)$/i)
+      .inputValue({ timeout: 1500 }).catch(() => '');
+    return accountEmail.trim().toLowerCase() === expectedEmail.trim().toLowerCase();
+  } catch {
+    return false;
+  } finally {
+    await page.keyboard.press('Escape').catch(() => {});
+  }
+}
+
 async function handleCheckSession(body) {
   const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
   const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
@@ -1475,21 +1465,47 @@ async function handleCheckSession(body) {
       await hydrateSessionIntoContext(ctx, body.sessionBlob);
       const page = ctx.pages()[0] || await ctx.newPage();
       const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
+      const museOrigin = new URL(targetUrl).origin;
+      const renewSession = body.renewSession === true;
+      let visitedLogin = false;
+      if (renewSession) {
+        page.on('request', (request) => {
+          if (!request.isNavigationRequest()) return;
+          const url = new URL(request.url());
+          if (url.origin === museOrigin && !MUSE_LOGIN_PATH.test(url.pathname)) return;
+          try {
+            if (request.frame() === page.mainFrame()) visitedLogin = true;
+          } catch {
+            // Playwright may emit a navigation request before exposing its frame.
+            visitedLogin = true;
+          }
+        });
+      }
       try {
         await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
       } catch (navErr) {
         return { status: 200, data: { state: 'error', detail: `navigation_failed: ${String(navErr?.message || navErr).slice(0, 120)}` } };
       }
       // Wait for WebSocket hydration (Settings + chat log / Connected) or login redirect
-      await waitForMuseChatHydration(page, 16000);
+      let hydration = await waitForMuseChatHydration(page, 16000);
       await page.waitForTimeout(1000);
-      const curUrl = page.url();
-      const txt = await getCleanVisibleText(page, 6000);
+      let curUrl = page.url();
+      let txt = await getCleanVisibleText(page, 6000);
       if (!curUrl || curUrl === 'about:blank' || curUrl.startsWith('chrome-error://')) {
         return { status: 200, data: { state: 'error', detail: 'navigation_blank_page' } };
       }
-      if (looksLikeLoginRequired(curUrl, txt) || /\bmuse is disconnected\b/i.test(txt)) {
+      const needsLogin = await isMuseLoginPage(page, curUrl, txt, museOrigin);
+      if (renewSession && needsLogin && body.accountEmail) {
+        await tryResumeMuseSession(page, museOrigin);
+        hydration = await waitForMuseChatHydration(page, 5000);
+        curUrl = page.url();
+        txt = await getCleanVisibleText(page, 6000);
+      }
+      if (await isMuseLoginPage(page, curUrl, txt, museOrigin) || new URL(curUrl).origin !== museOrigin) {
         return { status: 200, data: { state: 'login_required', detail: 'redirected_to_login' } };
+      }
+      if (renewSession && (needsLogin || visitedLogin) && !await museAccountMatches(page, body.accountEmail)) {
+        return { status: 200, data: { state: 'login_required', detail: 'muse_account_identity_unconfirmed' } };
       }
 
       // Check ONLY live banners, Approvals tab, & the latest chat message (never old Dec 14 messages!).
@@ -1554,6 +1570,9 @@ async function handleCheckSession(body) {
         ? await scrapeUsageAndConnectors(page)
         : { usage: null, connectors: null, diag: '' };
       const { usage, connectors } = scraped;
+      if (renewSession && !hydration?.connected && !hydration?.logLen && usage?.weeklyUsedPct == null) {
+        return { status: 200, data: { state: 'error', detail: 'muse_session_check_incomplete' } };
+      }
       const healthyDetail = includeUsage && (!usage || !connectors) && scraped.diag
         ? `ok|scrape:${scraped.diag.slice(0, 260)}`
         : 'ok';
@@ -1566,7 +1585,9 @@ async function handleCheckSession(body) {
       );
       const tokenLimited = bannerLimit.tokenLimited || exhaustedByUsage;
       const tokenLimitResetAt = bannerLimit.tokenLimitResetAt
-        || (tokenLimited && usage?.weeklyResetsText ? parseResetTimestampIso(usage.weeklyResetsText) : null);
+        || (tokenLimited && usage?.weeklyResetsText
+          ? parseResetTimestampIso(usage.weeklyResetsText, Date.now(), { weeklyCalendar: true })
+          : null);
       const tokenLimitReason = bannerLimit.tokenLimitReason
         || (exhaustedByUsage
           ? (usage?.weeklyResetsText ? `Weekly limit 100% (resets ${usage.weeklyResetsText})` : 'muse_usage_100pct')

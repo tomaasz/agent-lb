@@ -16,10 +16,12 @@
 // - Fail-closed US VPN check (`503 muse_us_vpn_unavailable`) on every send/broadcast/login-session.
 
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readControlBody } from './control-body.js';
 import { SlidingWindowRpmLimiter } from './routing-policy.js';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
 import { normalizeMuseAccountName, isValidMuseAccountNameSegment, parseDriveAccountReply } from './muse-accounts.js';
+import { getMuseResetTime } from './muse-reset-date.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
 import { normalizeImportedMuseSession } from './muse-session-import.js';
@@ -500,9 +502,9 @@ export function createMuseControlHandler({
    * Probe a single account's live session, Muse Usage/Limits, and Google Drive connector.
    *
    * @param {string} accountName
-   * @param {{ includeUsage?: boolean }} [opts]
+   * @param {{ includeUsage?: boolean, autoApprove?: boolean, isPeriodic?: boolean }} [opts]
    */
-  async function executeProbe(accountName, { includeUsage = true, autoApprove = false } = {}) {
+  async function executeProbe(accountName, { includeUsage = true, autoApprove = false, isPeriodic = false } = {}) {
     const cfg = getMuseConfig();
     const store = getMuseStore();
     const vpnGuard = getMuseVpnGuard();
@@ -531,16 +533,25 @@ export function createMuseControlHandler({
       throw err;
     }
 
-    const wasTokenLimited = internal.state === 'token_limited';
+    const wasTokenLimited = internal.state === 'token_limited' || Boolean(internal.tokenLimitReportedAt);
+    const resetTime = getMuseResetTime(internal);
+    const renewSession = internal.transport !== 'http-api' && resetTime <= now();
     beginPendingOp(accountName);
     try {
       const probe = await transport.checkSession({
         account: internal,
         sessionBlob: internal.sessionBlob,
         includeUsage,
+        renewSession,
         autoApprove: Boolean(autoApprove && internal.autoApproveDriveTools),
       });
-      const updated = await store.recordProbeResult(accountName, probe);
+      if (isPeriodic && !isDeepStrictEqual(internal, store.getInternalAccount(accountName))) {
+        return { status: 409, body: { ok: false, error: 'muse_account_changed', account: accountName } };
+      }
+      const updated = await store.recordProbeResult(accountName, {
+        ...probe,
+        requiresFreshUsage: internal.transport !== 'http-api' && (wasTokenLimited || renewSession),
+      });
       if (Array.isArray(probe.autoApprovedActions)) {
         for (const act of probe.autoApprovedActions) {
           const entry = {
@@ -566,7 +577,8 @@ export function createMuseControlHandler({
           action: 'report',
           source: 'agent-lb',
         }).catch(() => {});
-      } else if (wasTokenLimited && probe.state === 'healthy') {
+      } else if (wasTokenLimited && updated && !updated.tokenLimitReportedAt
+        && (updated.state === 'healthy' || updated.state === 'awaiting_approval')) {
         syncToAkta({
           aktaSyncConfig: cfg?.aktaSync,
           workerName: accountName,
@@ -1677,6 +1689,51 @@ export function createMuseControlHandler({
       }
     }
     return executeProbe(name, opts);
+  };
+
+  let periodicProbeRunning = false;
+  const regularChecks = new Map();
+  const resetRetries = new Map();
+  const resetRetryMs = 5 * 60_000;
+
+  handleMuseControl.runPeriodicUsageProbe = async () => {
+    const canProbe = () => getMuseConfig()?.enabled
+      && !handleMuseControl.hasActiveLoginSession()
+      && !handleMuseControl.isBridgeBusy();
+    if (periodicProbeRunning || !canProbe()) return;
+    periodicProbeRunning = true;
+    try {
+      const startedAt = now();
+      const intervalMs = getMuseConfig().periodicCheckIntervalMs || 1_800_000;
+      const accounts = getMuseStore().listPublic().filter((acc) => acc.enabled && acc.hasSession);
+      const activeNames = new Set(accounts.map((acc) => acc.name));
+      const due = new Set(accounts.filter((acc) => acc.transport !== 'http-api'
+        && getMuseResetTime(acc) <= startedAt).map((acc) => acc.name));
+      for (const name of resetRetries.keys()) {
+        if (!due.has(name)) resetRetries.delete(name);
+      }
+      for (const name of regularChecks.keys()) {
+        if (!activeNames.has(name)) regularChecks.delete(name);
+      }
+      const targets = [
+        ...accounts.filter((acc) => due.has(acc.name))
+          .sort((a, b) => (resetRetries.get(a.name) || 0) - (resetRetries.get(b.name) || 0)),
+        ...accounts.filter((acc) => !due.has(acc.name)
+          && startedAt - (regularChecks.get(acc.name) ?? -Infinity) >= intervalMs),
+      ];
+      for (const acc of targets) {
+        if (!canProbe()) break;
+        if (acc.activeInflight || (resetRetries.get(acc.name) ?? -Infinity) > now()) continue;
+        const result = await handleMuseControl.probeAccount(acc.name, { isPeriodic: true }).catch(() => null);
+        regularChecks.set(acc.name, now());
+        if (due.has(acc.name)) {
+          const needsLogin = result?.body?.probe?.state === 'login_required';
+          resetRetries.set(acc.name, now() + (needsLogin ? intervalMs : resetRetryMs));
+        }
+      }
+    } finally {
+      periodicProbeRunning = false;
+    }
   };
   return handleMuseControl;
 }

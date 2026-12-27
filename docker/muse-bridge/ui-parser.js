@@ -140,9 +140,10 @@ export function sanitizeUiText(raw, maxLen = 400) {
  *
  * @param {string} text
  * @param {number} [nowMs]
+ * @param {{ weeklyCalendar?: boolean }} [options]
  * @returns {string | null}
  */
-export function parseResetTimestampIso(text, nowMs = Date.now()) {
+export function parseResetTimestampIso(text, nowMs = Date.now(), { weeklyCalendar = false } = {}) {
   const safe = sanitizeUiText(text, 1000);
   if (!safe) return null;
 
@@ -191,8 +192,10 @@ export function parseResetTimestampIso(text, nowMs = Date.now()) {
       }
       let candidate = Date.UTC(year, mon, day, hour, minute, 0, 0);
       // If no explicit year and candidate is more than 24h in the past, assume next year
-      if (!dateMatch[3] && candidate < nowMs - 86_400_000) {
-        year += 1;
+      if (!dateMatch[3]) {
+        const monthDifference = mon - nowDate.getUTCMonth();
+        if (weeklyCalendar ? monthDifference < -6 : candidate < nowMs - 86_400_000) year += 1;
+        if (weeklyCalendar && monthDifference > 6) year -= 1;
         candidate = Date.UTC(year, mon, day, hour, minute, 0, 0);
       }
       if (Number.isFinite(candidate)) return new Date(candidate).toISOString();
@@ -210,8 +213,10 @@ export function parseResetTimestampIso(text, nowMs = Date.now()) {
       const nowDate = new Date(nowMs);
       let year = plDateMatch[3] ? Number(plDateMatch[3]) : nowDate.getUTCFullYear();
       let candidate = Date.UTC(year, mon, day, 0, 0, 0, 0);
-      if (!plDateMatch[3] && candidate < nowMs - 86_400_000) {
-        year += 1;
+      if (!plDateMatch[3]) {
+        const monthDifference = mon - nowDate.getUTCMonth();
+        if (weeklyCalendar ? monthDifference < -6 : candidate < nowMs - 86_400_000) year += 1;
+        if (weeklyCalendar && monthDifference > 6) year -= 1;
         candidate = Date.UTC(year, mon, day, 0, 0, 0, 0);
       }
       if (Number.isFinite(candidate)) return new Date(candidate).toISOString();
@@ -280,7 +285,10 @@ export function parseTokenLimitFromText(text, { patterns = DEFAULT_TOKEN_LIMIT_P
   const start = Math.max(0, matchIdx - 40);
   const end = Math.min(clean.length, matchIdx + 180);
   const excerpt = clean.slice(start, end).trim().slice(0, 160);
-  const tokenLimitResetAt = parseResetTimestampIso(clean.slice(start, Math.min(clean.length, matchIdx + 240)), nowMs);
+  const resetText = clean.slice(start, Math.min(clean.length, matchIdx + 240));
+  const tokenLimitResetAt = parseResetTimestampIso(resetText, nowMs, {
+    weeklyCalendar: /weekly limit|limit tygodniowy/i.test(resetText),
+  });
 
   return {
     tokenLimited: true,
@@ -732,5 +740,63 @@ export function parseConnectedApps(
     googleDriveNeedsRelogin,
     connectedApps: apps,
     checkedAt,
+  };
+}
+
+export function parseUsageSection(usageText, bars) {
+  const safeText = String(usageText || '');
+  const list = Array.isArray(bars) ? bars : [];
+  const primaryBar = list.find((b) => /weekly limit|limit tygodniowy|\bplan\b/i.test(b?.label || '')
+    && !/additional|dodatkowe/i.test(b.label)) || null;
+  const additionalBar = list.find((b) => b && /additional|dodatkowe/i.test(String(b.label || ''))) || null;
+
+  const parsePct = (bar) => {
+    if (bar?.now == null || String(bar.now).trim() === '') return null;
+    const now = Number(bar.now);
+    const max = Number(bar.max || 100);
+    if (!Number.isFinite(now) || !Number.isFinite(max) || max <= 0) return null;
+    return Math.max(0, Math.min(100, Math.round((now / max) * 100)));
+  };
+
+  let weeklyUsedPct = parsePct(primaryBar);
+  if (weeklyUsedPct === null) {
+    const weeklyText = safeText.split(/additional tokens|dodatkowe tokeny/i, 1)[0];
+    const m = weeklyText.match(/Weekly limit[\s\S]{0,80}?(?<!\d)(\d{1,3})%\s*used/i)
+      || weeklyText.match(/Limit tygodniowy[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
+    if (m) weeklyUsedPct = Math.max(0, Math.min(100, Number(m[1])));
+  }
+
+  let additionalUsedPct = parsePct(additionalBar);
+  if (additionalUsedPct === null) {
+    const m = safeText.match(/Additional tokens[\s\S]{0,80}?(\d{1,3})%\s*used/i)
+      || safeText.match(/Dodatkowe tokeny[\s\S]{0,100}?Wykorzystano\s+(\d{1,3})%/i);
+    if (m) additionalUsedPct = Math.max(0, Math.min(100, Number(m[1])));
+  }
+
+  const planMatch = safeText.match(/\b((?:Free|Plus|Pro|Max|Team|Enterprise)\s+plan|Plan\s+(?:bezpłatny|Plus|Pro|Max|Team|Enterprise))\b/i);
+  const plan = primaryBar?.label
+    ? String(primaryBar.label).trim().slice(0, 48)
+    : (planMatch ? planMatch[1].trim().slice(0, 48) : null);
+
+  const resetMatch = safeText.match(/Weekly limit resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
+    || safeText.match(/resets on\s+([A-Za-z]{3,12}\s+\d{1,2}(?:,?\s*\d{4})?)/i)
+    || safeText.match(/(?:Limit tygodniowy\s+)?zostanie zresetowany w dniu\s+(\d{1,2}\s+[A-Za-ząćęłńóśźżĄĆĘŁŃÓŚŹŻ]{3,14}\.?(?:\s+\d{4})?)/i);
+  const weeklyResetsText = resetMatch ? resetMatch[1].trim().slice(0, 40) : null;
+
+  const remMatch = safeText.match(/(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,120}?\(([^)]{1,64})\)/i);
+  const additionalRemainingText = remMatch ? remMatch[1].replace(/\u00a0/g, ' ').trim().slice(0, 64) : null;
+  const additionalNeverExpires = /(?:Additional tokens|Dodatkowe tokeny)[\s\S]{0,60}?(?:Never expires|Nigdy nie wygasa)/i.test(safeText);
+
+  if (weeklyUsedPct === null && additionalUsedPct === null && !plan) {
+    return null;
+  }
+  return {
+    plan,
+    weeklyUsedPct,
+    weeklyResetsText,
+    additionalUsedPct,
+    additionalRemainingText,
+    additionalNeverExpires,
+    checkedAt: new Date().toISOString(),
   };
 }

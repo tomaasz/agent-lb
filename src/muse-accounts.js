@@ -461,13 +461,6 @@ export class MuseAccountStore {
     return bestRegion;
   }
 
-  /**
-   * Compute effective runtime state of an account, automatically expiring
-   * past `tokenLimitResetAt` and reflecting regional VPN health.
-   *
-   * @param {any} acc
-   * @param {Record<string, any> | null} [vpnStatusByRegion]
-   */
   _hasMuseCodeAuth(acc) {
     return Boolean(acc?.museCodeAuth && (acc.museCodeAuth.accessToken || acc.museCodeAuth.apiKey));
   }
@@ -475,7 +468,10 @@ export class MuseAccountStore {
   _effectiveState(acc, vpnStatusByRegion = null) {
     if (!acc.enabled) return 'disabled';
     const hasAnyAuth = Boolean(acc.sessionBlob) || this._hasMuseCodeAuth(acc);
-    if (acc.state === 'token_limited' && acc.tokenLimitResetAt) {
+    // Web accounts can verify their quota in Muse. API-only accounts still use
+    // the provider's retry time because they have no browser usage check.
+    const hasBrowserSession = acc.sessionBlob && acc.transport !== 'http-api';
+    if (!hasBrowserSession && acc.state === 'token_limited' && acc.tokenLimitResetAt) {
       const resetMs = Date.parse(acc.tokenLimitResetAt);
       if (Number.isFinite(resetMs) && resetMs <= this._now()) {
         acc.state = hasAnyAuth ? 'healthy' : 'login_required';
@@ -485,7 +481,7 @@ export class MuseAccountStore {
       }
     }
     if (!hasAnyAuth || acc.state === 'login_required') return 'login_required';
-    if (acc.state === 'token_limited') return 'token_limited';
+    if (acc.state === 'token_limited' || (hasBrowserSession && acc.tokenLimitReportedAt)) return 'token_limited';
     if (
       acc.usage
       && typeof acc.usage.weeklyUsedPct === 'number'
@@ -1070,6 +1066,7 @@ export class MuseAccountStore {
    *   approvalType?: string | null,
    *   approvalPrompt?: string | null,
    *   usage?: any,
+   *   requiresFreshUsage?: boolean,
    *   connectors?: { googleDriveConnected?: boolean, connectedApps?: string[], checkedAt?: string } | null,
    *   refreshedSessionBlob?: any,
    * }} probe
@@ -1088,7 +1085,8 @@ export class MuseAccountStore {
     }
 
     const normUsage = normalizeUsageSnapshot(probe?.usage);
-    if (normUsage) {
+    const missingWeeklyUsage = probe?.requiresFreshUsage && normUsage?.weeklyUsedPct == null;
+    if (normUsage && !missingWeeklyUsage) {
       if (!normUsage.checkedAt) normUsage.checkedAt = iso;
       acc.usage = normUsage;
     }
@@ -1137,27 +1135,21 @@ export class MuseAccountStore {
       acc.approvalType = null;
       acc.approvalPrompt = null;
       acc.approvalDetectedAt = null;
-    } else if (probe?.state === 'awaiting_approval' || probe?.awaitingApproval) {
-      acc.state = 'awaiting_approval';
-      acc.awaitingApproval = true;
-      acc.approvalType = probe.approvalType === 'chat_text' ? 'chat_text' : 'ui';
-      acc.approvalPrompt = typeof probe.approvalPrompt === 'string' ? probe.approvalPrompt.slice(0, 400) : null;
-      acc.approvalDetectedAt = acc.approvalDetectedAt || iso;
-      acc.tokenLimitReportedAt = null;
-      acc.tokenLimitResetAt = null;
-      acc.tokenLimitReason = null;
-      acc.lastError = null;
-      acc.consecutiveFailures = 0;
-    } else if (probe?.state === 'healthy') {
-      // Passive check confirmed no token-limit banner and no exhaustion -> auto-recover to healthy
-      acc.state = 'healthy';
-      acc.tokenLimitReportedAt = null;
-      acc.tokenLimitResetAt = null;
-      acc.tokenLimitReason = null;
-      acc.awaitingApproval = false;
-      acc.approvalType = null;
-      acc.approvalPrompt = null;
-      acc.approvalDetectedAt = null;
+    } else if (probe?.state === 'healthy' || probe?.state === 'awaiting_approval' || probe?.awaitingApproval) {
+      const awaitingApproval = probe.state === 'awaiting_approval' || Boolean(probe.awaitingApproval);
+      // Separate a working session from a confirmed quota reset.
+      if (missingWeeklyUsage && (acc.state === 'token_limited' || acc.tokenLimitReportedAt)) {
+        acc.state = 'token_limited';
+      } else {
+        acc.state = awaitingApproval ? 'awaiting_approval' : 'healthy';
+        acc.tokenLimitReportedAt = null;
+        acc.tokenLimitResetAt = null;
+        acc.tokenLimitReason = null;
+      }
+      acc.awaitingApproval = awaitingApproval;
+      acc.approvalType = awaitingApproval ? (probe.approvalType === 'chat_text' ? 'chat_text' : 'ui') : null;
+      acc.approvalPrompt = awaitingApproval && typeof probe.approvalPrompt === 'string' ? probe.approvalPrompt.slice(0, 400) : null;
+      acc.approvalDetectedAt = awaitingApproval ? (acc.approvalDetectedAt || iso) : null;
       acc.lastError = null;
       acc.consecutiveFailures = 0;
     } else if (probe?.state === 'error') {

@@ -96,8 +96,10 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(store.getPublic('muse-2', { vpnStatusByRegion: centralDownVpn }).state, 'vpn_unavailable');
     assert.equal(store.getPublic('muse-2').vpnRegion, 'us-central');
 
-    // Advance past tokenLimitResetAt -> muse-1 auto-recovers
+    // Muse must confirm restored quota before routing to this account again.
     nowMs += 65_000;
+    assert.equal(store.selectHealthyAccount({ vpnStatusByRegion: centralDownVpn }), null);
+    await store.recordProbeResult('muse-1', { state: 'healthy', usage: { weeklyUsedPct: 0 } });
     assert.equal(store.selectHealthyAccount({ vpnStatusByRegion: centralDownVpn }).name, 'muse-1');
   });
 
@@ -251,7 +253,7 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(reloaded.selectHealthyAccount().name, 'muse-2');
   });
 
-  it('tracks awaiting_approval, autoApproveDriveTools, autoApprovalLog, and auto-recovers expired tokenLimitResetAt', async () => {
+  it('tracks approval and keeps an expired web limit until a fresh Muse check', async () => {
     let fakeNow = Date.parse('2026-12-17T12:00:00.000Z');
     const dir = mkdtempSync(join(tmpdir(), 'agentlb-muse-adv-'));
     const storagePath = join(dir, 'accounts', 'accounts.json');
@@ -289,7 +291,7 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(store.getReadOnlySummary().awaitingApproval, 1);
     assert.equal(store.selectHealthyAccount().name, 'muse-2');
 
-    // Token limit with future resetAt -> expires automatically when clock passes resetAt
+    // The reset time makes a browser account due for a probe.
     await store.recordSendOutcome('muse-2', {
       ok: false,
       tokenLimited: true,
@@ -300,6 +302,14 @@ describe('MuseAccountStore & 1Password Muse read-only discovery', () => {
     assert.equal(store.getPublic('muse-2').tokenLimitResetAt, '2026-12-17T14:00:00.000Z');
 
     fakeNow = Date.parse('2026-12-17T14:01:00.000Z');
+    assert.equal(store.getPublic('muse-2').state, 'token_limited');
+    assert.equal(store.getInternalAccount('muse-2').tokenLimitResetAt, '2026-12-17T14:00:00.000Z');
+    assert.equal(store.selectHealthyAccount(), null);
+    await store.recordProbeResult('muse-2', {
+      state: 'healthy',
+      requiresFreshUsage: true,
+      usage: { weeklyUsedPct: 0 },
+    });
     assert.equal(store.getPublic('muse-2').state, 'healthy');
     assert.equal(store.getPublic('muse-2').tokenLimitResetAt, null);
   });
