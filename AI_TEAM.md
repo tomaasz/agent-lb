@@ -25,12 +25,13 @@ Pliki sterujące pracą zespołu (`ai-team.config.json`, `AI_TEAM.md`, `PROJECT_
 - adekwatne testy zakończone powodzeniem,
 - MEDIUM/HIGH przeszło niezależny review,
 - brak nierozstrzygniętego BLOCKER/HIGH,
-- końcowy verifier potwierdził stan.
+- końcowy verifier potwierdził stan,
+- zmiany wypchnięte na zdalną gałąź roboczą (`git push`), a dotknięte usługi i komponenty zrestartowane / wdrożone i zweryfikowane.
 
 ## Git
 - każde zadanie na osobnym branchu `ai/...`,
-- brak push/merge/deploy bez jawnej zgody,
-- brak force-push/reset --hard/clean -fd bez jawnej zgody.
+- po przejściu testów, lintu, typecheck i wymaganego review zawsze wykonuj `git push` gałęzi roboczej, restart dotkniętych usług (`agentlb.service`) oraz deploy zmienionych komponentów (np. `muse-browser-bridge`),
+- brak `merge` do `main`, `force-push`, `reset --hard` i `clean -fd` bez jawnej zgody.
 
 ## Review
 Kolejność oceny: correctness > security > data loss > regressions > compatibility >

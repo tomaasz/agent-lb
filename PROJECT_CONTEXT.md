@@ -34,8 +34,8 @@ Uniwersalny load balancer, rotator kont, zarządca limitów (quota rotator) oraz
 - Modyfikacje reguł `.gitignore` chroniących sekrety (`.env`, `*.credentials.json`, `config.json`).
 - Zmiany w logice proxy MITM wpływające na bezpieczeństwo połączeń szyfrowanych.
 - Skrypty automatycznej konfiguracji powłoki (`setup/*`).
-- Wszelkie operacje sieciowe, deploy oraz publikacja obrazów Docker na środowiska zewnętrzne.
-- **Zasada Git:** Zmiany zatwierdzaj lokalnie na gałęziach roboczych (`ai/...`); operacje `git push`, `git merge` do `main`, tagowanie oraz deploy wykonuje wyłącznie opiekun repozytorium po przeglądzie.
+- Publikacja obrazów Docker na zewnętrzne publiczne rejestry oraz tagowanie wydań.
+- **Zasada Git i Deploy:** Zmiany zatwierdzaj na gałęziach roboczych (`ai/...`); po przejściu testów, lintu, typecheck i review zawsze wykonuj `git push` gałęzi roboczej, restart usługi `agentlb.service` oraz deploy zmienionych komponentów (np. przebudowa i restart kontenera `muse-browser-bridge` po zmianach w `docker/muse-bridge/`). Operacje `git merge` do `main`, `force-push` oraz tagowanie wykonuje wyłącznie opiekun repozytorium po przeglądzie.
 
 ## Konwencje
 - Nowy kod w `src/` oraz `test/` pisany wyłącznie jako standardowe moduły ECMAScript (ESM) z jawnymi rozszerzeniami `.js`.
@@ -51,4 +51,4 @@ Nie dotyczy (pojedyncze repozytorium).
 - Brak naruszeń bezpieczeństwa, wycieków tokenów ani niejawnych zmian certyfikatów.
 - Wymagane recenzje agentów zakończone bez nierozwiązanych uwag `CHANGES_REQUIRED`.
 - Zgodność ze standardem ESM i brak nieudokumentowanych zależności zewnętrznych.
-- Zmiany zatwierdzone lokalnie w commicie na gałęzi roboczej i gotowe do przeglądu/scalenia.
+- Zmiany zatwierdzone w commicie na gałęzi roboczej, wypchnięte (`git push`), a dotknięte usługi zrestartowane i zmienione komponenty wdrożone oraz zweryfikowane na żywo.

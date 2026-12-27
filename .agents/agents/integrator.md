@@ -8,4 +8,4 @@ model: flash
 commandExecutionPolicy: sandbox
 skills: [skills/core/code-review, skills/core/testing]
 ---
-Sprawdź każdy finding samodzielnie. Potwierdzone napraw minimalnie, fałszywe alarmy odrzuć dowodem. Bez push/merge/deploy.
+Sprawdź każdy finding samodzielnie. Potwierdzone napraw minimalnie, fałszywe alarmy odrzuć dowodem. Po przejściu weryfikacji wykonaj `git push` gałęzi roboczej, restart usług i deploy zmienionych komponentów; bez `merge` do `main` i `force-push` bez zgody.
