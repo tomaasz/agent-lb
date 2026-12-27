@@ -666,7 +666,8 @@ var museFleetModule = (function () {
         var uBox = el('div', 'muse-usage-box');
         var pct = typeof acc.usage.weeklyUsedPct === 'number' ? Math.max(0, Math.min(100, acc.usage.weeklyUsedPct)) : null;
         var uHead = el('div', 'muse-usage-head');
-        var planLabel = acc.usage.plan ? (t('museWeeklyLimitLabel') + ' (' + acc.usage.plan + ')') : t('museWeeklyLimitLabel');
+        var usageLabel = t(acc.usage.resetDatePassed ? 'museUsageLastRead' : 'museWeeklyLimitLabel');
+        var planLabel = acc.usage.plan ? (usageLabel + ' (' + acc.usage.plan + ')') : usageLabel;
         uHead.appendChild(el('span', '', planLabel));
         uHead.appendChild(el('strong', '', pct !== null ? (pct + '%') : '—'));
         uBox.appendChild(uHead);
@@ -681,7 +682,11 @@ var museFleetModule = (function () {
         }
 
         var metaParts = [];
-        if (acc.usage.weeklyResetsText) metaParts.push(t('museUsageReset') + ': ' + acc.usage.weeklyResetsText);
+        if (acc.usage.resetDatePassed) {
+          metaParts.push(t('museUsageResetUnconfirmed'));
+        } else if (acc.usage.weeklyResetsText) {
+          metaParts.push(t('museUsageReset') + ': ' + acc.usage.weeklyResetsText);
+        }
         if (typeof acc.usage.additionalUsedPct === 'number' || acc.usage.additionalRemainingText) {
           var addStr = t('museAdditionalTokensLabel') + ': '
             + (typeof acc.usage.additionalUsedPct === 'number' ? (acc.usage.additionalUsedPct + '%') : '')
@@ -702,9 +707,13 @@ var museFleetModule = (function () {
 
       if (acc.state === 'token_limited' && (acc.tokenLimitReason || acc.tokenLimitResetAt)) {
         var limParts = [];
-        if (acc.tokenLimitReason) limParts.push(acc.tokenLimitReason);
-        if (acc.tokenLimitResetAt) limParts.push(t('museUsageReset') + ': ' + acc.tokenLimitResetAt);
-        card.appendChild(el('div', 'col-hint muse-session-missing', limParts.join(' · ')));
+        if (acc.tokenLimitResetDatePassed) {
+          if (!acc.usage || !acc.usage.resetDatePassed) limParts.push(t('museUsageResetUnconfirmed'));
+        } else {
+          if (acc.tokenLimitReason) limParts.push(acc.tokenLimitReason);
+          if (acc.tokenLimitResetAt) limParts.push(t('museUsageReset') + ': ' + acc.tokenLimitResetAt);
+        }
+        if (limParts.length) card.appendChild(el('div', 'col-hint muse-session-missing', limParts.join(' · ')));
       }
 
       if ((acc.state === 'awaiting_approval' || acc.awaitingApproval) && (acc.approvalPrompt || acc.approvalType)) {

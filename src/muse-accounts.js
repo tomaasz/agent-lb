@@ -11,6 +11,7 @@
 // - NEVER silently moves an individual account across US VPN regions.
 
 import { readMuseStorage, writeMuseStorageAsync } from './muse-storage.js';
+import { getMuseResetTime } from './muse-reset-date.js';
 
 const REPLY_DRIVE_NAME_RE = /(?:Google\s*Drive|Dysk[a-z\u00C0-\u024F]*\s+Google)/i;
 const REPLY_DRIVE_AUTH_ERR_RE = new RegExp(
@@ -1329,6 +1330,17 @@ export class MuseAccountStore {
   toPublicView(acc, vpnStatusByRegion = null) {
     const state = this._effectiveState(acc, vpnStatusByRegion);
     const reg = vpnStatusByRegion ? vpnStatusByRegion[acc.vpnRegion] : null;
+    const now = this._now();
+    const weeklyResetDay = getMuseResetTime({
+      usage: acc.usage,
+      lastCheckedAt: acc.lastCheckedAt,
+      sessionUpdatedAt: acc.sessionUpdatedAt,
+    });
+    // The label supplies no timezone. Allow the day to end even at UTC−12.
+    const resetDatePassed = weeklyResetDay + 36 * 3_600_000 <= now;
+    const limitResetTime = acc.tokenLimitResetAt ? getMuseResetTime(acc) : NaN;
+    const limitResetFromUsage = limitResetTime === weeklyResetDay
+      && acc.tokenLimitReason?.startsWith('Weekly limit 100% (resets ');
     return {
       name: acc.name,
       label: acc.label,
@@ -1352,6 +1364,7 @@ export class MuseAccountStore {
       activeInflight: this._activeLoads.get(acc.name) || 0,
       tokenLimitReportedAt: acc.tokenLimitReportedAt,
       tokenLimitResetAt: acc.tokenLimitResetAt,
+      tokenLimitResetDatePassed: limitResetFromUsage ? resetDatePassed : limitResetTime <= now,
       tokenLimitReason: acc.tokenLimitReason,
       awaitingApproval: state === 'awaiting_approval' || Boolean(acc.awaitingApproval),
       approvalType: acc.approvalType || null,
@@ -1369,7 +1382,10 @@ export class MuseAccountStore {
       consecutiveFailures: acc.consecutiveFailures,
       sendCount: acc.sendCount,
       sessionUpdatedAt: acc.sessionUpdatedAt,
-      usage: acc.usage ? { ...acc.usage } : null,
+      usage: acc.usage ? {
+        ...acc.usage,
+        resetDatePassed,
+      } : null,
       googleDriveConnected: typeof acc.googleDriveConnected === 'boolean' ? acc.googleDriveConnected : null,
       googleDriveEmail: acc.googleDriveEmail || null,
       connectedApps: Array.isArray(acc.connectedApps) ? [...acc.connectedApps] : [],

@@ -149,6 +149,42 @@ async function flushMicrotasks() {
   }
 }
 
+test("Muse cards replace an expired reset date with the last recorded usage", async () => {
+  const { sandbox, nodesById } = loadMuseDashboardSandbox({
+    apiHandler: (url) => url === "/agent-lb/api/muse/accounts" ? {
+      ok: true,
+      enabled: true,
+      accounts: [
+        {
+          name: "muse-5",
+          state: "token_limited",
+          hasSession: true,
+          tokenLimitResetAt: "2027-12-24T00:00:00Z",
+          tokenLimitResetDatePassed: true,
+          tokenLimitReason: "Weekly limit 100% (resets Dec 24)",
+          usage: { weeklyUsedPct: 100, weeklyResetsText: "24 gru", resetDatePassed: true },
+        },
+        {
+          name: "muse-10",
+          state: "token_limited",
+          hasSession: true,
+          tokenLimitResetAt: "2026-12-31T12:00:00Z",
+          usage: { weeklyUsedPct: 23, weeklyResetsText: "Dec 31", resetDatePassed: false },
+        },
+      ],
+    } : { ok: true },
+  });
+  sandbox.__museFleetModule.loadMuseFleet();
+  await flushMicrotasks();
+  const allText = collectNodes(nodesById.listMuse, () => true).map((node) => node.textContent).join("\n");
+  assert.match(allText, /Ostatni odczyt limitu/);
+  assert.match(allText, /100%/);
+  assert.match(allText, /Termin resetu minął/);
+  assert.doesNotMatch(allText, /24 gru|Dec 24|2027-12-24/);
+  assert.match(allText, /reset: Dec 31/);
+  assert.match(allText, /reset: 2026-12-31T12:00:00Z/);
+});
+
 test("Muse card shows green API OAuth status without red missing-session error when OAuth-only", async () => {
   const { sandbox, nodesById } = loadMuseDashboardSandbox({
     lang: "pl",

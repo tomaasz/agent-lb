@@ -4,6 +4,7 @@ import { createMuseControlHandler } from '../src/control-muse.js';
 import { MuseAccountStore } from '../src/muse-accounts.js';
 import { getMuseResetTime } from '../src/muse-reset-date.js';
 import { MuseUsVpnUnavailableError } from '../src/muse-vpn-guard.js';
+import { sanitizeMuseForViewer } from '../src/viewer-sanitizer.js';
 
 test('calendar reset labels use the year of the recorded usage', () => {
   const reset = (weeklyResetsText, checkedAt) => getMuseResetTime({ usage: { weeklyResetsText, checkedAt } });
@@ -16,6 +17,38 @@ test('calendar reset labels use the year of the recorded usage', () => {
     usage: { weeklyResetsText: 'Dec 23', checkedAt: '2026-12-27T12:00:00Z' },
   }), Date.UTC(2026, 11, 23, 10));
   assert.ok(Number.isNaN(reset('Feb 30', '2026-02-25T12:00:00Z')));
+});
+
+test('marks a weekly reset day as past only after it has elapsed', async () => {
+  let time = Date.parse('2026-12-24T12:00:00Z');
+  const store = new MuseAccountStore({ now: () => time });
+  await store.addAccount({ name: 'muse-5' });
+  await store.saveSession('muse-5', { cookies: [] });
+  await store.recordProbeResult('muse-5', {
+    state: 'token_limited',
+    tokenLimitResetAt: '2027-12-24T10:00:00Z',
+    usage: { weeklyUsedPct: 100, weeklyResetsText: '24 gru', checkedAt: '2026-12-23T12:00:00Z' },
+  });
+  await store.addAccount({ name: 'muse-6' });
+  await store.saveSession('muse-6', { cookies: [] });
+  await store.recordProbeResult('muse-6', {
+    state: 'token_limited',
+    tokenLimitResetAt: '2026-12-24T00:00:00Z',
+    tokenLimitReason: 'Weekly limit 100% (resets 24 gru)',
+    usage: { weeklyUsedPct: 100, weeklyResetsText: '24 gru', checkedAt: '2026-12-23T12:00:00Z' },
+  });
+  time = Date.parse('2026-12-25T02:00:00Z');
+  assert.equal(store.getPublic('muse-5').usage.resetDatePassed, false);
+  assert.equal(store.getPublic('muse-5').tokenLimitResetDatePassed, true);
+  assert.equal(store.getPublic('muse-6').tokenLimitResetDatePassed, false);
+  time = Date.parse('2026-12-27T12:00:00Z');
+  const accounts = store.listPublic();
+  assert.equal(accounts[0].usage.resetDatePassed, true);
+  assert.equal(accounts[0].tokenLimitResetDatePassed, true);
+  assert.equal(accounts[1].tokenLimitResetDatePassed, true);
+  const viewerAccount = sanitizeMuseForViewer({ accounts }).accounts[0];
+  assert.equal(viewerAccount.usage.resetDatePassed, true);
+  assert.equal(viewerAccount.tokenLimitResetDatePassed, true);
 });
 
 test('periodic Muse checks prioritize due resets and store confirmed quota and renewed sessions', async () => {
