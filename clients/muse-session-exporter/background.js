@@ -3,7 +3,7 @@
 
 importScripts('onboard-utils.js');
 
-const EXT_VERSION = '2.5.0';
+const EXT_VERSION = '2.5.1';
 const NATIVE_UPDATER_HOST = 'com.agentlb.muse_updater';
 const MUSE_DOMAINS = ['muse.ai', 'auth.meta.com', 'meta.ai'];
 const ALLOWED_COOKIE_DOMAINS = new Set([
@@ -108,7 +108,16 @@ function normalizeMuseTargetUrl(rawUrl) {
 }
 
 const ALLOWED_AUTOFILL_HOSTS_RE = /(?:^|\.)(?:muse\.ai|auth\.meta\.com|accountscenter\.meta\.com|meta\.ai)$/i;
+const TMAIL_AUTO_OTP_DOMAINS = new Set(['wapium.com', 'tmailgo.com', 'tmail.pk']);
 const activeTabAutofills = new Map();
+
+function isSupportedTmailAutoOtpEmail(email) {
+  if (typeof email !== 'string') return false;
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return false;
+  const domain = email.slice(at + 1).trim().toLowerCase();
+  return TMAIL_AUTO_OTP_DOMAINS.has(domain);
+}
 let lastOpenedMuseSession = null;
 
 async function isIncognitoAllowed() {
@@ -311,8 +320,15 @@ function startTabLoginAutofill({
     let emailSubmitted = false;
     let passwordSubmitted = false;
     let passwordRevealAttempted = Boolean(secretPassword);
+    let lastSubmittedOtp = '';
     let lastClickAt = 0;
-    let deadline = Date.now() + (freshLogin ? 90_000 : 15_000);
+    const loginStartedAtMs = Date.now();
+    const seenEmailIds = new Set();
+    const tmailTabContext = { tabId: null };
+    let tmailToken = '';
+    let tmailApiBase = null;
+    let tmailInitFailed = false;
+    let deadline = Date.now() + (freshLogin ? 120_000 : 15_000);
     let redirectedToLogin = freshLogin;
     try {
       while (!token.cancelled && Date.now() < deadline) {
@@ -336,7 +352,7 @@ function startTabLoginAutofill({
             continue;
           }
           redirectedToLogin = true;
-          deadline = Date.now() + 90_000;
+          deadline = Date.now() + 120_000;
         }
         if (tab.status === 'loading') continue;
 
@@ -357,7 +373,7 @@ function startTabLoginAutofill({
               otpCode: '',
               emailSubmitted,
               passwordSubmitted,
-              lastSubmittedOtp: '',
+              lastSubmittedOtp,
               canClickButton: (Date.now() - lastClickAt) > 2500,
             }],
           });
@@ -367,8 +383,100 @@ function startTabLoginAutofill({
         }
         if (!res || token.cancelled) continue;
 
-        if (res.status === 'logged_in' || res.status === 'human_gate' || res.status === 'needs_otp') {
+        if (res.status === 'logged_in' || res.status === 'human_gate') {
           break;
+        }
+        if (res.status === 'needs_otp') {
+          if (!cleanEmail || !secretPassword || tmailInitFailed || !isSupportedTmailAutoOtpEmail(cleanEmail)) {
+            break;
+          }
+          if (!tmailApiBase) {
+            try {
+              const sess = await tmailCreateSession(
+                cleanEmail,
+                secretPassword,
+                AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                tmailTabContext,
+              );
+              tmailToken = sess.token || '';
+              tmailApiBase = sess.apiBase;
+            } catch {
+              tmailInitFailed = true;
+              break;
+            }
+          }
+          let foundOtp = null;
+          const otpDeadline = Math.min(deadline, Date.now() + 75_000);
+          while (!token.cancelled && Date.now() < otpDeadline) {
+            try {
+              const aliveTab = await chrome.tabs.get(tabId);
+              if (!aliveTab) break;
+            } catch {
+              break;
+            }
+            try {
+              const { otp } = await tmailFindOtpOnce({
+                email: cleanEmail,
+                token: tmailToken,
+                apiBase: tmailApiBase,
+                seenIds: seenEmailIds,
+                minTimestampMs: loginStartedAtMs,
+                tabContext: tmailTabContext,
+              });
+              if (otp && otp.code && otp.code !== lastSubmittedOtp) {
+                foundOtp = otp;
+                break;
+              }
+            } catch (err) {
+              if (err?.humanGate) {
+                tmailInitFailed = true;
+                break;
+              }
+              if (err?.status === 401) {
+                try {
+                  const refreshed = await tmailCreateSession(
+                    cleanEmail,
+                    secretPassword,
+                    AgentLbOnboardUtils.DEFAULT_TMAIL_ACCESS_URL,
+                    tmailTabContext,
+                  );
+                  tmailToken = refreshed.token || '';
+                } catch {
+                  tmailInitFailed = true;
+                  break;
+                }
+              }
+            }
+            await sleep(2500);
+          }
+          if (!foundOtp || token.cancelled) {
+            break;
+          }
+          if (foundOtp.emailId) seenEmailIds.add(String(foundOtp.emailId));
+          try {
+            const fillExec = await chrome.scripting.executeScript({
+              target: { tabId },
+              func: inspectAndActOnLoginPage,
+              args: [{
+                email: cleanEmail,
+                password: secretPassword,
+                otpCode: foundOtp.code,
+                emailSubmitted: true,
+                passwordSubmitted,
+                lastSubmittedOtp,
+                canClickButton: true,
+              }],
+            });
+            if (fillExec?.[0]?.result?.status === 'submitted_otp') {
+              lastSubmittedOtp = foundOtp.code;
+              lastClickAt = Date.now();
+              deadline = Math.max(deadline, Date.now() + 30_000);
+            }
+          } catch { /* retry next tick */ }
+          await closeTabSafe(tmailTabContext.tabId);
+          tmailTabContext.tabId = null;
+          await sleep(2000);
+          continue;
         }
         if (res.status === 'submitted_email') {
           emailSubmitted = true;
@@ -394,6 +502,9 @@ function startTabLoginAutofill({
       }
     } finally {
       secretPassword = '';
+      tmailToken = '';
+      await closeTabSafe(tmailTabContext.tabId);
+      tmailTabContext.tabId = null;
       if (activeTabAutofills.get(tabId) === token) {
         activeTabAutofills.delete(tabId);
       }
@@ -1094,7 +1205,7 @@ function inspectAndActOnLoginPage(stepInput) {
     const r = el.getBoundingClientRect();
     return maxLen === 1 || (r.width > 18 && r.width < 85 && visibleInputs.length === 6);
   });
-  const otpContextRe = /enter(?:\s+the)?\s+(?:6-digit\s+)?code|verification\s+code|login\s+code|one-time\s+code|check\s+your\s+email|sent\s+(?:a|you\s+a)\s+code|wpisz\s+kod|kod\s+logowania|kod\s+weryfikacyjny|wysłaliśmy\s+kod|sprawdź\s+pocztę/i;
+  const otpContextRe = /enter(?:\s+the)?\s+(?:6-digit\s+)?code|verification\s+code|login\s+code|one-time\s+code|check\s+your\s+email|sent\s+(?:a|you\s+a)\s+code|wpisz\s+kod|wprowad[zź]\s+kod|kod\s+logowania|kod\s+weryfikacyjny|wysłaliśmy\s+kod|sprawdź\s+pocztę/i;
   const singleOtpInput = visibleInputs.find((el) => {
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
     const nm = (el.name || '').toLowerCase();

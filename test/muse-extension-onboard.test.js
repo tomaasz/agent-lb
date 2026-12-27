@@ -154,10 +154,10 @@ test('detectHumanGateText catches English and Polish CAPTCHA / human verificatio
   assert.equal(onboardUtils.detectHumanGateText('Enter the 6-digit code sent to sawera_daher@wapium.com'), false);
 });
 
-test('MV3 manifest v2.5.0 includes spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
+test('MV3 manifest v2.5.1 includes spanning incognito, valid match patterns, scripting & nativeMessaging permissions, and tmailgo host permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '2.5.0');
+  assert.equal(manifest.version, '2.5.1');
   assert.equal(manifest.incognito, 'spanning');
   assert.equal(manifest.permissions.includes('scripting'), true);
   assert.equal(manifest.permissions.includes('nativeMessaging'), true);
@@ -575,7 +575,7 @@ test('content-bridge detaches superseded/orphaned instances cleanly and avoids d
   assert.equal(posted[0].result.ok, true);
 });
 
-test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.5.0 bridge', async () => {
+test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB tabs missing a live v2.5.1 bridge', async () => {
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const start = bgSrc.indexOf('const EXT_VERSION =');
   const allowEnd = bgSrc.indexOf('function isAllowedSender(');
@@ -586,7 +586,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
   const snippet = `${bgSrc.slice(start, allowEnd)}\n${bgSrc.slice(helpersStart, helpersEnd)}`;
   const injectedTabs = [];
   const pingResponses = {
-    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' },
+    1: { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.1' },
     2: null, // orphaned old content script on AgentLB tab -> needs re-injection
   };
 
@@ -614,7 +614,7 @@ test('reinjectAgentLbTabs only injects content-bridge.js into allowed AgentLB ta
       scripting: {
         executeScript: async ({ target, files }) => {
           injectedTabs.push({ tabId: target.tabId, files: Array.from(files) });
-          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' };
+          pingResponses[target.tabId] = { ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.1' };
           return [];
         },
       },
@@ -821,7 +821,7 @@ test('configureMusePermissionsInPage switches Browser + Google Drive dropdowns t
   assert.equal(h2.getState().connectClicked, true);
 });
 
-test('extension v2.5.0 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
+test('extension v2.5.1 exposes egress region selector in Auto-dodaj and forwards vpnRegion to AgentLB', () => {
   const popupHtml = fs.readFileSync(path.join(EXT_DIR, 'popup.html'), 'utf8');
   const popupJs = fs.readFileSync(path.join(EXT_DIR, 'popup.js'), 'utf8');
   const bgJs = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
@@ -858,6 +858,7 @@ test('private window open isolates incognito cookies, reveals password via backg
   const setCookies = [];
   const execScripts = [];
   const revealedApiPaths = [];
+  const closedTabIds = [];
 
   let messageListener = null;
   let tabRemovedListener = null;
@@ -913,6 +914,16 @@ test('private window open isolates incognito cookies, reveals password via backg
       },
       tabs: {
         onRemoved: { addListener(fn) { tabRemovedListener = fn; } },
+        async create(opts) {
+          const tabId = ++nextTabId;
+          const tab = { id: tabId, windowId: 1, url: opts.url, incognito: false, status: 'complete' };
+          openTabs.set(tabId, tab);
+          return tab;
+        },
+        async remove(tabId) {
+          closedTabIds.push(tabId);
+          openTabs.delete(tabId);
+        },
         async update(tabId, props) {
           const t = openTabs.get(tabId);
           if (!t) throw new Error('missing tab');
@@ -927,7 +938,7 @@ test('private window open isolates incognito cookies, reveals password via backg
         },
         sendMessage(tabId, msg, cb) {
           if (msg?.type === 'AGENTLB_TAB_PING') {
-            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.0' });
+            cb({ ok: true, origin: 'https://agentlb.gotova.pl', version: '2.5.1' });
             return;
           }
           if (msg?.type === 'AGENTLB_TAB_API') {
@@ -969,10 +980,37 @@ test('private window open isolates incognito cookies, reveals password via backg
         },
       },
       scripting: {
-        async executeScript({ target, args }) {
+        async executeScript({ target, func, args }) {
+          if (func && func.name === 'tmailFetchInPage') {
+            const req = args?.[0] || {};
+            const reqPath = String(req.path || '');
+            if (reqPath.includes('/api/auth/login')) {
+              return [{ result: { ok: true, status: 200, json: { token: 'tmail-tok' } } }];
+            }
+            if (reqPath.includes('/api/emails/list')) {
+              return [{
+                result: {
+                  ok: true,
+                  status: 200,
+                  json: {
+                    emails: [{
+                      id: 'mail-otp-1',
+                      from_address: 'security@mail.meta.com',
+                      subject: 'Use code 482915 to log in',
+                      received_at: new Date().toISOString(),
+                    }],
+                  },
+                },
+              }];
+            }
+            return [{ result: { ok: true, status: 200, json: {} } }];
+          }
           execScripts.push({ tabId: target.tabId, stepInput: args?.[0] });
           if (execScripts.length === 1) return [{ result: { status: 'submitted_email' } }];
-          if (execScripts.length === 2) return [{ result: { status: 'submitted_password' } }];
+          if (execScripts.length === 2) return [{ result: { status: 'needs_otp' } }];
+          if (execScripts.length === 3 && args?.[0]?.otpCode === '482915') {
+            return [{ result: { status: 'submitted_otp', code: '482915' } }];
+          }
           return [{ result: { status: 'logged_in' } }];
         },
       },
@@ -1027,11 +1065,13 @@ test('private window open isolates incognito cookies, reveals password via backg
   assert.equal(removedCookies.every((c) => c.storeId === '1'), true);
   assert.equal(setCookies.length, 0, 'freshLogin does not inject stale cookies');
 
-  // Flush microtask queue so the mocked autofill loop completes email -> password -> logged_in
-  for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
-  assert.ok(execScripts.length >= 2, 'autofill should execute on the private login tab');
+  // Flush microtask queue so the mocked autofill loop completes email -> needs_otp -> tmailgo OTP -> submitted_otp -> logged_in
+  for (let i = 0; i < 6; i += 1) await new Promise((r) => setImmediate(r));
+  assert.ok(execScripts.length >= 3, 'autofill should execute email, needs_otp, and OTP paste on the private login tab');
   assert.equal(execScripts[0].stepInput.email, 'user@wapium.com');
   assert.equal(execScripts[0].stepInput.password, 'secret-muse-password');
+  assert.equal(execScripts[2].stepInput.otpCode, '482915', 'autofill must paste 6-digit OTP fetched from tmailgo.com');
+  assert.ok(closedTabIds.length >= 1, 'temporary tmailgo helper tab must be closed after OTP paste');
 
   // 2b. Before user finishes logging into private window, AGENTLB_MUSE_GET_COOKIES must NOT leak normal-profile store '0' cookies
   const beforeLogin = await callBg({ type: 'AGENTLB_MUSE_GET_COOKIES' });
@@ -1080,6 +1120,34 @@ test('private window open isolates incognito cookies, reveals password via backg
   openTabs.delete(openedHealthy.tabId);
   storeTabs['1'] = [];
   tabRemovedListener(openedHealthy.tabId);
+
+  // 6. Non-Tmail account (e.g. @gmail.com) hitting needs_otp must NEVER send credentials to tmailgo.com
+  let tmailCalledForGmail = false;
+  const prevExec = sandbox.chrome.scripting.executeScript;
+  sandbox.chrome.scripting.executeScript = async ({ target, func, args }) => {
+    if (func && func.name === 'tmailFetchInPage') {
+      tmailCalledForGmail = true;
+      return [{ result: { ok: false, status: 500, json: {} } }];
+    }
+    execScripts.push({ tabId: target.tabId, stepInput: args?.[0] });
+    return [{ result: { status: 'needs_otp' } }];
+  };
+  const openedGmail = await callBg({
+    type: 'AGENTLB_MUSE_OPEN_SESSION',
+    accountName: 'muse-1',
+    email: 'personal@gmail.com',
+    hasPassword: true,
+    freshLogin: true,
+    cookies: [],
+    baseUrl: 'https://muse.ai/',
+  });
+  assert.equal(openedGmail.ok, true);
+  for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
+  assert.equal(tmailCalledForGmail, false, 'must never send non-Tmail credentials to tmailgo.com');
+  sandbox.chrome.scripting.executeScript = prevExec;
+  openTabs.delete(openedGmail.tabId);
+  storeTabs['1'] = [];
+  tabRemovedListener(openedGmail.tabId);
 });
 
 test('content-bridge allows POST /password/reveal via AGENTLB_TAB_API and never forwards plaintext password from postMessage', async () => {
