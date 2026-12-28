@@ -468,7 +468,7 @@ async function serverCommand() {
   // POST /agent-lb/reload endpoint, and the CLI notify after add/change all
   // funnel through here. Returns the number of newly added accounts. Also picks
   // up a changed probe interval so `agentlb probe` applies live.
-  const reloadAccounts = async () => {
+  const reloadFromDisk = async () => {
     const diskConfig = await loadConfig({ applyProxy: false });
     if (!diskConfig) return 0;
 
@@ -502,18 +502,11 @@ async function serverCommand() {
       config.adaptiveDistribution = diskConfig.adaptiveDistribution;
     }
     const added = await syncAccountsFromDisk(diskConfig, config, accountManager);
-    // Pick up client-key edits (proxy.clientKeys is read live by both auth
-    // gates through the shared config object, so refreshing it here is all a
-    // key add/rotate/revoke needs — no restart).
     if (config.proxy && diskConfig.proxy) {
-      config.proxy.clientKeys = diskConfig.proxy.clientKeys;
       // Dimensions are resolved per request from this same object, so a
       // reload adds or drops one without a restart.
       config.proxy.usageDimensions = diskConfig.proxy.usageDimensions;
       config.proxy.sessionDetail = diskConfig.proxy.sessionDetail;
-      // The shared key is read per request too, so a rotated key on disk
-      // takes effect on reload the same way.
-      config.proxy.apiKey = diskConfig.proxy.apiKey;
     }
     // Pick up route table edits (agentlb route …, TUI editor, or a hand edit).
     config.routes = diskConfig.routes || [];
@@ -594,6 +587,12 @@ async function serverCommand() {
     });
     server?.invalidateStatusCache?.();
     return added;
+  };
+  let reloadQueue = Promise.resolve();
+  const reloadAccounts = () => {
+    const reload = reloadQueue.then(reloadFromDisk);
+    reloadQueue = reload.catch(() => {});
+    return reload;
   };
 
   let tui = null;

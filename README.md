@@ -246,6 +246,21 @@ The script checks Python 3.11+ and the `agy` CLI, installs agybridge into its ow
 
 ### T3 Code (`pingdotgg/t3code`)
 
+#### Private Codex accounts for Herdr and T3 Code
+
+Create a dedicated client key for your Herdr and T3 Code sessions, such as
+`tomasz-dev`. Add `"allowedClients": ["tomasz-dev"]` to the existing Codex
+account entry in `config.accounts` and reload AgentLB. These are exact names
+from `proxy.clientKeys[].name`. List multiple names to allow separate device
+keys. Configure Codex in Herdr and T3 Code to send the dedicated client key.
+Give applications such as Akta their own keys.
+
+AgentLB enforces the list for direct account pins and fallback routing as well
+as regular requests. OAuth tokens stay on the server and the account export API
+refuses restricted accounts. Omit `allowedClients` for standard access or use
+`[]` to exclude the account for every client. Reserve the administrator key for
+management, including configuration and client key management.
+
 AgentLB includes native integration with [T3 Code](https://github.com/pingdotgg/t3code):
 
 ```bash

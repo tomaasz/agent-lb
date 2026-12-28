@@ -2,6 +2,7 @@
 // and O(1)-memory 2-bucket weighted sliding-window RPM rate limiting.
 
 import { isAgyModelName, modelGlobMatches } from './model.js';
+import { accountClientName } from './account-access.js';
 import {
   validateSubstitutionPolicy,
   effectiveSubstitutionPolicy,
@@ -652,6 +653,10 @@ export function validateRoutingPolicies(candidate) {
       const acct = candidate.accounts[i];
       if (acct !== null && acct !== undefined) {
         assertPlainObject(acct, `config.accounts[${i}]`);
+        if (acct.allowedClients !== undefined && (!Array.isArray(acct.allowedClients) ||
+            acct.allowedClients.some(name => typeof name !== 'string' || !name || name !== name.trim()))) {
+          throw new Error(`config.accounts[${i}].allowedClients must be an array of exact client key names`);
+        }
         if (acct.modelMap !== undefined && acct.modelMap !== null) {
           validateAccountModelMap(acct.modelMap, `config.accounts[${i}].modelMap`);
         }
@@ -808,6 +813,7 @@ export function resolveEffectivePolicy({
     agyIsolated,
     provider: provider || null,
     allowedProviders,
+    clientKeyName: accountClientName(clientEntry, config?.proxy),
     accountPool,
     preferredAccounts,
     fallbackPools,

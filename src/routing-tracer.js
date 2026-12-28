@@ -14,6 +14,7 @@ import { stableAccountKey } from './account-id.js';
 import { modelFamily, modelGlobMatches } from './model.js';
 import { isAgyModelName } from './agy-models.js';
 import { resolveEffectivePolicy } from './routing-policy.js';
+import { accountAllowsClient } from './account-access.js';
 import { scoreCandidate, ADAPTIVE_DEFAULTS } from './adaptive-distribution.js';
 import { substitutionAllowed, substitutedModel } from './model-substitution.js';
 import { providerOf, isSubscriptionAccount, DEFAULT_PROVIDER } from './provider.js';
@@ -347,11 +348,13 @@ function evaluatePoolReadOnly(accountManager, {
 
   const candidateMeta = accounts.map(account => {
     const accountKey = stableAccountKey(account);
-    const unavailableReason = accountManager.inspectUnavailableReadOnly(account, model, advisorModel, {
-      now,
-      policy,
-      exclude: combinedExclude,
-    });
+    const unavailableReason = !accountAllowsClient(account, policy?.clientKeyName)
+      ? 'client-access'
+      : accountManager.inspectUnavailableReadOnly(account, model, advisorModel, {
+          now,
+          policy,
+          exclude: combinedExclude,
+        });
     const cb = accountManager.circuitBreaker.inspect(accountKey, family, now);
     const utilization = accountManager.effectiveQuotaUtilizationReadOnly(account, model, now);
     const drain = accountManager.accountDrain.inspect(account, { threshold, utilization, now });

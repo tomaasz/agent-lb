@@ -10,6 +10,7 @@
 //    guarantee a one-token generation; its deadline bounds probe duration.
 
 import { upstreamFetch } from './upstream-fetch.js';
+import { accountAllowsClient } from './account-access.js';
 import { providerOf, applyAuthHeaders, upstreamFor, resolveHealthCheckModel, validateByokUpstreamUrl } from './provider.js';
 import { isCursorGrokSession } from './grok-auth.js';
 import { fetchBackendQuota, hasBackendQuota, isBackendQuotaExhausted } from './backend-quota.js';
@@ -332,6 +333,7 @@ export class FleetHealthChecker {
    */
   evaluateAccount(account, now = Date.now()) {
     if (!account) return { shouldProbe: false, reason: 'missing_account' };
+    if (!accountAllowsClient(account, null)) return { shouldProbe: false, reason: 'restricted_account' };
 
     // 1. Operator disabled accounts are never probed
     if (account.disabled) {
@@ -569,6 +571,9 @@ export class FleetHealthChecker {
   async _probeAccount(account, signal) {
     const provider = providerOf(account);
     const startTime = Date.now();
+    if (!accountAllowsClient(account, null)) {
+      return { ok: false, status: 403, durationMs: 0, tokensUsed: 0, error: 'restricted_account' };
+    }
     let tokensUsed = 0;
 
     try {
@@ -598,6 +603,9 @@ export class FleetHealthChecker {
 
     try {
       signal.throwIfAborted();
+      if (!accountAllowsClient(account, null)) {
+        return { ok: false, status: 403, durationMs: Date.now() - startTime, tokensUsed: 0, error: 'restricted_account' };
+      }
       let pinnedLookup = null;
       if (account.upstream) {
         const rawUp = String(account.upstream).trim();
@@ -1171,7 +1179,7 @@ export class FleetHealthChecker {
     try {
       for (const account of accounts) {
         if (generation !== this.generation) break;
-        const evalResult = options.force
+        const evalResult = options.force && accountAllowsClient(account, null)
           ? { shouldProbe: !account.disabled, reason: 'forced' }
           : this.evaluateAccount(account);
 

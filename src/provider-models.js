@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { applyAuthHeaders, isApiKeyAccount, providerOf, upstreamFor, validateByokUpstreamUrl } from './provider.js';
 import { isCursorGrokSession } from './grok-auth.js';
 import { upstreamFetch } from './upstream-fetch.js';
+import { accountAllowsClient } from './account-access.js';
 import { createConnectLookup } from './vault-1password.js';
 
 const TTL_MS = 5 * 60_000;
@@ -153,7 +154,7 @@ export class ProviderModelCatalog {
     this.cache = new Map();
   }
 
-  entries(version) {
+  entries(version, clientKeyName = null) {
     const accounts = this.accounts().filter(a => {
       if (a.disabled || !a.credential) return false;
       const prov = catalogProviderOf(a);
@@ -169,7 +170,7 @@ export class ProviderModelCatalog {
     }
     const keys = new Set(accounts.map(a => identity(a, this.config, version)));
     const limit = Math.max(64, accounts.length);
-    const entries = accounts.map(account => {
+    const entries = accounts.filter(account => accountAllowsClient(account, clientKeyName)).map(account => {
       const key = identity(account, this.config, version);
       let entry = this.cache.get(key);
       if (!entry) {
@@ -276,8 +277,8 @@ export class ProviderModelCatalog {
     return entry.inflight;
   }
 
-  async list(version = observedVersions.codex) {
-    const entries = this.entries(version);
+  async list(version = observedVersions.codex, clientKeyName = null) {
+    const entries = this.entries(version, clientKeyName);
     const pending = entries.map(entry => this.refresh(entry)).filter(Boolean);
     // Await refreshes within a bounded budget, including warm refreshes: healthy
     // upstreams can remove retired models on this very request.
@@ -293,17 +294,17 @@ export class ProviderModelCatalog {
     const result = new Map();
     // Re-read enabled accounts after awaiting network I/O; disabling an account
     // while its request was in flight must take effect immediately.
-    for (const entry of this.entries(version)) {
+    for (const entry of this.entries(version, clientKeyName)) {
       if (entry.fetchedAt === null || this.now() - entry.fetchedAt >= this.maxStaleMs) continue;
       for (const model of entry.models) if (!result.has(model.id)) result.set(model.id, model);
     }
     return [...result.values()];
   }
 
-  status(version = observedVersions.codex) {
+  status(version = observedVersions.codex, clientKeyName = null) {
     const result = {};
     for (const provider of ['anthropic', 'codex', 'grok', 'byok']) {
-      const entries = this.entries(version).filter(e => catalogProviderOf(e.account) === provider);
+      const entries = this.entries(version, clientKeyName).filter(e => catalogProviderOf(e.account) === provider);
       result[provider] = {
         stale: entries.some(e => e.fetchedAt !== null && this.now() - e.fetchedAt >= this.ttlMs),
         unavailable: entries.some(e => e.fetchedAt === null || this.now() - e.fetchedAt >= this.maxStaleMs),
@@ -332,19 +333,20 @@ export class ProviderModelCatalog {
   /**
    * Enabled accounts that explicitly own or advertise `modelId`.
    */
-  accountsForModel(modelId, version = observedVersions.codex) {
+  accountsForModel(modelId, version = observedVersions.codex, clientKeyName = null) {
     if (typeof modelId !== 'string' || !modelId) return [];
-    return this.accounts().filter(a => !a.disabled && this.accountHasModel(a, modelId, version));
+    return this.accounts().filter(a =>
+      !a.disabled && accountAllowsClient(a, clientKeyName) && this.accountHasModel(a, modelId, version));
   }
 
   /**
    * One-shot bounded refresh of unfetched custom-upstream API-key accounts when a
    * non-first-party model ID arrives before `/v1/models` has been queried.
    */
-  async refreshByokForModel(modelId, version = observedVersions.codex) {
-    const existing = this.accountsForModel(modelId, version);
+  async refreshByokForModel(modelId, version = observedVersions.codex, clientKeyName = null) {
+    const existing = this.accountsForModel(modelId, version, clientKeyName);
     if (existing.length > 0) return existing;
-    const entries = this.entries(version).filter(
+    const entries = this.entries(version, clientKeyName).filter(
       e => isApiKeyAccount(e.account) && Boolean(e.account.upstream) && e.fetchedAt === null && e.failedAt === null,
     );
     const pending = entries.map(entry => this.refresh(entry)).filter(Boolean);
@@ -359,6 +361,6 @@ export class ProviderModelCatalog {
         clearTimeout(timer);
       }
     }
-    return this.accountsForModel(modelId, version);
+    return this.accountsForModel(modelId, version, clientKeyName);
   }
 }

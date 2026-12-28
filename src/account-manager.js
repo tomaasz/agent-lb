@@ -13,6 +13,7 @@ import { decideBand, decideSessionBurn, normalizeSessionBurn, decideWeeklyBurn, 
 import { BurnRateLearner, ConcurrencyLearner, scoreCandidate, ADAPTIVE_DEFAULTS } from './adaptive-distribution.js';
 import { safeLine } from './safe-text.js';
 import { sanitizeClientHost, sanitizeClientProcess, sanitizeClientPid } from './access-control.js';
+import { accountAllowsClient, excludeRestrictedAccounts } from './account-access.js';
 import { isAutoResetConfigured, resolveResetThreshold, isCodexAccountNearLimit, triggerCodexAutoReset } from './codex-reset.js';
 import { stableAccountKey } from './account-id.js';
 import { CircuitBreaker } from './circuit-breaker.js';
@@ -107,6 +108,7 @@ function makeAccount(acct, index) {
     provider: providerOf(acct),
     planType: acct.planType || null,
     routingPolicy: acct.routingPolicy || 'normal',
+    allowedClients: acct.allowedClients,
     email: acct.email || null,
     // Codex scopes a token to one ChatGPT account via a request header; this is
     // that id. The Anthropic counterpart is `accountUuid`, which is patched
@@ -1093,6 +1095,7 @@ export class AccountManager {
   }
 
   getActiveAccount(exclude = null, model = null, advisorModel = null, sessionId = null, provider = DEFAULT_PROVIDER, decision = null, policy = null) {
+    exclude = excludeRestrictedAccounts(this.accounts, exclude, policy?.clientKeyName);
     if (isGrokModel(model) && this.accounts.some(a => providerOf(a) === 'grok' && !a.disabled)) {
       provider = 'grok';
     }
@@ -1269,6 +1272,7 @@ export class AccountManager {
    * provider partition, the expiry band. Returns the account or null.
    */
   pickAlternate(exclude, model = null, advisorModel = null, provider = DEFAULT_PROVIDER, policy = null) {
+    exclude = excludeRestrictedAccounts(this.accounts, exclude, policy?.clientKeyName);
     if (isGrokModel(model) && this.accounts.some(a => providerOf(a) === 'grok' && !a.disabled)) {
       provider = 'grok';
     }
@@ -5229,7 +5233,7 @@ export class AccountManager {
   // operator turns on proxy.sessionDetail: the rows name every session id,
   // client and dimension value to anyone who can read status, and on a shared
   // proxy that is every key holder.
-  getStatus({ sessionDetail = false, sessionsLimit = null, sessionsOffset = 0, compact = false } = {}) {
+  getStatus({ sessionDetail = false, sessionsLimit = null, sessionsOffset = 0, compact = false, clientKeyName = undefined } = {}) {
     // Sweep first: nothing else on the read path does, so an idle server kept
     // reporting a window whose reset had already passed — at its old percentage,
     // with a timestamp in the past — to `status --json`, anything scripted
@@ -5273,7 +5277,7 @@ export class AccountManager {
       // Empty outside adaptive mode, so the renderer needs no mode check of its
       // own and an older client simply sees nothing extra.
       adaptive: this._adaptiveStatsCached(),
-      accounts: this.accounts.map(a => {
+      accounts: this.accounts.filter(a => clientKeyName === undefined || accountAllowsClient(a, clientKeyName)).map(a => {
         const acctKey = stableAccountKey(a);
         return {
           id: a.id,

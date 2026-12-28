@@ -14,6 +14,15 @@ export async function handleClientKeys({
   hooks,
   clientUsage,
 }) {
+  const applyKeys = async (updated) => {
+    if (hooks.reload) {
+      await hooks.reload();
+      return;
+    }
+    config.proxy ||= {};
+    config.proxy.clientKeys = updated.proxy?.clientKeys;
+  };
+
   // Client Keys: List (GET /agentlb/api/keys & GET /agentlb/client-keys)
   if (
     req.method === "GET" &&
@@ -163,8 +172,7 @@ export async function handleClientKeys({
       }
     });
     if (!found) { res.writeHead(404); res.end(JSON.stringify({ ok: false, error: 'unknown client key' })); return true; }
-    config.proxy.clientKeys = updated.proxy.clientKeys;
-    if (hooks.reload) await hooks.reload();
+    await applyKeys(updated);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, name: body.name, allowCredentialRelay: body.allowCredentialRelay }));
     return true;
@@ -351,9 +359,7 @@ export async function handleClientKeys({
       throw err;
     }
 
-    config.proxy ||= {};
-    config.proxy.clientKeys = updated.proxy.clientKeys;
-    if (hooks.reload) await hooks.reload();
+    await applyKeys(updated);
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, name, policy: updatedPolicy }));
     return true;
@@ -515,10 +521,7 @@ export async function handleClientKeys({
       res.end(JSON.stringify({ ok: false, error: "key already in use" }));
       return true;
     }
-    config.proxy ||= {};
-    config.proxy.clientKeys = updated.proxy.clientKeys;
-
-    if (hooks.reload) await hooks.reload();
+    await applyKeys(updated);
     console.log("[AgentLB] Created/updated client access key (web control)");
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, name, key, client: { name, key } }));
@@ -563,7 +566,7 @@ export async function handleClientKeys({
       return true;
     }
 
-    await atomicConfigUpdate((disk) => {
+    const updated = await atomicConfigUpdate((disk) => {
       if (Array.isArray(disk.proxy?.clientKeys)) {
         disk.proxy.clientKeys = disk.proxy.clientKeys.filter(
           (k) => k.name !== target && k.key !== target,
@@ -571,13 +574,7 @@ export async function handleClientKeys({
       }
     });
 
-    if (Array.isArray(config.proxy?.clientKeys)) {
-      config.proxy.clientKeys = config.proxy.clientKeys.filter(
-        (k) => k.name !== target && k.key !== target,
-      );
-    }
-
-    if (hooks.reload) await hooks.reload();
+    await applyKeys(updated);
     console.log("[AgentLB] Removed client access key (web control)");
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, removed: true }));
@@ -617,7 +614,7 @@ export async function handleClientKeys({
 
     const newKey = "tc-" + randomBytes(24).toString("base64url");
 
-    await atomicConfigUpdate((disk) => {
+    const updated = await atomicConfigUpdate((disk) => {
       if (!disk.proxy) disk.proxy = {};
       if (!Array.isArray(disk.proxy.clientKeys)) disk.proxy.clientKeys = [];
       const idx = disk.proxy.clientKeys.findIndex((k) => k.name === name);
@@ -634,22 +631,7 @@ export async function handleClientKeys({
       }
     });
 
-    if (!config.proxy) config.proxy = {};
-    if (!Array.isArray(config.proxy.clientKeys)) config.proxy.clientKeys = [];
-    const memIdx = config.proxy.clientKeys.findIndex((k) => k.name === name);
-    if (memIdx >= 0) {
-      for (const entry of config.proxy.clientKeys) {
-        if (entry.name === name) entry.key = newKey;
-      }
-    } else {
-      config.proxy.clientKeys.push({
-        name,
-        key: newKey,
-        created: new Date().toISOString(),
-      });
-    }
-
-    if (hooks.reload) await hooks.reload();
+    await applyKeys(updated);
     console.log("[AgentLB] Rotated client access key (web control)");
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ ok: true, client: { name, key: newKey } }));

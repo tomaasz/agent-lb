@@ -1,5 +1,5 @@
 import { importCredentials } from './oauth.js';
-import { sameIdentity } from './identity.js';
+import { claimDiskRows } from './account-pairing.js';
 import { ensureAccountIds } from './account-id.js';
 
 /**
@@ -9,42 +9,25 @@ import { ensureAccountIds } from './account-id.js';
  */
 export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager) {
   let added = 0;
-  // Greedy 1:1 pairing of disk entries to in-memory accounts, account+org aware.
-  // Each disk entry claims at most one unclaimed manager account, so multiple
-  // same-person/different-org entries pair correctly instead of all matching the
-  // first one with that accountUuid.
-  const claimed = new Set();
-  const claim = (diskAcct) => {
-    for (let i = 0; i < accountManager.accounts.length; i++) {
-      if (!claimed.has(i) && sameIdentity(accountManager.accounts[i], diskAcct)) {
-        claimed.add(i);
-        return i;
-      }
-    }
-    return -1;
-  };
-
-  // The memConfig list needs the same greedy 1:1 pairing, for the same reason
-  // and then some: it is not index-aligned with the manager (resolveAccounts
-  // drops credential-less entries at startup, shifting every later index), and
-  // its entries never receive the org backfill below, so a first-match scan
-  // pairs an unorged entry with whichever same-uuid disk entry comes first.
-  const cfgClaimed = new Set();
-  const claimConfig = (diskAcct) => {
-    for (let i = 0; i < memConfig.accounts.length; i++) {
-      if (!cfgClaimed.has(i) && sameIdentity(memConfig.accounts[i], diskAcct)) {
-        cfgClaimed.add(i);
-        return memConfig.accounts[i];
-      }
-    }
-    return null;
-  };
-
+  // Read external credentials first. Updating an account's credentials, access
+  // list and the client keys in one synchronous pass avoids mixed policy state.
+  const importedCredentials = new Map();
   for (const diskAcct of diskConfig.accounts) {
-    const mgrIdx = claim(diskAcct);
-    // Claimed once per disk entry and reused below. Calling claimConfig twice
-    // for one entry would consume two different config rows.
-    const cfgAcct = claimConfig(diskAcct);
+    if (diskAcct.type !== 'oauth' || !diskAcct.importFrom) continue;
+    try {
+      importedCredentials.set(diskAcct, await importCredentials(diskAcct.importFrom));
+    } catch (err) {
+      console.error(`[AgentLB] Re-import failed for "${diskAcct.name}": ${err.message}`);
+    }
+  }
+
+  // Reserve exact IDs before using identity fallbacks for legacy accounts.
+  const managerRows = claimDiskRows(diskConfig.accounts, accountManager.accounts);
+  const configRows = claimDiskRows(diskConfig.accounts, memConfig.accounts);
+  const claimed = new Set(managerRows.values());
+  for (const [diskIndex, diskAcct] of diskConfig.accounts.entries()) {
+    const mgrIdx = managerRows.get(diskIndex) ?? -1;
+    const cfgAcct = memConfig.accounts[configRows.get(diskIndex)];
 
     if (mgrIdx < 0) {
       // No manager account — which is NOT the same as "not yet known".
@@ -67,7 +50,6 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
         // the account is built keeps the pair correct.
         memConfig.accounts.push(diskAcct);
         ensureAccountIds(memConfig.accounts);
-        cfgClaimed.add(memConfig.accounts.length - 1);
       }
       accountManager.addAccount(diskAcct);
       claimed.add(accountManager.accounts.length - 1);
@@ -93,6 +75,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // operator decision about a running fleet, and waiting for a restart to
     // honour a budget defeats the budget.
     mgr.maxUsage = diskAcct.maxUsage ?? null;
+    mgr.allowedClients = diskAcct.allowedClients;
     // Third-party-backend bindings are read per request off this object
     // (`account.upstream || upstream`, `account.modelMap` in server.js), so a
     // disk edit must land here to take effect on reload. `|| null` mirrors the
@@ -126,6 +109,8 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
       if (diskAcct.allowPrivateUpstream) cfgAcct.allowPrivateUpstream = true; else delete cfgAcct.allowPrivateUpstream;
       if (diskAcct.byokPricing) cfgAcct.byokPricing = diskAcct.byokPricing; else delete cfgAcct.byokPricing;
       if (diskAcct.maxUsage != null) cfgAcct.maxUsage = diskAcct.maxUsage; else delete cfgAcct.maxUsage;
+      if (diskAcct.allowedClients !== undefined) cfgAcct.allowedClients = diskAcct.allowedClients;
+      else delete cfgAcct.allowedClients;
     }
     // Pick up enable/disable toggles; re-enabling clears a stuck error state.
     const wantDisabled = !!diskAcct.disabled;
@@ -139,12 +124,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // Existing account — resolve fresh credentials from disk
     let freshCred = null;
     if (diskAcct.type === 'oauth' && diskAcct.importFrom) {
-      try {
-        const creds = await importCredentials(diskAcct.importFrom);
-        freshCred = { accessToken: creds.accessToken, refreshToken: creds.refreshToken, expiresAt: creds.expiresAt };
-      } catch (err) {
-        console.error(`[AgentLB] Re-import failed for "${diskAcct.name}": ${err.message}`);
-      }
+      freshCred = importedCredentials.get(diskAcct) || null;
     } else if (diskAcct.type === 'oauth' && diskAcct.accessToken) {
       freshCred = { accessToken: diskAcct.accessToken, refreshToken: diskAcct.refreshToken, expiresAt: diskAcct.expiresAt };
     } else if (diskAcct.type === 'apikey' && diskAcct.apiKey) {
@@ -193,5 +173,9 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     }
   }
 
+  if (memConfig.proxy && diskConfig.proxy) {
+    memConfig.proxy.clientKeys = diskConfig.proxy.clientKeys;
+    memConfig.proxy.apiKey = diskConfig.proxy.apiKey;
+  }
   return added;
 }

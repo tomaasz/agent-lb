@@ -129,7 +129,7 @@ export function clearRemovedAccountIds(config) {
  * which names the file an entry reads its credential from at the next start, so
  * the survivor was left pointing at the deleted account's credentials (#329).
  */
-function claimDiskRows(configAccounts, diskAccounts, removedIds) {
+export function claimDiskRows(configAccounts, diskAccounts, removedIds = new Set()) {
   const rowFor = new Map();
   const taken = new Set();
   for (const [d, diskAcct] of diskAccounts.entries()) {

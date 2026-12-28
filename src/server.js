@@ -32,6 +32,7 @@ import { AnalyticsStore } from "./analytics-store.js";
 import { AlertEngine } from "./alert-engine.js";
 import { AlertNotifier } from "./alert-notifier.js";
 import { SlidingWindowRpmLimiter, resolveEffectivePolicy } from "./routing-policy.js";
+import { accountAllowsClient, accountClientName } from "./account-access.js";
 import { readControlBody, readControlJson } from "./control-body.js";
 import {
   AgyAccountStore,
@@ -1456,7 +1457,10 @@ export function createProxyServer(
           return;
         }
         const query = new URL(req.url, "http://localhost").searchParams;
-        const accountStatus = accountManager.getStatus({ compact: true });
+        const accountStatus = accountManager.getStatus({
+          compact: true,
+          clientKeyName: accountClientName(req.tcClientEntry, config.proxy),
+        });
         let agyAccounts = null;
         if (!agyDisabled() && (agyStore || hooks.agyStore || config.agy?.enabled === true)) {
           try {
@@ -1500,9 +1504,10 @@ export function createProxyServer(
       ) {
         const query = new URL(req.url, 'http://localhost').searchParams;
         const clientVersion = codexModelClientVersion(req, query, config);
+        const clientKeyName = accountClientName(req.tcClientEntry, config.proxy);
         const agyCatalog = getAgyModelCatalog();
         const [liveModels, geminiModels] = await Promise.all([
-          providerModelCatalog.list(clientVersion),
+          providerModelCatalog.list(clientVersion, clientKeyName),
           agyCatalog ? listAgyModelsBounded(agyCatalog).catch(() => []) : Promise.resolve([]),
         ]);
         const metadata = new Map(MODEL_METADATA.map(m => [m.id, m]));
@@ -1653,7 +1658,7 @@ export function createProxyServer(
             data: modelsList,
             models: modelsList,
             has_more: false,
-            catalog: providerModelCatalog.status?.(clientVersion),
+            catalog: providerModelCatalog.status?.(clientVersion, clientKeyName),
             clientVersions: getObservedClientVersions(),
           }),
         );
@@ -4123,6 +4128,7 @@ export function createProxyServer(
               : "claude-haiku-4-5-20251001");
 
         // Build list of candidate accounts to try
+        const clientKeyName = accountClientName(req.tcClientEntry, config.proxy);
         let candidates = [];
         if (targetAccount) {
           const acc = accountManager.accounts.find(
@@ -4136,6 +4142,10 @@ export function createProxyServer(
                 error: `Konto "${targetAccount}" nie zostało znalezione.`,
               }),
             );
+            return;
+          }
+          if (!accountAllowsClient(acc, clientKeyName)) {
+            denyClientPolicy(res, { error: "client key is not authorized for this account" });
             return;
           }
           if (isGrokAccount(acc)) {
@@ -4152,7 +4162,7 @@ export function createProxyServer(
         } else {
           // Auto mode: find all non-disabled accounts matching provider
           const matching = accountManager.accounts.filter(
-            (a) => !a.disabled && (
+            (a) => !a.disabled && accountAllowsClient(a, clientKeyName) && (
               (providerOf(a) === provider &&
                 (!(isGrokModel(model) || isGrokAccount(a)) || accountManager._routeAllows(a, model))) ||
               (isGrokModel(model) && providerOf(a) === "grok" && accountManager._routeAllows(a, model))
@@ -4185,7 +4195,8 @@ export function createProxyServer(
           // Cross-provider fallback if no matching accounts
           if (candidates.length === 0 && accountManager.crossProviderFallback) {
             const fallbackMatching = accountManager.accounts.filter(
-              (a) => !a.disabled && providerOf(a) !== provider && !isGrokAccount(a),
+              (a) => !a.disabled && accountAllowsClient(a, clientKeyName) &&
+                providerOf(a) !== provider && !isGrokAccount(a),
             );
             candidates = [...fallbackMatching].sort((a, b) => {
               const unavailA =
@@ -5112,13 +5123,11 @@ export function createProxyServer(
           return;
         }
         const mgr = accountManager.accounts[index];
-        const raw =
-          (config.accounts || []).find(
-            (a) =>
-              (mgr.id && a.id === mgr.id) ||
-              sameIdentity(a, mgr) ||
-              a.name === mgr.name,
-          ) || mgr;
+        const raw = (mgr.id && (config.accounts || []).find((a) => a.id === mgr.id)) || mgr;
+        if (!accountAllowsClient(mgr, null) || !accountAllowsClient(raw, null)) {
+          denyClientPolicy(res, { error: "credentials for restricted accounts cannot be exported" });
+          return;
+        }
         const exportData = {
           name: mgr.name,
           provider: mgr.provider,
@@ -7142,6 +7151,8 @@ export function createProxyRequestListener({
         req.tcClientEntry = currentAuth.entry;
       }
       const entry = req.tcClientEntry;
+      const clientKeyName = accountClientName(entry, config.proxy);
+      const authenticatedClientKey = entry?.key;
       const clientName = req.tcClient ?? forcedClient;
       if (entry) {
         const policy = clientUsage.checkQuota(clientName, entry);
@@ -7363,6 +7374,11 @@ export function createProxyRequestListener({
           recordEarlyOutcome(accountManager, sessionId, req.url, true);
           return;
         }
+      }
+
+      if (pinnedIndex != null && !accountAllowsClient(accountManager.accounts[pinnedIndex], clientKeyName)) {
+        denyClientPolicy(res, { error: "client key is not authorized for this account" });
+        return;
       }
 
       const reqId = ++counter;
@@ -7863,9 +7879,9 @@ export function createProxyRequestListener({
         !isMuseModelName(model) &&
         providerModelCatalog
       ) {
-        catalogModelOwners = providerModelCatalog.accountsForModel?.(model) || [];
+        catalogModelOwners = providerModelCatalog.accountsForModel?.(model, undefined, clientKeyName) || [];
         if (catalogModelOwners.length === 0 && providerModelCatalog.refreshByokForModel) {
-          catalogModelOwners = await providerModelCatalog.refreshByokForModel(model);
+          catalogModelOwners = await providerModelCatalog.refreshByokForModel(model, undefined, clientKeyName);
         }
       }
       const catalogOwnerProvider =
@@ -7967,6 +7983,10 @@ export function createProxyRequestListener({
         requestedModel: model,
         fallbackPolicy: resolvedFallbackPolicy,
         effectivePolicy,
+        currentAccountClientName: () => accountClientName(
+          resolveClientAuth(config.proxy, authenticatedClientKey).entry,
+          config.proxy,
+        ),
         providerModels: providerModelCatalog,
         blockedModels: Array.isArray(config?.blockedModels) ? config.blockedModels : [],
         clientEntry: req.tcClientEntry,
@@ -8728,6 +8748,17 @@ export async function forwardRequest(
             selection,
             ctx.effectivePolicy || null,
           );
+  const clientKeyName = ctx.effectivePolicy?.clientKeyName ?? null;
+  const canUse = (candidate) => accountAllowsClient(candidate, null) ||
+    (accountAllowsClient(candidate, clientKeyName) &&
+      clientKeyName === ctx.currentAccountClientName?.());
+  if (!canUse(pinned || account)) {
+    ctx.status = 403;
+    if (!res.headersSent && !clientGone(res)) {
+      denyClientPolicy(res, { error: "client key is not authorized for this account" });
+    }
+    return;
+  }
   // Accounts a rollover deliberately routed this request away from. Request-
   // scoped: the decision belongs to the request, not to one attempt of it.
   if (selection.rolledOff) {
@@ -8792,11 +8823,11 @@ export async function forwardRequest(
     const relevantAccounts =
       ctx.pinnedIndex != null
         ? [accountManager.accounts[ctx.pinnedIndex]].filter(
-            (a) => a && !a.disabled,
+            (a) => a && !a.disabled && accountAllowsClient(a, clientKeyName),
           )
         : accountManager.accounts.filter(
             (a) =>
-              !a.disabled &&
+              !a.disabled && accountAllowsClient(a, clientKeyName) &&
               (!isSubscriptionAccount(a) ||
                 providerOf(a) === requestProvider) &&
               (!ctx.model || accountManager._routeAllows(a, ctx.model)),
@@ -8885,7 +8916,7 @@ export async function forwardRequest(
     }
     ctx.status = 429;
     ctx.account = "(none available)";
-    const status = accountManager.getStatus();
+    const status = accountManager.getStatus({ clientKeyName });
     const providerAccounts = status.accounts.filter(
       (a) => (a.provider || DEFAULT_PROVIDER) === requestProvider,
     );
@@ -9398,6 +9429,13 @@ export async function forwardRequest(
     // unmarked clustered false positives where the signal is read hardest.
     if (!(await accountManager.admit(account.index, () => clientGone(res)))) {
       ctx.abandoned = true;
+      return;
+    }
+    // A live reload can restrict a profile while the request waits for a slot.
+    if (!canUse(account)) {
+      accountManager.release(account.index, { successful: false });
+      ctx.status = 403;
+      denyClientPolicy(res, { error: "client key is not authorized for this account" });
       return;
     }
     // This request may have selected the account before another in-flight request
@@ -11453,6 +11491,7 @@ export async function forwardRequest(
         (a) =>
           a.index !== account.index &&
           !ctx.tried.has(a.index) &&
+          accountAllowsClient(a, clientKeyName) &&
           hostOf(a.upstream || upstream) !== thisHost &&
           accountManager._isAvailable(a, ctx.model),
       );

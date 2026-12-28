@@ -7,6 +7,7 @@
 //   enforcement.
 
 import { stableAccountKey } from './account-id.js';
+import { accountAllowsClient } from './account-access.js';
 import { resolveModelRate } from './cost-estimator.js';
 import { modelGlobMatches } from './model.js';
 import {
@@ -294,7 +295,7 @@ export function resolveFailoverChainHop({
     const eligible = [];
 
     for (const acct of accounts) {
-      if (!acct || acct.disabled) continue;
+      if (!acct || acct.disabled || !accountAllowsClient(acct, policy?.clientKeyName)) continue;
       if (excluded.has(acct.index)) continue;
       if (!accountMatchesFailoverTarget(acct, target)) continue;
       if (isGrokAccount(acct) && target !== 'grok' && !isGrokModel(mappedModel)) continue;

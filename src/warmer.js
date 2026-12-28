@@ -20,6 +20,7 @@
 
 import { spawn } from 'node:child_process';
 import { encodePinComponent } from './claude-env.js';
+import { accountAllowsClient } from './account-access.js';
 import {
   ROLLING_NEAR_RESET_TOLERANCE_MS,
   ROLLING_POST_RESET_BUFFER_MS,
@@ -170,6 +171,7 @@ export class Warmer {
    */
   _isWarmCandidate(account) {
     if ((account.provider || 'anthropic') !== 'anthropic') return false;
+    if (!accountAllowsClient(account, null)) return false;
     if (account.type !== 'oauth' || !account.credential) return false;
     if (account.upstream) return false;
     if (account.disabled) return false;
