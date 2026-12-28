@@ -23,4 +23,3 @@ export function accountClientName(clientEntry, proxy) {
   if (!clientEntry?.key || safeKeyEqual(clientEntry.key, proxy?.apiKey)) return null;
   return typeof clientEntry.name === 'string' ? clientEntry.name.trim() || null : null;
 }
-

@@ -5296,6 +5296,7 @@ export class AccountManager {
           priority: a.priority || 0,
           disabled: a.disabled || false,
           routingPolicy: a.routingPolicy || 'normal',
+          restrictedAccess: a.allowedClients !== undefined,
           upstream: a.upstream || null,
           upstreamLabel: a.upstreamLabel || null,
           authMode: a.authMode || null,

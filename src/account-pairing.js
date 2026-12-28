@@ -175,6 +175,12 @@ export function mergeAccountsForSave(configAccounts, managerAccounts, diskAccoun
     } : a;
     const diskAcct = diskAccounts[rowFor.get(i)];
     const out = diskAcct ? { ...diskAcct, ...live } : { ...live };
+    // Account access is edited on disk. A simultaneous TUI save must not
+    // restore an older rule while the dashboard is waiting for reload.
+    if (diskAcct) {
+      if (diskAcct.allowedClients === undefined) delete out.allowedClients;
+      else out.allowedClients = diskAcct.allowedClients;
+    }
     if (am && ownsInlineToken(a)) {
       if (am.refreshRejected) out.refreshRejected = true;
       else delete out.refreshRejected;

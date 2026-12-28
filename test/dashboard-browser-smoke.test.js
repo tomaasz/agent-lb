@@ -260,7 +260,13 @@ async function startSmokeHarness(t, chromeBin) {
   };
 
   const config = {
-    accounts: [],
+    accounts: [{
+      id: "codex-profile",
+      name: "codex-profile",
+      provider: "codex",
+      type: "oauth",
+      accessToken: "fake-upstream-oauth-token",
+    }],
     autoHealthCheck: { enabled: false },
     proxy: {
       apiKey: MASTER_KEY,
@@ -275,7 +281,8 @@ async function startSmokeHarness(t, chromeBin) {
     },
   };
 
-  const server = createProxyServer(new AccountManager([], 0.98), config, {
+  await fsp.writeFile(process.env.AGENT_LB_CONFIG, JSON.stringify(config), { mode: 0o600 });
+  const server = createProxyServer(new AccountManager(config.accounts, 0.98), config, {
     agyStore,
     agyPool,
     agyModels,
@@ -407,6 +414,35 @@ test("dashboard-browser-smoke: all 5 DASH-04 real-browser E2E flows pass against
     assertNoLocalStorageSecrets(storageAfterLogin, "Flow 3 (post-login)");
 
     await assertCleanBrowserSecurityState(page, "Flow 3 (post-login)");
+  });
+
+  await t.test("Codex profile access is editable on its card without editing any client keys", async () => {
+    await page.goto(`${base}/dashboard/accounts`);
+    const menu = '#listCodex .card-more-summary';
+    const access = '#listCodex [data-focus-id="codex:codex-profile:access"]';
+    const modal = '#modalAccountAccess';
+    await page.waitFor(`Boolean(document.querySelector('${menu}'))`);
+    await page.click(menu);
+    await page.click(access);
+    await page.waitFor("!document.getElementById('btnSaveAccountAccess').disabled");
+    const before = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
+    await page.evaluate(`(() => {
+      const mode = document.getElementById('selAccountAccessMode');
+      mode.value = 'selected';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await page.click('#accountAccessList input[value="smoke-station"]');
+    await page.click('#btnSaveAccountAccess');
+    await page.waitFor(`document.querySelector('${modal}').classList.contains('is-hidden')`);
+
+    const after = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
+    assert.deepEqual(after.accounts[0].allowedClients, ["smoke-station"]);
+    assert.deepEqual(after.proxy.clientKeys, before.proxy.clientKeys);
+    assert.equal(after.accounts[0].accessToken, before.accounts[0].accessToken);
+    assert.equal((await fetch(`${base}/api/accounts/access?id=codex-profile`, {
+      headers: { authorization: `Bearer ${STATION_KEY}` },
+    })).status, 403);
+    await assertCleanBrowserSecurityState(page, "profile access");
   });
 
   await t.test("Flow 4: manual AGY check busy UX, duplicate-click suppression, HTTP 409 & error feedback, and <details> persistence", async () => {

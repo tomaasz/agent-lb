@@ -1,4 +1,5 @@
 /* global POLL_MS:readonly, UNAVAILABLE_TEXT:readonly, accountDetails:readonly, accountTokens:readonly, agyData:readonly, agyNextId:readonly, agyReorder:readonly, agyRouteRow:readonly, apiCall:readonly, bindAccountDetailsCard:readonly, copyToClipboard:readonly, currentLang:readonly, dashboardRole:readonly, doConsumeResetCredit:readonly, doExportAccount:readonly, doProbeAccountQuota:readonly, doRemoveAccount:readonly, doTestFleet:readonly, doToggleDisabled:readonly, emitDashboardHook:readonly, filterSessionRows:readonly, isQuickAccountTestRunning:readonly, lastStatus:writable, openAccountUsageModal:readonly, openEditApiKeyModal:readonly, poll:readonly, problems:readonly, registerDashboardHook:readonly, renderClientKeys:readonly, routeRetryPending:readonly, routeRows:readonly, runQuickAccountTest:readonly, scopedWeeklyRows:readonly, sessionFilters:readonly, sessionRows:readonly, setBtnIconLabel:readonly, sortRows:readonly, sortState:readonly, startReLogin:readonly, t:readonly, uniqSorted:readonly, updateTestModelsAndAccounts:readonly */
+/* global openAccountAccessModal:readonly */
 /* exported el, svgIcon, statusDot, fmtNum, parseTs, fmtAgo, activeRenameAccount, draggedCard, attachCardDragListeners, attachListDropTarget, setSessionPage, renderRoutes, renderActiveProviders, render, updateFleetRouting, resetFleetRoutingDefaults, toggleDrain, restartServer, note, getAddedAccountEntries, populateAccountSelect, createAccountMultiPicker, captureListUiState, restoreListUiState, isPoolAccountAuthOrBlocked, isPoolAccountLimit100, computeProviderSubtabStats, isMuseTabVisible, selectProviderSubTab, syncProviderSubTabs, isAccountsFilterActive, applyAccountsFilters */
   function stampFocusId(node, id) {
     if (node && typeof node.setAttribute === 'function' && id) {
@@ -779,7 +780,7 @@
       e.stopPropagation();
       runQuickAccountTest(a.name, (a.preset === 'grok' ? 'grok' : prov), btnQuickTest, a.defaultModel || '');
     });
-    acts.appendChild(btnQuickTest);
+    if (!a.restrictedAccess) acts.appendChild(btnQuickTest);
 
     if (rankIndex > 0 && !a.disabled) {
       var btnMoveTop = el('button', 'btn btn-xs btn-accent', t('btnMoveTop'));
@@ -879,7 +880,21 @@
       moreBody.appendChild(quotaLink);
     }
 
-    if (!isViewerCard && isAdminCard) {
+    if (!isViewerCard && isAdminCard && a.id && typeof openAccountAccessModal === 'function') {
+      var btnAccess = el('button', 'btn btn-xs');
+      btnAccess.type = 'button';
+      stampFocusId(btnAccess, focusPrefix + ':access');
+      btnAccess.appendChild(svgIcon('lock', 'ico-sm'));
+      btnAccess.appendChild(document.createTextNode(t('accountAccessTitle')));
+      btnAccess.setAttribute('role', 'menuitem');
+      btnAccess.addEventListener('click', function (e) {
+        e.stopPropagation();
+        openAccountAccessModal(a, btnAccess);
+      });
+      moreBody.appendChild(btnAccess);
+    }
+
+    if (!isViewerCard && isAdminCard && !a.restrictedAccess) {
       var btnExport = el('button', 'btn btn-xs');
       btnExport.type = 'button';
       stampFocusId(btnExport, focusPrefix + ':export');

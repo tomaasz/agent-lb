@@ -234,20 +234,17 @@ Skrypt sprawdza Pythona 3.11+ i `agy`, instaluje agybridge we własnym virtualen
 
 #### Prywatne konto Codex dla Herdr i T3 Code
 
-Utwórz osobny klucz klienta dla swoich sesji Herdr i T3 Code, np. `tomasz-dev`.
-W istniejącym wpisie konta Codex w `config.accounts` dodaj pole
-`"allowedClients": ["tomasz-dev"]` i przeładuj konfigurację AgentLB.
-Lista zawiera dokładne nazwy z `proxy.clientKeys[].name`. Możesz dodać kilka
-nazw, jeśli każde urządzenie ma własny klucz. Skonfiguruj Codex uruchamiany
-w Herdr oraz T3 Code tak, aby do AgentLB wysyłały odpowiedni klucz klienta.
-Akta i inne aplikacje powinny mieć własne klucze.
+W panelu **Konta** otwórz menu **Więcej** na karcie wybranego profilu i kliknij
+**Dostęp do profilu**. Wybierz **Tylko wybrane urządzenia i aplikacje** i zaznacz
+te, które mają korzystać z konta. Ustawienie dotyczy tylko tej karty.
+AgentLB korzysta z istniejących nazw klientów. Jeśli dwa programy są widoczne
+pod tą samą nazwą klienta, mają ten sam dostęp.
 
 AgentLB używa prywatnego konta tylko dla kluczy z listy, także gdy klient wymusza
 konto lub potrzebuje konta zapasowego. Token OAuth zostaje w AgentLB.
 Eksport tokenów prywatnego konta przez API jest wyłączony. Brak pola
-`allowedClients` daje standardowy dostęp do konta, a pusta lista `[]` wyłącza
-je dla wszystkich klientów. Klucz administratora daje uprawnienia do zarządzania
-całą konfiguracją i kluczami, więc nie używaj go w aplikacjach.
+`allowedClients` w konfiguracji daje standardowy dostęp do konta. W trybie
+**Tylko wybrane urządzenia i aplikacje** pusta lista wyłącza dostęp dla wszystkich.
 
 AgentLB oferuje natywną integrację z [T3 Code](https://github.com/pingdotgg/t3code):
 

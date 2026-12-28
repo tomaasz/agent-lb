@@ -14,6 +14,7 @@ import { appendAuditEntry, handleViewerUsersAdmin, isOperatorAllowedPath, pushAu
 import { sanitizeStatusForViewer, sanitizeAgyForViewer } from "./viewer-sanitizer.js";
 import { handleRoutingControl } from "./control-routing.js";
 import { handleBulkAccountControl } from "./control-bulk.js";
+import { handleAccountAccess } from "./control-account-access.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
 import { handleVaultControl } from "./control-vault.js";
@@ -5087,6 +5088,11 @@ export function createProxyServer(
         res.end(
           JSON.stringify({ ok: true, healthCheck: healthChecker.getStatus() }),
         );
+        return;
+      }
+
+      if (normApiPath === "/api/accounts/access" && (req.method === "GET" || req.method === "POST")) {
+        await handleAccountAccess(req, res, { accountManager, config, reload: hooks.reload });
         return;
       }
 

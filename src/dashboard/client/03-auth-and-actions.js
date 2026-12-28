@@ -1,4 +1,5 @@
 /* global I18N:readonly, KEY:readonly, POLL_MS:readonly, accountDetails:readonly, agyData:readonly, agyStartLogin:readonly, agyT:readonly, currentLang:readonly, el:readonly, fmtAgo:readonly, fmtNum:readonly, lastStatus:writable, loadAgyAccounts:readonly, note:readonly, parseTs:readonly, render:readonly, routeModalClosed:readonly, routeModalOpened:readonly, selectTab:readonly, sessionFilters:readonly, setBtnIconLabel:readonly, setSessionPage:readonly, startAgyPolling:readonly, stationCanUseAgylb:readonly, statusDot:readonly, stopAgyPolling:readonly, svgIcon:readonly, switchMainTab:readonly, t:readonly, timer:writable, updateI18nDOM:readonly, workstationSetupCommand:readonly */
+/* exported openAccountAccessModal */
 /* exported registerDashboardHook, emitDashboardHook, lastStatusEtag, lastStatusEpoch, cachedClientKeys, setupStationPolicies, modalStationKey, modalKeyVisible, setModalKeyVisible, setSetupAgylbUserChoice, clearVolatileSecrets, saveCachedKeys, primaryAdminKey, primaryKeyMasked, apiCall, copyToClipboard, openModal, closeModal, dismissModal, registerModalDismissHandler, closeAllModals, doToggleDisabled, doRenameAccount, doRemoveAccount, doProbeAccountQuota, isQuickAccountTestRunning, runQuickAccountTest, doConsumeResetCredit, doExportAccount, doExportRedactedBackup, getSelectedAddProvider, updateAddAccountProviderUI, openAddAccountModal, openEditApiKeyModal, doSaveEditApiKey, doAddApiKey, doAddOAuth, doAddImportPath, doStartOAuth, deviceCodePollTimer, doStartDeviceCode, doCompleteOAuth, selectReloginTab, startReLogin, doStartReloginOAuth, doCompleteReloginOAuth, doSubmitReloginJson, doSubmitReloginImport, collectExpiredReloginAccounts, updateFixAllExpiredButton, startFixAllExpiredQueue, advanceReloginQueue, clearReloginQueue, isReloginQueueAdvancing, getReloginQueueToken, renderClientKeys, doAddClientKey, setCurrentQuickKey, setQuickTab, setQuickTool, updateQuickCmd, copyQuickCmd, setStationRelayPermission, selectSetupTab, updateModalCommands, openWorkstationSetup, doPullSetup, showKeybox, pollGeneration, dashboardAuthed, dashboardRole, applyDashboardRole, loadViewerUsers, poll, checkAuthAndStart */
   var revealedKeys = Object.create(null);
   var dashboardHooks = dashboardHooks || {};
@@ -227,6 +228,7 @@
     'modalAddClientKey',
     'modalBulkConfirm',
     'modalEditApiKey',
+    'modalAccountAccess',
   ];
   var FOCUSABLE_SELECTOR = 'a[href], area[href], button:not([disabled]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), summary, [tabindex]:not([tabindex="-1"]):not([hidden])';
   var openModalStack = [];
@@ -1125,6 +1127,92 @@
         btn.disabled = false;
         note('error', 'Błąd dodawania konta: ' + e.message);
       });
+  }
+
+  var accountAccessMode = document.getElementById('selAccountAccessMode');
+  var accountAccessList = document.getElementById('accountAccessList');
+  var accountAccessChoices = document.getElementById('accountAccessChoices');
+  var accountAccessStatus = document.getElementById('accountAccessStatus');
+  var accountAccessSave = document.getElementById('btnSaveAccountAccess');
+  var accountAccessTarget = null;
+  var accountAccessUrl = '/agent-lb/api/accounts/access';
+
+  function updateAccountAccessChoices() {
+    var restricted = accountAccessMode.value === 'selected';
+    accountAccessChoices.classList.toggle('is-hidden', !restricted);
+    document.getElementById('accountAccessEmpty').classList.toggle(
+      'is-hidden', !restricted || !!accountAccessList.querySelector(':checked')
+    );
+  }
+
+  async function openAccountAccessModal(account, trigger) {
+    if (!accountAccessMode || !account.id) return;
+    var target = { id: account.id };
+    accountAccessTarget = target;
+    document.getElementById('accountAccessName').textContent = account.name;
+    accountAccessMode.value = 'all';
+    accountAccessMode.disabled = true;
+    accountAccessSave.disabled = true;
+    accountAccessList.textContent = '';
+    accountAccessStatus.textContent = t('accountAccessLoading');
+    updateAccountAccessChoices();
+    openModal('modalAccountAccess', trigger);
+
+    var data = await apiCall(accountAccessUrl + '?id=' + encodeURIComponent(account.id))
+      .catch(function () { return null; });
+    if (accountAccessTarget !== target) return;
+    if (!data || !data.ok) {
+      accountAccessStatus.textContent = t('accountAccessError');
+      return;
+    }
+
+    var available = new Set(data.clients);
+    var selected = new Set(data.allowedClients || []);
+    var names = Array.from(new Set([].concat(data.clients, data.allowedClients || []))).sort();
+    names.forEach(function (name) {
+      var label = el('label');
+      var checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = name;
+      checkbox.checked = selected.has(name);
+      label.appendChild(checkbox);
+      label.appendChild(el('span', '', available.has(name) ? name : name + ' (' + t('accountAccessUnavailable') + ')'));
+      accountAccessList.appendChild(label);
+    });
+    if (!names.length) accountAccessList.textContent = t('accountAccessNoChoices');
+    accountAccessMode.value = data.allowedClients === null ? 'all' : 'selected';
+    accountAccessMode.disabled = false;
+    accountAccessSave.disabled = false;
+    accountAccessStatus.textContent = '';
+    updateAccountAccessChoices();
+  }
+
+  if (accountAccessMode) {
+    registerModalDismissHandler('modalAccountAccess', function () { accountAccessTarget = null; });
+    accountAccessMode.addEventListener('change', updateAccountAccessChoices);
+    accountAccessList.addEventListener('change', updateAccountAccessChoices);
+    ['btnCloseAccountAccess', 'btnCancelAccountAccess'].forEach(function (id) {
+      document.getElementById(id).addEventListener('click', function () { dismissModal('modalAccountAccess'); });
+    });
+    accountAccessSave.addEventListener('click', async function () {
+      var account = accountAccessTarget;
+      if (!account || accountAccessSave.disabled) return;
+      accountAccessSave.disabled = true;
+      var selected = accountAccessMode.value === 'all' ? null :
+        Array.from(accountAccessList.querySelectorAll(':checked'), function (checkbox) { return checkbox.value; });
+      var data = await apiCall(accountAccessUrl, 'POST', { id: account.id, allowedClients: selected })
+        .catch(function () { return null; });
+      if (accountAccessTarget !== account) return;
+      accountAccessSave.disabled = false;
+      if (!data || !data.ok) {
+        accountAccessStatus.textContent = t('accountAccessError');
+        return;
+      }
+      accountAccessTarget = null;
+      closeModal('modalAccountAccess');
+      note('ok', t('accountAccessSaved'));
+      poll(true);
+    });
   }
 
   var editingApiAccountTarget = null;

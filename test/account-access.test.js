@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AccountManager } from '../src/account-manager.js';
+import { mergeAccountsForSave } from '../src/account-pairing.js';
 import { validateConfigCandidate } from '../src/config.js';
 import { ProviderModelCatalog } from '../src/provider-models.js';
 import { createProxyServer } from '../src/server.js';
@@ -153,4 +157,37 @@ test('account access validates, reloads and fails closed for an empty list', asy
   await syncAccountsFromDisk({ accounts: [account] }, memory, manager);
   assert.ok(manager.getActiveAccount(null, null, null, null, 'codex'));
   assert.equal(memory.accounts[0].allowedClients, undefined);
+});
+
+test('a stale profile card cannot change a different account with the same name', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'agentlb-profile-access-'));
+  const previous = process.env.AGENT_LB_CONFIG;
+  const configPath = join(dir, 'config.json');
+  process.env.AGENT_LB_CONFIG = configPath;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AGENT_LB_CONFIG;
+    else process.env.AGENT_LB_CONFIG = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const old = { id: 'old', name: 'codex-personal', provider: 'codex', type: 'oauth', accessToken: 'old-test-token' };
+  const replacement = { ...old, id: 'replacement', accessToken: 'new-test-token', allowedClients: ['dev'] };
+  const proxy = { apiKey: 'fixture-admin', clientKeys: [{ name: 'dev', key: 'fixture-dev' }] };
+  const config = { accounts: [old], proxy, autoHealthCheck: { enabled: false } };
+  const disk = { ...config, accounts: [replacement] };
+  await writeFile(configPath, JSON.stringify(disk), { mode: 0o600 });
+  const base = await serve(t, createProxyServer(new AccountManager([old]), config));
+  const res = await fetch(base + '/api/accounts/access', {
+    method: 'POST',
+    headers: { authorization: 'Bearer fixture-admin', 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'old', allowedClients: null }),
+  });
+  assert.equal(res.status, 404);
+  assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), disk);
+
+  const stale = { ...replacement, allowedClients: ['old-client'] };
+  assert.deepEqual(mergeAccountsForSave([stale], [], [replacement])[0].allowedClients, ['dev']);
+  const { allowedClients: omitted, ...unrestricted } = replacement;
+  assert.deepEqual(omitted, ['dev']);
+  assert.equal(mergeAccountsForSave([stale], [], [unrestricted])[0].allowedClients, undefined);
 });

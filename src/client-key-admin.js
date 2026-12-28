@@ -15,12 +15,13 @@ export async function handleClientKeys({
   clientUsage,
 }) {
   const applyKeys = async (updated) => {
-    if (hooks.reload) {
-      await hooks.reload();
+    if (hooks.reloadClientKeys) {
+      await hooks.reloadClientKeys();
       return;
     }
     config.proxy ||= {};
     config.proxy.clientKeys = updated.proxy?.clientKeys;
+    if (hooks.reload) await hooks.reload();
   };
 
   // Client Keys: List (GET /agentlb/api/keys & GET /agentlb/client-keys)

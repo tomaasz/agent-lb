@@ -691,6 +691,7 @@ async function serverCommand() {
   // Expose reload to the proxy's control endpoint (works with or without TUI).
   // Expose reload and probe to the proxy's control endpoint (works with or without TUI).
   hooks.reload = reloadAccounts;
+  hooks.reloadClientKeys = reloadAccounts;
   hooks.probeQuota = () => prober?.probeAll();
   hooks.probeAccount = (acct) => prober?.probeAccount(acct);
   hooks.sessionTitles = sessionTitles;
