@@ -90,10 +90,8 @@ export function doesMuseAccountNeedRenewal(acc, { nowMs = Date.now(), leadMs = D
       verifiedMs = t;
     }
   }
-  const sessionMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
   if (
     Number.isFinite(verifiedMs)
-    && (!Number.isFinite(sessionMs) || verifiedMs >= sessionMs - 5_000)
     && (nowMs - verifiedMs) < Math.max(leadMs, MUSE_COOKIELESS_VM_TTL_MS - leadMs)
   ) {
     return false;

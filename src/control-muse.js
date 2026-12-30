@@ -759,7 +759,7 @@ export function createMuseControlHandler({
         requiresFreshUsage: internal.transport !== 'http-api' && wasTokenLimited,
         connectors: renewOut.connectors || null,
         refreshedSessionBlob: renewOut.sessionBlob,
-        ...(readUsage ? { usageCheck: { result: 'read', automatic: isPeriodic } } : {}),
+        usageCheck: { result: readUsage ? 'read' : 'no_reading', automatic: isPeriodic },
       });
 
       if (renewOut.tokenLimited || renewOut.state === 'token_limited') {

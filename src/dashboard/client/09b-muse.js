@@ -59,8 +59,6 @@ var museFleetModule = (function () {
       if (isFinite(t) && (!isFinite(ms) || t > ms)) ms = t;
     }
     if (!isFinite(ms)) return false;
-    var sessMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
-    if (isFinite(sessMs) && ms < sessMs - 5000) return false;
     return (Date.now() - ms) < 42 * 3600000;
   }
 
