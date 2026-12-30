@@ -1092,21 +1092,37 @@ var museFleetModule = (function () {
             checkingAccounts[acc.name] = true;
             if (lastMuseData) renderMusePayload(lastMuseData);
             apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check', 'POST', {}).then(function (r) {
-              delete checkingAccounts[acc.name];
-              if (r && r.ok) {
-                var pctTxt = r.probe && r.probe.usage && typeof r.probe.usage.weeklyUsedPct === 'number'
-                  ? ('limit ' + r.probe.usage.weeklyUsedPct + '%')
-                  : (r.probe && r.probe.state ? r.probe.state : 'OK');
-                var gdTxt = r.probe && r.probe.googleDriveConnected === true
-                  ? ', Google Drive OK'
-                  : (r.probe && r.probe.googleDriveConnected === false ? ', brak Google Drive' : '');
-                notifyMuse(acc.name + ': ' + pctTxt + gdTxt);
-                loadMuseFleet();
-              } else {
+              if (!r || !r.ok) {
+                delete checkingAccounts[acc.name];
                 var errTxt = (r && r.error === 'muse_bridge_busy') ? t('museBridgeBusyErr') : (acc.name + ': ' + ((r && r.error) || 'check failed'));
                 notifyMuse(errTxt, true);
                 loadMuseFleet();
+                return null;
               }
+              var pctTxt = r.probe && r.probe.usage && typeof r.probe.usage.weeklyUsedPct === 'number'
+                ? ('limit ' + r.probe.usage.weeklyUsedPct + '%')
+                : (r.probe && r.probe.state ? r.probe.state : 'OK');
+              if (r.probe && r.probe.googleDriveConnected === true) {
+                return apiCall('/agent-lb/api/muse/accounts/' + encodeURIComponent(acc.name) + '/check-drive', 'POST', {})
+                  .catch(function () { return null; })
+                  .then(function (dr) {
+                    delete checkingAccounts[acc.name];
+                    var gdEmail = dr && dr.ok && dr.driveCheck && dr.driveCheck.connected === true && dr.driveCheck.email
+                      ? dr.driveCheck.email
+                      : null;
+                    var gdDisconnected = Boolean(dr && dr.ok && dr.driveCheck && dr.driveCheck.connected === false);
+                    var gdTxt = gdEmail
+                      ? (', GD: ' + gdEmail)
+                      : (gdDisconnected ? ', brak Google Drive' : ', Google Drive OK');
+                    notifyMuse(acc.name + ': ' + pctTxt + gdTxt);
+                    loadMuseFleet();
+                  });
+              }
+              delete checkingAccounts[acc.name];
+              var gdTxtFallback = (r.probe && r.probe.googleDriveConnected === false) ? ', brak Google Drive' : '';
+              notifyMuse(acc.name + ': ' + pctTxt + gdTxtFallback);
+              loadMuseFleet();
+              return null;
             }).catch(function () {
               delete checkingAccounts[acc.name];
               if (lastMuseData) renderMusePayload(lastMuseData);
