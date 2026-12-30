@@ -69,14 +69,27 @@ export function doesMuseAccountNeedRenewal(acc, { nowMs = Date.now(), leadMs = D
     return (vmMs - nowMs) <= leadMs;
   }
   // Meta's newer `/api/hatch/token` rollout returns 200 OK without always setting a `hatch_vml`
-  // cookie. When an account was verified live by Playwright (`connectorsCheckedAt` / `lastUsageCheck`
-  // at or after `sessionUpdatedAt`) within `48h - leadMs` (42h) and is not `login_required`,
-  // treat it as fresh rather than re-triggering OTP every sweep.
-  const liveProbeIso = acc.connectorsCheckedAt
-    || ((acc.lastUsageCheck?.result === 'read' || acc.lastUsageCheck?.result === 'no_reading')
+  // cookie, and subsequent successful `/send` calls bump `sessionUpdatedAt` alongside
+  // `lastReplyAt` / `lastActivityAt` without updating `connectorsCheckedAt`. Take the latest
+  // live VM execution proof (`connectorsCheckedAt`, `lastUsageCheck`, or healthy `lastReplyAt`/`lastActivityAt`).
+  const candidateIsos = [
+    acc.connectorsCheckedAt,
+    (acc.lastUsageCheck?.result === 'read' || acc.lastUsageCheck?.result === 'no_reading')
       ? acc.lastUsageCheck.at
-      : null);
-  const verifiedMs = liveProbeIso ? Date.parse(liveProbeIso) : NaN;
+      : null,
+    !acc.lastError ? acc.lastReplyAt : null,
+    (!acc.lastError && (acc.state === 'healthy' || acc.state === 'awaiting_approval'))
+      ? acc.lastActivityAt
+      : null,
+  ];
+  let verifiedMs = NaN;
+  for (const iso of candidateIsos) {
+    if (!iso) continue;
+    const t = Date.parse(iso);
+    if (Number.isFinite(t) && (!Number.isFinite(verifiedMs) || t > verifiedMs)) {
+      verifiedMs = t;
+    }
+  }
   const sessionMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
   if (
     Number.isFinite(verifiedMs)

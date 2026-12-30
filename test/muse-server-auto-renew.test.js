@@ -597,6 +597,25 @@ test('Server-side Muse auto-renewal: direct relay proxy wiring, fast-probe recov
     );
     assert.equal(
       doesMuseAccountNeedRenewal({
+        name: 'muse-16',
+        email: 'sixteen@wapium.com',
+        hasPassword: true,
+        enabled: true,
+        hasSession: true,
+        state: 'healthy',
+        vmAuthExpiresAt: null,
+        vmAuthExpiringSoon: true,
+        connectorsCheckedAt: new Date(nowMs - 1800_000).toISOString(),
+        sessionUpdatedAt: new Date(nowMs - 60_000).toISOString(),
+        lastActivityAt: new Date(nowMs - 60_000).toISOString(),
+        lastReplyAt: new Date(nowMs - 60_000).toISOString(),
+        lastError: null,
+      }, { nowMs }),
+      false,
+      'cookieless session whose sessionUpdatedAt was bumped by a subsequent healthy /send must stay fresh',
+    );
+    assert.equal(
+      doesMuseAccountNeedRenewal({
         name: 'muse-6',
         email: 'six@wapium.com',
         hasPassword: true,

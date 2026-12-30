@@ -42,14 +42,24 @@ var museFleetModule = (function () {
 
   function hasFreshCookielessVmCheck(acc) {
     if (!acc || acc.vmAuthExpiresAt || acc.state === 'login_required') return false;
-    var probeIso = acc.connectorsCheckedAt
-      || (acc.lastUsageCheck && (acc.lastUsageCheck.result === 'read' || acc.lastUsageCheck.result === 'no_reading')
+    var candidates = [
+      acc.connectorsCheckedAt,
+      acc.lastUsageCheck && (acc.lastUsageCheck.result === 'read' || acc.lastUsageCheck.result === 'no_reading')
         ? acc.lastUsageCheck.at
-        : null);
-    if (!probeIso) return false;
-    var ms = Date.parse(probeIso);
-    var sessMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
+        : null,
+      !acc.lastError ? acc.lastReplyAt : null,
+      (!acc.lastError && (acc.state === 'healthy' || acc.state === 'awaiting_approval'))
+        ? acc.lastActivityAt
+        : null,
+    ];
+    var ms = NaN;
+    for (var i = 0; i < candidates.length; i += 1) {
+      if (!candidates[i]) continue;
+      var t = Date.parse(candidates[i]);
+      if (isFinite(t) && (!isFinite(ms) || t > ms)) ms = t;
+    }
     if (!isFinite(ms)) return false;
+    var sessMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
     if (isFinite(sessMs) && ms < sessMs - 5000) return false;
     return (Date.now() - ms) < 42 * 3600000;
   }
