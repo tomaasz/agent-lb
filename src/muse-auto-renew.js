@@ -6,6 +6,7 @@ const TMAIL_AUTO_OTP_DOMAINS = new Set(['wapium.com', 'tmailgo.com', 'tmail.pk']
 const TUAN89_AUTO_OTP_DOMAINS = new Set(['tuan89.site', 'shoptoolgiare.com']);
 
 export const DEFAULT_MUSE_RENEW_LEAD_MS = 6 * 3_600_000; // 6 hours before 48h `hatch_vml` expiry
+export const MUSE_COOKIELESS_VM_TTL_MS = 48 * 3_600_000; // 48 hours for cookieless `/api/hatch/token 200` sessions
 export const MUSE_RENEW_RETRY_COOLDOWN_MS = 30 * 60_000; // 30 minutes after transient failure
 export const MUSE_RENEW_HUMAN_GATE_COOLDOWN_MS = 6 * 3_600_000; // 6 hours after human gate / bad mailbox auth
 
@@ -60,12 +61,31 @@ export function isMuseAccountAutoRenewable(acc) {
  */
 export function doesMuseAccountNeedRenewal(acc, { nowMs = Date.now(), leadMs = DEFAULT_MUSE_RENEW_LEAD_MS } = {}) {
   if (!isMuseAccountAutoRenewable(acc)) return false;
-  if (acc.state === 'login_required' || !acc.hasSession || acc.vmAuthExpiringSoon === true) {
+  if (acc.state === 'login_required' || !acc.hasSession) {
     return true;
   }
   const vmMs = acc.vmAuthExpiresAt ? Date.parse(acc.vmAuthExpiresAt) : NaN;
-  if (!Number.isFinite(vmMs)) return true;
-  return (vmMs - nowMs) <= leadMs;
+  if (Number.isFinite(vmMs)) {
+    return (vmMs - nowMs) <= leadMs;
+  }
+  // Meta's newer `/api/hatch/token` rollout returns 200 OK without always setting a `hatch_vml`
+  // cookie. When an account was verified live by Playwright (`connectorsCheckedAt` / `lastUsageCheck`
+  // at or after `sessionUpdatedAt`) within `48h - leadMs` (42h) and is not `login_required`,
+  // treat it as fresh rather than re-triggering OTP every sweep.
+  const liveProbeIso = acc.connectorsCheckedAt
+    || ((acc.lastUsageCheck?.result === 'read' || acc.lastUsageCheck?.result === 'no_reading')
+      ? acc.lastUsageCheck.at
+      : null);
+  const verifiedMs = liveProbeIso ? Date.parse(liveProbeIso) : NaN;
+  const sessionMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
+  if (
+    Number.isFinite(verifiedMs)
+    && (!Number.isFinite(sessionMs) || verifiedMs >= sessionMs - 5_000)
+    && (nowMs - verifiedMs) < Math.max(leadMs, MUSE_COOKIELESS_VM_TTL_MS - leadMs)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**

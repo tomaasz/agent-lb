@@ -573,12 +573,44 @@ test('Server-side Muse auto-renewal: direct relay proxy wiring, fast-probe recov
     }
     assert.equal(store.getPublic('muse-4').state, 'healthy');
 
-    // Verify helper cooldown policy values
+    // Verify helper cooldown policy values & cookieless `/api/hatch/token 200` 42h freshness window
     assert.equal(getMuseRenewCooldownMs('otp_timeout'), MUSE_RENEW_RETRY_COOLDOWN_MS);
     assert.equal(getMuseRenewCooldownMs('human_gate'), MUSE_RENEW_HUMAN_GATE_COOLDOWN_MS);
     assert.equal(resolveMuseAutoOtpProvider('a@wapium.com'), 'tmail');
     assert.equal(doesMuseAccountNeedRenewal(store.getPublic('muse-4'), { nowMs }), false);
     assert.equal(selectMuseAutoRenewTargets(store.listPublic(), { nowMs }).length, 0);
+    assert.equal(
+      doesMuseAccountNeedRenewal({
+        name: 'muse-6',
+        email: 'six@wapium.com',
+        hasPassword: true,
+        enabled: true,
+        hasSession: true,
+        state: 'healthy',
+        vmAuthExpiresAt: null,
+        vmAuthExpiringSoon: true,
+        sessionUpdatedAt: new Date(nowMs - 3600_000).toISOString(),
+        connectorsCheckedAt: new Date(nowMs - 3600_000).toISOString(),
+      }, { nowMs }),
+      false,
+      'recently verified healthy cookieless session should not re-trigger OTP within 42h',
+    );
+    assert.equal(
+      doesMuseAccountNeedRenewal({
+        name: 'muse-6',
+        email: 'six@wapium.com',
+        hasPassword: true,
+        enabled: true,
+        hasSession: true,
+        state: 'healthy',
+        vmAuthExpiresAt: null,
+        vmAuthExpiringSoon: true,
+        sessionUpdatedAt: new Date(nowMs - 43 * 3600_000).toISOString(),
+        connectorsCheckedAt: new Date(nowMs - 43 * 3600_000).toISOString(),
+      }, { nowMs }),
+      true,
+      'cookieless session older than 42h should proactively renew before 48h expiry',
+    );
   } finally {
     await new Promise((r) => bridgeSrv.close(r));
     fs.rmSync(dir, { recursive: true, force: true });

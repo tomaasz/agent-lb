@@ -40,6 +40,20 @@ var museFleetModule = (function () {
     return 0;
   }
 
+  function hasFreshCookielessVmCheck(acc) {
+    if (!acc || acc.vmAuthExpiresAt || acc.state === 'login_required') return false;
+    var probeIso = acc.connectorsCheckedAt
+      || (acc.lastUsageCheck && (acc.lastUsageCheck.result === 'read' || acc.lastUsageCheck.result === 'no_reading')
+        ? acc.lastUsageCheck.at
+        : null);
+    if (!probeIso) return false;
+    var ms = Date.parse(probeIso);
+    var sessMs = acc.sessionUpdatedAt ? Date.parse(acc.sessionUpdatedAt) : 0;
+    if (!isFinite(ms)) return false;
+    if (isFinite(sessMs) && ms < sessMs - 5000) return false;
+    return (Date.now() - ms) < 42 * 3600000;
+  }
+
   function countMuseRenewCandidates(data) {
     if (!data || !Array.isArray(data.accounts)) return 0;
     var n = 0;
@@ -52,7 +66,8 @@ var museFleetModule = (function () {
       var isTmail = /@(?:wapium\.com|tmailgo\.com|tmail\.pk)$/.test(em);
       if (!isTuan89 && !isTmail) continue;
       if (!isTuan89 && !a.hasPassword) continue;
-      if (a.state === 'login_required' || !a.hasSession || a.vmAuthExpiringSoon) {
+      var vmDue = Boolean(a.vmAuthExpiringSoon && !hasFreshCookielessVmCheck(a));
+      if (a.state === 'login_required' || !a.hasSession || vmDue) {
         n += 1;
       }
     }
@@ -732,7 +747,7 @@ var museFleetModule = (function () {
             } else {
               card.appendChild(el('div', 'col-hint muse-meta-secondary muse-vm-auth-status', t('museVmAuthValidUntil').replace('{at}', vmTs)));
             }
-          } else if (acc.vmAuthExpiringSoon === true && acc.state !== 'login_required') {
+          } else if (acc.vmAuthExpiringSoon === true && acc.state !== 'login_required' && !hasFreshCookielessVmCheck(acc)) {
             card.appendChild(el('div', 'col-hint muse-vm-auth-problem muse-vm-auth-status', t('museVmAuthMissing')));
           }
         }

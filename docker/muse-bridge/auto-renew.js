@@ -591,6 +591,7 @@ export async function executePlaywrightMuseAutoRenew({
   let hasVml = false;
   let reloadedForColdVm = false;
   let lastConsentClickAt = 0;
+  let hatchOkTicks = 0;
 
   for (let tick = 0; tick < 42; tick += 1) {
     if (remainingMs() <= 0) break;
@@ -606,6 +607,12 @@ export async function executePlaywrightMuseAutoRenew({
     hasSess = hasMuseCookie(finalBlob.cookies, 'hatch_sess');
     hasVml = hasMuseCookie(finalBlob.cookies, 'hatch_vml');
     if (hasSess && hasVml) break;
+    if (hasSess && hatchTokenStatus !== null && hatchTokenStatus >= 200 && hatchTokenStatus < 300) {
+      hatchOkTicks += 1;
+      // Allow 2 ticks (~3s) after `/api/hatch/token` 200 for any trailing Set-Cookie, then accept
+      // cookieless Gateway VM sessions (`hatch=200` without legacy `hatch_vml` cookie).
+      if (hatchOkTicks >= 2) break;
+    }
 
     // Handle intermediate Meta OIDC / post-OTP consent button ("Continue as ...", "Continue", "Allow")
     const curUrl = String(page.url() || '');
@@ -655,10 +662,11 @@ export async function executePlaywrightMuseAutoRenew({
     diagSuffix = `:otp=${confirmOtpStatus ?? 'none'}:hatch=${hatchTokenStatus ?? 'none'}`;
   }
 
+  const hatchTokenOk = hatchTokenStatus !== null && hatchTokenStatus >= 200 && hatchTokenStatus < 300;
   if (!hasSess) {
     return { ok: false, state: 'login_required', error: 'muse_session_not_established', detail: `missing_hatch_sess${diagSuffix}` };
   }
-  if (!hasVml) {
+  if (!hasVml && !hatchTokenOk) {
     return { ok: false, state: 'error', error: 'missing_vm_auth_cookie', detail: `missing_hatch_vml${diagSuffix}` };
   }
 
