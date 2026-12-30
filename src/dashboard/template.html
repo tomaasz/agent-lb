@@ -627,6 +627,17 @@
           </div>
         </div>
 
+        <section class="card client-groups-card mt-3" id="clientGroupsSection">
+          <div class="sec-head mb-2">
+            <div>
+              <h3 data-i18n="clientGroupsHeading">Grupy urządzeń i dostęp zbiorczy</h3>
+              <p class="col-hint" data-i18n="clientGroupsDesc">Grupuj stacje robocze i aplikacje, aby jednym kliknięciem ustawiać dostęp do wielu profili naraz.</p>
+            </div>
+            <button class="btn btn-sm btn-accent" id="btnAddClientGroup" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="btnAddClientGroup">Nowa grupa</span></button>
+          </div>
+          <div id="clientGroupsList" class="client-groups-grid"></div>
+        </section>
+
         <section class="card viewer-users-card mt-3" id="viewerUsersSection">
           <div class="sec-head mb-2">
             <div>
@@ -2251,14 +2262,25 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
           </div>
         </fieldset>
         <section id="accountAccessChoices" class="account-access-choices is-hidden" aria-labelledby="accountAccessChoicesLabel">
-          <div class="account-access-section-head">
-            <h3 id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</h3>
-            <p id="accountAccessCount" class="account-access-count" role="status"></p>
-          </div>
           <p id="accountAccessEmpty" class="account-access-warning is-hidden">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-alert"></use></svg>
             <span data-i18n="accountAccessEmpty">Bez zaznaczonych pozycji nikt nie będzie mógł użyć tego profilu.</span>
           </p>
+          <div id="accountAccessGroupsSection" class="account-access-groups-box">
+            <div class="account-access-section-head">
+              <div class="account-access-groups-title">
+                <h3 id="accountAccessGroupsLabel" data-i18n="accountAccessGroupsHeading">Grupy urządzeń</h3>
+                <span id="accountAccessGroupsSummary" class="account-access-count"></span>
+              </div>
+              <button id="btnManageAccountAccessGroups" class="btn btn-xs" type="button"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"></use></svg><span class="btn-label" data-i18n="accountAccessManageGroups">Nowa grupa</span></button>
+            </div>
+            <div id="accountAccessGroupsList" class="account-access-groups-grid" role="group" aria-labelledby="accountAccessGroupsLabel"></div>
+            <p id="accountAccessGroupsEmpty" class="account-access-groups-empty is-hidden" data-i18n="accountAccessGroupsEmpty">Brak zdefiniowanych grup. Utwórz grupę, aby nadawać dostęp wielu urządzeniom naraz.</p>
+          </div>
+          <div class="account-access-section-head">
+            <h3 id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</h3>
+            <p id="accountAccessCount" class="account-access-count" role="status"></p>
+          </div>
           <search class="account-access-toolbar">
             <div class="account-access-tools">
               <div class="account-access-search">
@@ -2268,6 +2290,12 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
                   <input id="inAccountAccessSearch" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="Filtruj po nazwie urządzenia lub aplikacji…" data-i18n-placeholder="accountAccessSearchPlaceholder">
                   <button id="btnAccountAccessSearchClear" class="btn btn-xs btn-icon account-access-search-clear is-hidden" type="button" aria-label="Wyczyść wyszukiwanie" data-i18n-aria-label="accountAccessSearchClear"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
                 </div>
+              </div>
+              <div id="accountAccessGroupFilterWrap" class="account-access-group-filter is-hidden">
+                <label for="selAccountAccessGroupFilter" data-i18n="accountAccessGroupFilter">Grupa</label>
+                <select id="selAccountAccessGroupFilter">
+                  <option value="all" data-i18n="accountAccessGroupFilterAll">Wszystkie grupy</option>
+                </select>
               </div>
               <div class="account-access-sort">
                 <label for="selAccountAccessSort" data-i18n="accountAccessSort">Sortowanie</label>
@@ -2304,6 +2332,80 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
         <div class="account-access-actions">
           <button class="btn btn-sm" id="btnCancelAccountAccess" type="button" data-i18n="accountAccessCancel">Zamknij bez zmian</button>
           <button class="btn btn-sm btn-accent" id="btnSaveAccountAccess" type="button" data-i18n="btnSaveEditApiKey" disabled>Zapisz zmiany</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CLIENT GROUP & BULK PROFILE ACCESS -->
+  <div id="modalClientGroup" class="modal-backdrop is-hidden">
+    <div class="modal-box account-access-modal client-group-modal" role="dialog" aria-modal="true" aria-labelledby="modalClientGroupTitle" tabindex="-1">
+      <div class="modal-head account-access-head">
+        <div class="account-access-icon" aria-hidden="true"><svg class="ico"><use href="#ico-grid"></use></svg></div>
+        <div class="account-access-heading">
+          <h2 class="modal-title" id="modalClientGroupTitle" data-i18n="clientGroupModalCreateTitle">Nowa grupa urządzeń</h2>
+          <p id="clientGroupSubtitle" class="client-group-subtitle"></p>
+        </div>
+        <button class="btn btn-sm modal-close" id="btnCloseClientGroup" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+      </div>
+      <div class="form-grid account-access-body">
+        <div class="client-group-name-field">
+          <label for="inClientGroupName" data-i18n="clientGroupNameLabel">Nazwa grupy</label>
+          <input id="inClientGroupName" type="text" maxlength="80" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="np. Serwery, Moje laptopy, Boty" data-i18n-placeholder="clientGroupNamePlaceholder">
+        </div>
+        <section class="client-group-section" aria-labelledby="clientGroupMembersLabel">
+          <div class="account-access-section-head">
+            <h3 id="clientGroupMembersLabel" data-i18n="clientGroupMembersHeading">Urządzenia i aplikacje w grupie</h3>
+            <p id="clientGroupMembersCount" class="account-access-count" role="status"></p>
+          </div>
+          <search class="client-group-search-row">
+            <div class="account-access-search-wrap client-group-search-input-wrap">
+              <svg class="ico ico-sm account-access-search-ico" aria-hidden="true"><use href="#ico-search"></use></svg>
+              <input id="inClientGroupClientSearch" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-label="Szukaj urządzenia" data-i18n-aria-label="clientGroupMembersSearch" placeholder="Filtruj urządzenia po nazwie…" data-i18n-placeholder="clientGroupMembersSearchPlaceholder">
+            </div>
+            <div class="account-access-bulk-actions">
+              <button id="btnClientGroupSelectClients" class="btn btn-xs" type="button" data-i18n="accountAccessSelectVisible" disabled>Zaznacz widoczne</button>
+              <button id="btnClientGroupClearClients" class="btn btn-xs" type="button" data-i18n="accountAccessClearVisible" disabled>Odznacz widoczne</button>
+            </div>
+          </search>
+          <div class="client-group-list-box">
+            <div id="clientGroupClientsList" class="client-group-list" role="group" aria-labelledby="clientGroupMembersLabel"></div>
+            <p id="clientGroupClientsEmpty" class="account-access-no-results is-hidden"></p>
+          </div>
+        </section>
+        <section class="client-group-section" aria-labelledby="clientGroupAccountsLabel">
+          <div class="account-access-section-head">
+            <h3 id="clientGroupAccountsLabel" data-i18n="clientGroupAccountsHeading">Dostęp tej grupy do profili</h3>
+            <p id="clientGroupAccountsCount" class="account-access-count" role="status"></p>
+          </div>
+          <p class="client-group-hint" data-i18n="clientGroupAccountsHint">Zaznaczenie profilu otwartego dla wszystkich („Wszystkie”) ograniczy go do tej grupy. Odznaczenie ostatniej grupy zablokuje profil (nie otworzy go dla wszystkich).</p>
+          <search class="client-group-search-row">
+            <div class="account-access-search-wrap client-group-search-input-wrap">
+              <svg class="ico ico-sm account-access-search-ico" aria-hidden="true"><use href="#ico-search"></use></svg>
+              <input id="inClientGroupAccountSearch" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-label="Szukaj profilu" data-i18n-aria-label="clientGroupAccountsSearch" placeholder="Filtruj profile po nazwie…" data-i18n-placeholder="clientGroupAccountsSearchPlaceholder">
+            </div>
+            <select id="selClientGroupProviderFilter" class="client-group-provider-select" aria-label="Dostawca" data-i18n-aria-label="clientGroupAccountsProvider">
+              <option value="all" data-i18n="clientGroupAccountsProviderAll">Wszyscy</option>
+              <option value="anthropic">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="grok">Grok</option>
+            </select>
+            <div class="account-access-bulk-actions">
+              <button id="btnClientGroupSelectAccounts" class="btn btn-xs" type="button" data-i18n="accountAccessSelectVisible" disabled>Zaznacz widoczne</button>
+              <button id="btnClientGroupClearAccounts" class="btn btn-xs" type="button" data-i18n="accountAccessClearVisible" disabled>Odznacz widoczne</button>
+            </div>
+          </search>
+          <div class="client-group-list-box">
+            <div id="clientGroupAccountsList" class="client-group-list" role="group" aria-labelledby="clientGroupAccountsLabel"></div>
+            <p id="clientGroupAccountsEmpty" class="account-access-no-results is-hidden"></p>
+          </div>
+        </section>
+      </div>
+      <div class="v23-modal-actions account-access-footer">
+        <div id="clientGroupStatus" class="account-access-status" role="status"></div>
+        <div class="account-access-actions">
+          <button class="btn btn-sm" id="btnCancelClientGroup" type="button" data-i18n="accountAccessCancel">Zamknij bez zmian</button>
+          <button class="btn btn-sm btn-accent" id="btnSaveClientGroup" type="button" data-i18n="clientGroupSaveBtn" disabled>Zapisz grupę</button>
         </div>
       </div>
     </div>

@@ -281,6 +281,9 @@ async function startSmokeHarness(t, chromeBin) {
         { name: "Żółw-2", key: "smoke-client-two", role: "client" },
         { name: "Żółw-10", key: "smoke-client-ten", role: "client" },
       ],
+      clientGroups: [
+        { name: "Serwery", clients: ["Żółw-2"] },
+      ],
     },
   };
 
@@ -486,16 +489,39 @@ test("dashboard-browser-smoke: all 5 DASH-04 real-browser E2E flows pass against
     assert.deepEqual(await visibleNames(), []);
     assert.equal(await page.evaluate("document.getElementById('accountAccessNoResults').classList.contains('is-hidden')"), false);
     assert.equal(await page.evaluate("document.getElementById('accountAccessEmpty').classList.contains('is-hidden')"), true);
+    // Select live group 'Serwery' and verify it persists alongside hidden direct selections
+    await page.click('#accountAccessGroupsList input[value="Serwery"]');
+    await page.click('#btnAccountAccessSearchClear');
+    await page.click(chip('all'));
+    assert.equal(await page.evaluate("document.querySelector('#accountAccessList .account-access-via-badge:not(.is-hidden)') !== null"), true);
+    await page.fill('#selAccountAccessGroupFilter', 'group:Serwery');
+    assert.deepEqual(await visibleNames(), ['Żółw-2']);
     await page.click('#btnSaveAccountAccess');
     await page.waitFor(`document.querySelector('${modal}').classList.contains('is-hidden')`);
 
     const after = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
     assert.deepEqual(after.accounts[0].allowedClients, ["smoke-station", "retired-station"]);
+    assert.deepEqual(after.accounts[0].allowedClientGroups, ["Serwery"]);
     assert.deepEqual(after.proxy.clientKeys, before.proxy.clientKeys);
     assert.equal(after.accounts[0].accessToken, before.accounts[0].accessToken);
     assert.equal((await fetch(`${base}/api/accounts/access?id=codex-profile`, {
       headers: { authorization: `Bearer ${STATION_KEY}` },
     })).status, 403);
+
+    // Two-way direction: create a group in Workstations tab and assign codex-profile to it
+    await page.click('#tabBtnWorkstations');
+    await page.waitFor("document.querySelector('#clientGroupsList .client-group-card') !== null");
+    await page.click('#btnAddClientGroup');
+    await page.waitFor("!document.getElementById('btnSaveClientGroup').disabled");
+    await page.fill('#inClientGroupName', 'Laptopy');
+    await page.click('#clientGroupClientsList input[value="Żółw-10"]');
+    await page.click('#clientGroupAccountsList input[value="codex-profile"]');
+    await page.click('#btnSaveClientGroup');
+    await page.waitFor("document.getElementById('modalClientGroup').classList.contains('is-hidden')");
+    await page.waitFor("document.getElementById('clientGroupsList').textContent.includes('Laptopy')");
+    const afterGroup = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
+    assert.ok(afterGroup.proxy.clientGroups.some(g => g.name === 'Laptopy' && g.clients.includes('Żółw-10')));
+    assert.deepEqual(afterGroup.accounts[0].allowedClientGroups, ["Serwery", "Laptopy"]);
     await assertCleanBrowserSecurityState(page, "profile access");
   });
 

@@ -229,6 +229,7 @@
     'modalBulkConfirm',
     'modalEditApiKey',
     'modalAccountAccess',
+    'modalClientGroup',
   ];
   var FOCUSABLE_SELECTOR = 'a[href], area[href], button:not([disabled]):not([hidden]), input:not([disabled]):not([type="hidden"]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), summary, [tabindex]:not([tabindex="-1"]):not([hidden])';
   var openModalStack = [];
@@ -1132,6 +1133,12 @@
   var accountAccessModeField = document.getElementById('accountAccessModeField');
   var accountAccessModeAll = document.getElementById('radAccountAccessAll');
   var accountAccessModeSelected = document.getElementById('radAccountAccessSelected');
+  var accountAccessGroupsList = document.getElementById('accountAccessGroupsList');
+  var accountAccessGroupsEmpty = document.getElementById('accountAccessGroupsEmpty');
+  var accountAccessGroupsSummary = document.getElementById('accountAccessGroupsSummary');
+  var accountAccessManageGroups = document.getElementById('btnManageAccountAccessGroups');
+  var accountAccessGroupFilterWrap = document.getElementById('accountAccessGroupFilterWrap');
+  var accountAccessGroupFilter = document.getElementById('selAccountAccessGroupFilter');
   var accountAccessList = document.getElementById('accountAccessList');
   var accountAccessChoices = document.getElementById('accountAccessChoices');
   var accountAccessStatus = document.getElementById('accountAccessStatus');
@@ -1149,8 +1156,10 @@
   var accountAccessBusy = false;
   var accountAccessStatusKey = null;
   var accountAccessRows = [];
+  var accountAccessGroupRows = [];
   var accountAccessTarget = null;
   var accountAccessUrl = '/agent-lb/api/accounts/access';
+  var clientGroupsUrl = '/agent-lb/api/client-groups';
 
   function setAccountAccessStatus(key, isError) {
     accountAccessStatusKey = key || null;
@@ -1187,6 +1196,7 @@
   function setAccountAccessModeDisabled(disabled) {
     if (accountAccessModeAll) accountAccessModeAll.disabled = disabled;
     if (accountAccessModeSelected) accountAccessModeSelected.disabled = disabled;
+    if (accountAccessManageGroups) accountAccessManageGroups.disabled = disabled;
   }
 
   function setAccountAccessFilter(filterValue) {
@@ -1201,6 +1211,28 @@
 
   function foldAccountAccessName(name) {
     return name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
+  }
+
+  function populateAccountAccessGroupFilter(groups, previousValue) {
+    if (!accountAccessGroupFilter || !accountAccessGroupFilterWrap) return;
+    var list = Array.isArray(groups) ? groups : [];
+    accountAccessGroupFilterWrap.classList.toggle('is-hidden', list.length === 0);
+    accountAccessGroupFilter.textContent = '';
+    var optAll = el('option', '', t('accountAccessGroupFilterAll'));
+    optAll.value = 'all';
+    optAll.setAttribute('data-i18n', 'accountAccessGroupFilterAll');
+    accountAccessGroupFilter.appendChild(optAll);
+    list.forEach(function (group) {
+      var opt = el('option', '', group.name + ' (' + group.clients.length + ')');
+      opt.value = 'group:' + group.name;
+      accountAccessGroupFilter.appendChild(opt);
+    });
+    var optNone = el('option', '', t('accountAccessGroupFilterNone'));
+    optNone.value = 'none';
+    optNone.setAttribute('data-i18n', 'accountAccessGroupFilterNone');
+    accountAccessGroupFilter.appendChild(optNone);
+    var keep = previousValue && Array.from(accountAccessGroupFilter.options).some(function (o) { return o.value === previousValue; });
+    accountAccessGroupFilter.value = keep ? previousValue : 'all';
   }
 
   function sortAccountAccessRows(announce) {
@@ -1241,14 +1273,42 @@
     accountAccessChoices.classList.toggle('is-hidden', !restricted);
     if (!restricted) return;
 
+    var selectedGroups = 0;
+    var activeGroupMembers = Object.create(null);
+    accountAccessGroupRows.forEach(function (gEntry) {
+      var gChecked = gEntry.checkbox.checked;
+      gEntry.row.classList.toggle('is-selected', gChecked);
+      if (gChecked) {
+        selectedGroups++;
+        gEntry.clients.forEach(function (clientName) {
+          if (!activeGroupMembers[clientName]) activeGroupMembers[clientName] = [];
+          activeGroupMembers[clientName].push(gEntry.name);
+        });
+      }
+    });
+    if (accountAccessGroupsSummary) {
+      accountAccessGroupsSummary.textContent = accountAccessGroupRows.length
+        ? t('accountAccessGroupsCount', { selected: selectedGroups, total: accountAccessGroupRows.length })
+        : '';
+    }
+    if (accountAccessGroupsEmpty) {
+      accountAccessGroupsEmpty.classList.toggle('is-hidden', accountAccessGroupRows.length > 0);
+    }
+
     var rawQuery = accountAccessSearch.value;
     var query = foldAccountAccessName(rawQuery.trim());
     if (accountAccessSearchClear) accountAccessSearchClear.classList.toggle('is-hidden', !rawQuery);
+    var groupFilter = accountAccessGroupFilter && !accountAccessGroupFilterWrap.classList.contains('is-hidden')
+      ? accountAccessGroupFilter.value
+      : 'all';
     var total = accountAccessRows.length;
     var selected = 0;
+    var effectiveCount = 0;
     var unavailableCount = 0;
     accountAccessRows.forEach(function (entry) {
+      var viaGroups = activeGroupMembers[entry.name] || [];
       if (entry.checkbox.checked) selected++;
+      if (entry.checkbox.checked || viaGroups.length > 0) effectiveCount++;
       if (entry.unavailable) unavailableCount++;
     });
     var unselected = total - selected;
@@ -1278,8 +1338,25 @@
     var activeFilterChip = accountAccessFilterGroup ? accountAccessFilterGroup.querySelector('.account-access-chip.active') : null;
     accountAccessRows.forEach(function (entry) {
       var checked = entry.checkbox.checked;
+      var viaGroups = activeGroupMembers[entry.name] || [];
       entry.row.classList.toggle('is-selected', checked);
-      var show = entry.searchName.includes(query) && (
+      if (entry.viaBadge) {
+        entry.viaBadge.classList.toggle('is-hidden', viaGroups.length === 0);
+        if (viaGroups.length > 0) {
+          entry.viaBadge.textContent = t('accountAccessViaGroup', { groups: viaGroups.join(', ') });
+        }
+      }
+      if (entry.groupTagBadge) {
+        var inactiveGroups = entry.groups.filter(function (gName) { return viaGroups.indexOf(gName) === -1; });
+        entry.groupTagBadge.classList.toggle('is-hidden', inactiveGroups.length === 0);
+        if (inactiveGroups.length > 0) {
+          entry.groupTagBadge.textContent = inactiveGroups.join(', ');
+        }
+      }
+      var matchesGroupFilter = groupFilter === 'all' ||
+        (groupFilter === 'none' && entry.groups.length === 0) ||
+        (groupFilter.indexOf('group:') === 0 && entry.groups.indexOf(groupFilter.slice(6)) !== -1);
+      var show = matchesGroupFilter && entry.searchText.includes(query) && (
         filter === 'all' ||
         (filter === 'selected' && checked) ||
         (filter === 'unselected' && !checked) ||
@@ -1297,21 +1374,149 @@
     });
 
     var count = document.getElementById('accountAccessCount');
-    var summary = t('accountAccessCount', { visible: visible, total: total, selected: selected });
+    var summary = selectedGroups > 0
+      ? t('accountAccessCountWithGroups', { visible: visible, total: total, groups: selectedGroups, selected: selected, effective: effectiveCount })
+      : t('accountAccessCount', { visible: visible, total: total, selected: selected });
     if (count.textContent !== summary) count.textContent = summary;
     var empty = document.getElementById('accountAccessNoResults');
     empty.classList.toggle('is-hidden', visible > 0);
     if (!visible) empty.textContent = t(total ? 'accountAccessNoResults' : 'accountAccessNoChoices');
-    document.getElementById('accountAccessEmpty').classList.toggle('is-hidden', selected !== 0);
+    document.getElementById('accountAccessEmpty').classList.toggle('is-hidden', selected !== 0 || selectedGroups !== 0);
     if (accountAccessSelectVisible) accountAccessSelectVisible.disabled = accountAccessBusy || visibleUnchecked === 0;
     if (accountAccessClearVisible) accountAccessClearVisible.disabled = accountAccessBusy || visibleChecked === 0;
-    accountAccessReset.disabled = !rawQuery && filter === 'all';
+    accountAccessReset.disabled = !rawQuery && filter === 'all' && groupFilter === 'all';
   }
 
   function formatAccountAccessProvider(provider) {
     if (!provider) return '';
     var map = { anthropic: 'Claude', codex: 'Codex', agy: 'AGY', muse: 'Muse', grok: 'Grok' };
     return map[String(provider).toLowerCase()] || String(provider).toUpperCase();
+  }
+
+  function populateAccountAccessModalData(data, preserveDraft) {
+    var prevCheckedClients = preserveDraft
+      ? new Set(accountAccessRows.filter(function (e) { return e.checkbox.checked; }).map(function (e) { return e.name; }))
+      : new Set(data.allowedClients || []);
+    var prevKnownGroups = new Set(accountAccessGroupRows.map(function (e) { return e.name; }));
+    var prevCheckedGroups = preserveDraft
+      ? new Set(accountAccessGroupRows.filter(function (e) { return e.checkbox.checked; }).map(function (e) { return e.name; }))
+      : new Set(data.allowedClientGroups || []);
+    if (preserveDraft && Array.isArray(data.allowedClientGroups)) {
+      data.allowedClientGroups.forEach(function (gName) {
+        if (!prevKnownGroups.has(gName)) prevCheckedGroups.add(gName);
+      });
+    }
+    var prevGroupFilter = preserveDraft && accountAccessGroupFilter ? accountAccessGroupFilter.value : 'all';
+    var prevMode = preserveDraft ? getAccountAccessMode() : (data.restricted || data.allowedClients !== null ? 'selected' : 'all');
+
+    var groups = Array.isArray(data.groups) ? data.groups : [];
+    var groupsByName = Object.create(null);
+    var clientToGroups = Object.create(null);
+    groups.forEach(function (g) {
+      groupsByName[g.name] = g;
+      (g.clients || []).forEach(function (c) {
+        if (!clientToGroups[c]) clientToGroups[c] = [];
+        clientToGroups[c].push(g.name);
+      });
+    });
+
+    accountAccessGroupRows = [];
+    if (accountAccessGroupsList) {
+      accountAccessGroupsList.textContent = '';
+      var groupNames = new Set(groups.map(function (g) { return g.name; }).concat(Array.from(prevCheckedGroups)));
+      var collator = new Intl.Collator(currentLang, { numeric: true, sensitivity: 'base' });
+      Array.from(groupNames).sort(function (a, b) { return collator.compare(a, b); }).forEach(function (gName) {
+        var gObj = groupsByName[gName] || null;
+        var gClients = gObj ? (gObj.clients || []) : [];
+        var isUnlistedGroup = !gObj;
+        var isChecked = prevCheckedGroups.has(gName);
+        var row = el('label', 'account-access-group-card' + (isChecked ? ' is-selected' : ''));
+        var checkbox = el('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = gName;
+        checkbox.checked = isChecked;
+        row.appendChild(checkbox);
+        row.appendChild(el('span', 'account-access-group-name', gName));
+        var badges = el('span', 'account-access-row-badges');
+        if (isUnlistedGroup) {
+          var warn = el('span', 'badge badge-warn', t('accountAccessGroupUnavailable'));
+          warn.setAttribute('data-i18n', 'accountAccessGroupUnavailable');
+          badges.appendChild(warn);
+        } else {
+          badges.appendChild(el('span', 'badge', t('accountAccessGroupMembers', { count: gClients.length })));
+        }
+        row.appendChild(badges);
+        accountAccessGroupsList.appendChild(row);
+        accountAccessGroupRows.push({ row: row, checkbox: checkbox, name: gName, clients: gClients, unavailable: isUnlistedGroup });
+      });
+    }
+    populateAccountAccessGroupFilter(groups, prevGroupFilter);
+
+    accountAccessRows = [];
+    accountAccessList.textContent = '';
+    var available = new Set(data.clients || []);
+    var names = new Set([].concat(data.clients || [], data.allowedClients || [], Array.from(prevCheckedClients)));
+    names.forEach(function (name) {
+      var unavailable = !available.has(name);
+      var isChecked = prevCheckedClients.has(name);
+      var memberGroups = clientToGroups[name] || [];
+      var row = el('label', 'account-access-row' + (isChecked ? ' is-selected' : ''));
+      var checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = name;
+      checkbox.checked = isChecked;
+      row.appendChild(checkbox);
+      row.appendChild(el('span', 'account-access-client-name', name));
+      var badges = el('span', 'account-access-row-badges');
+      var viaBadge = el('span', 'badge account-access-via-badge is-hidden', '');
+      badges.appendChild(viaBadge);
+      var groupTagBadge = null;
+      if (memberGroups.length > 0) {
+        groupTagBadge = el('span', 'badge account-access-group-tag', memberGroups.join(', '));
+        badges.appendChild(groupTagBadge);
+      }
+      if (unavailable) {
+        var warnBadge = el('span', 'badge badge-warn', t('accountAccessUnavailable'));
+        warnBadge.setAttribute('data-i18n', 'accountAccessUnavailable');
+        badges.appendChild(warnBadge);
+      }
+      var okBadge = el('span', 'badge badge-ok account-access-allowed-badge', t('accountAccessAllowedBadge'));
+      okBadge.setAttribute('data-i18n', 'accountAccessAllowedBadge');
+      badges.appendChild(okBadge);
+      row.appendChild(badges);
+      accountAccessList.appendChild(row);
+      accountAccessRows.push({
+        row: row,
+        checkbox: checkbox,
+        name: name,
+        groups: memberGroups,
+        viaBadge: viaBadge,
+        groupTagBadge: groupTagBadge,
+        searchText: foldAccountAccessName(name + ' ' + memberGroups.join(' ')),
+        unavailable: unavailable,
+      });
+    });
+
+    if (!preserveDraft) {
+      accountAccessSort.value = prevCheckedClients.size > 0 ? 'selected' : 'asc';
+    }
+    sortAccountAccessRows(false);
+    setAccountAccessMode(prevMode);
+    accountAccessBusy = false;
+    setAccountAccessModeDisabled(false);
+    accountAccessModeField.classList.remove('is-hidden');
+    accountAccessSave.disabled = false;
+    setAccountAccessStatus(null, false);
+    updateAccountAccessChoices();
+  }
+
+  async function refreshAccountAccessModalIfOpen() {
+    var target = accountAccessTarget;
+    if (!target || !target.id) return;
+    var data = await apiCall(accountAccessUrl + '?id=' + encodeURIComponent(target.id))
+      .catch(function () { return null; });
+    if (accountAccessTarget !== target || !data || !data.ok) return;
+    populateAccountAccessModalData(data, true);
   }
 
   async function openAccountAccessModal(account, trigger) {
@@ -1328,12 +1533,15 @@
     setAccountAccessMode('all');
     accountAccessSearch.value = '';
     setAccountAccessFilter('all');
+    if (accountAccessGroupFilter) accountAccessGroupFilter.value = 'all';
     accountAccessSort.value = 'asc';
     accountAccessBusy = true;
     setAccountAccessModeDisabled(true);
     accountAccessSave.disabled = true;
     accountAccessRows = [];
+    accountAccessGroupRows = [];
     accountAccessList.textContent = '';
+    if (accountAccessGroupsList) accountAccessGroupsList.textContent = '';
     if (accountAccessLive) accountAccessLive.textContent = '';
     setAccountAccessStatus('accountAccessLoading', false);
     updateAccountAccessChoices();
@@ -1346,42 +1554,7 @@
       setAccountAccessStatus('accountAccessError', true);
       return;
     }
-
-    var available = new Set(data.clients);
-    var selected = new Set(data.allowedClients || []);
-    var names = new Set([].concat(data.clients, data.allowedClients || []));
-    names.forEach(function (name) {
-      var unavailable = !available.has(name);
-      var isChecked = selected.has(name);
-      var row = el('label', 'account-access-row' + (isChecked ? ' is-selected' : ''));
-      var checkbox = el('input');
-      checkbox.type = 'checkbox';
-      checkbox.value = name;
-      checkbox.checked = isChecked;
-      row.appendChild(checkbox);
-      row.appendChild(el('span', 'account-access-client-name', name));
-      var badges = el('span', 'account-access-row-badges');
-      if (unavailable) {
-        var warnBadge = el('span', 'badge badge-warn', t('accountAccessUnavailable'));
-        warnBadge.setAttribute('data-i18n', 'accountAccessUnavailable');
-        badges.appendChild(warnBadge);
-      }
-      var okBadge = el('span', 'badge badge-ok account-access-allowed-badge', t('accountAccessAllowedBadge'));
-      okBadge.setAttribute('data-i18n', 'accountAccessAllowedBadge');
-      badges.appendChild(okBadge);
-      row.appendChild(badges);
-      accountAccessList.appendChild(row);
-      accountAccessRows.push({ row: row, checkbox: checkbox, searchName: foldAccountAccessName(name), unavailable: unavailable });
-    });
-    accountAccessSort.value = selected.size > 0 ? 'selected' : 'asc';
-    sortAccountAccessRows(false);
-    setAccountAccessMode(data.allowedClients === null ? 'all' : 'selected');
-    accountAccessBusy = false;
-    setAccountAccessModeDisabled(false);
-    accountAccessModeField.classList.remove('is-hidden');
-    accountAccessSave.disabled = false;
-    setAccountAccessStatus(null, false);
-    updateAccountAccessChoices();
+    populateAccountAccessModalData(data, false);
   }
 
   if (accountAccessModeField) {
@@ -1396,7 +1569,7 @@
         if (accountAccessStatusKey) {
           accountAccessStatus.textContent = t(accountAccessStatusKey);
         }
-        if (accountAccessRows.length) {
+        if (accountAccessRows.length || accountAccessGroupRows.length) {
           sortAccountAccessRows(false);
           updateAccountAccessChoices();
         }
@@ -1405,6 +1578,18 @@
     [accountAccessModeAll, accountAccessModeSelected].forEach(function (radio) {
       if (radio) radio.addEventListener('change', updateAccountAccessChoices);
     });
+    if (accountAccessGroupsList) {
+      accountAccessGroupsList.addEventListener('change', updateAccountAccessChoices);
+    }
+    if (accountAccessGroupFilter) {
+      accountAccessGroupFilter.addEventListener('change', updateAccountAccessChoices);
+    }
+    if (accountAccessManageGroups) {
+      accountAccessManageGroups.addEventListener('click', function () {
+        if (accountAccessBusy) return;
+        openClientGroupModal(null, accountAccessManageGroups);
+      });
+    }
     accountAccessList.addEventListener('change', updateAccountAccessChoices);
     accountAccessSearch.addEventListener('input', updateAccountAccessChoices);
     accountAccessSearch.addEventListener('keydown', function (e) {
@@ -1454,6 +1639,7 @@
     accountAccessReset.addEventListener('click', function () {
       accountAccessSearch.value = '';
       setAccountAccessFilter('all');
+      if (accountAccessGroupFilter) accountAccessGroupFilter.value = 'all';
       accountAccessSearch.focus();
       updateAccountAccessChoices();
     });
@@ -1469,11 +1655,19 @@
       if (accountAccessSelectVisible) accountAccessSelectVisible.disabled = true;
       if (accountAccessClearVisible) accountAccessClearVisible.disabled = true;
       setAccountAccessStatus('accountAccessSaving', false);
-      var selected = getAccountAccessMode() === 'all' ? null :
+      var isAll = getAccountAccessMode() === 'all';
+      var selectedClients = isAll ? null :
         accountAccessRows.filter(function (entry) { return entry.checkbox.checked; })
           .map(function (entry) { return entry.checkbox.value; });
+      var selectedGroups = isAll ? null :
+        accountAccessGroupRows.filter(function (entry) { return entry.checkbox.checked; })
+          .map(function (entry) { return entry.checkbox.value; });
       accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = true; });
-      var data = await apiCall(accountAccessUrl, 'POST', { id: account.id, allowedClients: selected })
+      accountAccessGroupRows.forEach(function (entry) { entry.checkbox.disabled = true; });
+      var payload = isAll
+        ? { id: account.id, allowedClients: null, allowedClientGroups: null }
+        : { id: account.id, allowedClients: selectedClients, allowedClientGroups: selectedGroups };
+      var data = await apiCall(accountAccessUrl, 'POST', payload)
         .catch(function () { return null; });
       if (accountAccessTarget !== account) return;
       if (!data || !data.ok) {
@@ -1481,6 +1675,7 @@
         setAccountAccessModeDisabled(false);
         accountAccessSave.disabled = false;
         accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = false; });
+        accountAccessGroupRows.forEach(function (entry) { entry.checkbox.disabled = false; });
         setAccountAccessStatus('accountAccessError', true);
         updateAccountAccessChoices();
         return;
@@ -1490,8 +1685,407 @@
       accountAccessStatusKey = null;
       closeModal('modalAccountAccess');
       note('ok', t('accountAccessSaved'));
+      loadClientGroups();
       poll(true);
     });
+  }
+
+  // Client groups panel & group editor modal (two-way group -> profiles access)
+  var clientGroupsListEl = document.getElementById('clientGroupsList');
+  var btnAddClientGroup = document.getElementById('btnAddClientGroup');
+  var modalClientGroup = document.getElementById('modalClientGroup');
+  var modalClientGroupTitle = document.getElementById('modalClientGroupTitle');
+  var clientGroupSubtitle = document.getElementById('clientGroupSubtitle');
+  var inClientGroupName = document.getElementById('inClientGroupName');
+  var inClientGroupClientSearch = document.getElementById('inClientGroupClientSearch');
+  var btnClientGroupSelectClients = document.getElementById('btnClientGroupSelectClients');
+  var btnClientGroupClearClients = document.getElementById('btnClientGroupClearClients');
+  var clientGroupClientsList = document.getElementById('clientGroupClientsList');
+  var clientGroupClientsEmpty = document.getElementById('clientGroupClientsEmpty');
+  var clientGroupMembersCount = document.getElementById('clientGroupMembersCount');
+  var inClientGroupAccountSearch = document.getElementById('inClientGroupAccountSearch');
+  var selClientGroupProviderFilter = document.getElementById('selClientGroupProviderFilter');
+  var btnClientGroupSelectAccounts = document.getElementById('btnClientGroupSelectAccounts');
+  var btnClientGroupClearAccounts = document.getElementById('btnClientGroupClearAccounts');
+  var clientGroupAccountsList = document.getElementById('clientGroupAccountsList');
+  var clientGroupAccountsEmpty = document.getElementById('clientGroupAccountsEmpty');
+  var clientGroupAccountsCount = document.getElementById('clientGroupAccountsCount');
+  var clientGroupStatus = document.getElementById('clientGroupStatus');
+  var btnSaveClientGroup = document.getElementById('btnSaveClientGroup');
+  var cachedClientGroupsData = null;
+  var clientGroupEditSession = null;
+  var clientGroupBusy = false;
+  var clientGroupStatusKey = null;
+  var clientGroupClientRows = [];
+  var clientGroupAccountRows = [];
+  var clientGroupInitialAccountIds = new Set();
+
+  function setClientGroupStatus(key, isError) {
+    clientGroupStatusKey = key || null;
+    if (!clientGroupStatus) return;
+    clientGroupStatus.classList.toggle('has-error', Boolean(isError));
+    clientGroupStatus.textContent = clientGroupStatusKey ? t(clientGroupStatusKey) : '';
+  }
+
+  function renderClientGroupsList(snapshot) {
+    if (!clientGroupsListEl) return;
+    clientGroupsListEl.textContent = '';
+    var groups = (snapshot && Array.isArray(snapshot.groups)) ? snapshot.groups : [];
+    if (!groups.length) {
+      clientGroupsListEl.appendChild(el('p', 'account-access-groups-empty', t('clientGroupsEmpty')));
+      return;
+    }
+    var collator = new Intl.Collator(currentLang, { numeric: true, sensitivity: 'base' });
+    groups.slice().sort(function (a, b) { return collator.compare(a.name, b.name); }).forEach(function (group) {
+      var card = el('div', 'client-group-card');
+      var head = el('div', 'client-group-card-head');
+      head.appendChild(el('span', 'client-group-card-name', group.name));
+      var counts = el('span', 'client-group-card-counts');
+      counts.appendChild(el('span', 'badge', t('clientGroupsMembersBadge', { count: group.clients.length })));
+      counts.appendChild(el('span', 'badge badge-ok', t('clientGroupsProfilesBadge', { count: (group.accountIds || []).length })));
+      head.appendChild(counts);
+      card.appendChild(head);
+
+      var membersWrap = el('div', 'client-group-card-members');
+      if (!group.clients.length) {
+        membersWrap.appendChild(el('span', 'account-access-groups-empty', t('clientGroupsNoMembers')));
+      } else {
+        var previewLimit = 6;
+        group.clients.slice(0, previewLimit).forEach(function (clientName) {
+          membersWrap.appendChild(el('span', 'badge account-access-group-tag', clientName));
+        });
+        if (group.clients.length > previewLimit) {
+          membersWrap.appendChild(el('span', 'badge', '+' + (group.clients.length - previewLimit)));
+        }
+      }
+      card.appendChild(membersWrap);
+
+      var actions = el('div', 'client-group-card-actions');
+      var btnEdit = el('button', 'btn btn-xs btn-accent', t('clientGroupsEditBtn'));
+      btnEdit.type = 'button';
+      btnEdit.addEventListener('click', function () {
+        openClientGroupModal(group.name, btnEdit);
+      });
+      actions.appendChild(btnEdit);
+
+      var btnDel = el('button', 'btn btn-xs btn-icon-del', t('clientGroupsDeleteBtn'));
+      btnDel.type = 'button';
+      btnDel.addEventListener('click', async function () {
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          if (!window.confirm(t('clientGroupsDeleteConfirm', { name: group.name }))) return;
+        }
+        btnDel.disabled = true;
+        var res = await apiCall(clientGroupsUrl, 'DELETE', { name: group.name }).catch(function () { return null; });
+        if (!res || !res.ok) {
+          btnDel.disabled = false;
+          note('error', t('clientGroupError'));
+          return;
+        }
+        note('ok', t('clientGroupsDeleted', { name: group.name }));
+        loadClientGroups();
+        refreshAccountAccessModalIfOpen();
+        poll(true);
+      });
+      actions.appendChild(btnDel);
+      card.appendChild(actions);
+      clientGroupsListEl.appendChild(card);
+    });
+  }
+
+  function loadClientGroups() {
+    if (dashboardRole !== 'admin' || typeof apiCall !== 'function') return Promise.resolve(null);
+    return apiCall(clientGroupsUrl, 'GET')
+      .then(function (data) {
+        if (data && data.ok) {
+          cachedClientGroupsData = data;
+          renderClientGroupsList(data);
+        }
+        return data || null;
+      })
+      .catch(function () { return null; });
+  }
+
+  function updateClientGroupEditorLists() {
+    var clientQuery = foldAccountAccessName((inClientGroupClientSearch ? inClientGroupClientSearch.value : '').trim());
+    var cSelected = 0;
+    var cVisible = 0;
+    var cVisChecked = 0;
+    var cVisUnchecked = 0;
+    clientGroupClientRows.forEach(function (entry) {
+      var checked = entry.checkbox.checked;
+      entry.row.classList.toggle('is-selected', checked);
+      if (checked) cSelected++;
+      var show = entry.searchText.includes(clientQuery);
+      entry.row.classList.toggle('is-hidden', !show);
+      if (show) {
+        cVisible++;
+        if (checked) cVisChecked++;
+        else cVisUnchecked++;
+      }
+    });
+    if (clientGroupMembersCount) {
+      clientGroupMembersCount.textContent = t('clientGroupMembersCount', { selected: cSelected, total: clientGroupClientRows.length });
+    }
+    if (clientGroupClientsEmpty) {
+      clientGroupClientsEmpty.classList.toggle('is-hidden', cVisible > 0);
+      if (!cVisible) clientGroupClientsEmpty.textContent = t(clientGroupClientRows.length ? 'accountAccessNoResults' : 'accountAccessNoChoices');
+    }
+    if (btnClientGroupSelectClients) btnClientGroupSelectClients.disabled = clientGroupBusy || cVisUnchecked === 0;
+    if (btnClientGroupClearClients) btnClientGroupClearClients.disabled = clientGroupBusy || cVisChecked === 0;
+
+    var acctQuery = foldAccountAccessName((inClientGroupAccountSearch ? inClientGroupAccountSearch.value : '').trim());
+    var providerFilter = selClientGroupProviderFilter ? selClientGroupProviderFilter.value : 'all';
+    var aSelected = 0;
+    var aVisible = 0;
+    var aVisChecked = 0;
+    var aVisUnchecked = 0;
+    clientGroupAccountRows.forEach(function (entry) {
+      var checked = entry.checkbox.checked;
+      entry.row.classList.toggle('is-selected', checked);
+      if (checked) aSelected++;
+      var provMatch = providerFilter === 'all' || entry.provider === providerFilter;
+      var show = provMatch && entry.searchText.includes(acctQuery);
+      entry.row.classList.toggle('is-hidden', !show);
+      if (show) {
+        aVisible++;
+        if (checked) aVisChecked++;
+        else aVisUnchecked++;
+      }
+    });
+    if (clientGroupAccountsCount) {
+      clientGroupAccountsCount.textContent = t('clientGroupAccountsCount', { selected: aSelected, total: clientGroupAccountRows.length });
+    }
+    if (clientGroupAccountsEmpty) {
+      clientGroupAccountsEmpty.classList.toggle('is-hidden', aVisible > 0);
+      if (!aVisible) clientGroupAccountsEmpty.textContent = t(clientGroupAccountRows.length ? 'accountAccessNoResults' : 'clientGroupNoAccounts');
+    }
+    if (btnClientGroupSelectAccounts) btnClientGroupSelectAccounts.disabled = clientGroupBusy || aVisUnchecked === 0;
+    if (btnClientGroupClearAccounts) btnClientGroupClearAccounts.disabled = clientGroupBusy || aVisChecked === 0;
+  }
+
+  async function openClientGroupModal(groupName, trigger) {
+    if (!modalClientGroup || !inClientGroupName) return;
+    var session = { previousName: groupName || null };
+    clientGroupEditSession = session;
+    clientGroupBusy = true;
+    if (modalClientGroupTitle) {
+      var titleKey = session.previousName ? 'clientGroupModalEditTitle' : 'clientGroupModalCreateTitle';
+      modalClientGroupTitle.setAttribute('data-i18n', titleKey);
+      modalClientGroupTitle.textContent = t(titleKey);
+    }
+    if (clientGroupSubtitle) clientGroupSubtitle.textContent = session.previousName || '';
+    inClientGroupName.value = session.previousName || '';
+    inClientGroupName.disabled = true;
+    if (inClientGroupClientSearch) inClientGroupClientSearch.value = '';
+    if (inClientGroupAccountSearch) inClientGroupAccountSearch.value = '';
+    if (selClientGroupProviderFilter) selClientGroupProviderFilter.value = 'all';
+    if (btnSaveClientGroup) btnSaveClientGroup.disabled = true;
+    clientGroupClientRows = [];
+    clientGroupAccountRows = [];
+    clientGroupInitialAccountIds = new Set();
+    if (clientGroupClientsList) clientGroupClientsList.textContent = '';
+    if (clientGroupAccountsList) clientGroupAccountsList.textContent = '';
+    setClientGroupStatus('clientGroupLoading', false);
+    updateClientGroupEditorLists();
+    openModal('modalClientGroup', trigger);
+
+    var data = await apiCall(clientGroupsUrl, 'GET').catch(function () { return null; });
+    if (clientGroupEditSession !== session) return;
+    if (!data || !data.ok) {
+      setClientGroupStatus('clientGroupError', true);
+      return;
+    }
+    cachedClientGroupsData = data;
+    var existingGroup = session.previousName
+      ? (data.groups || []).find(function (g) { return g.name === session.previousName; })
+      : null;
+    if (session.previousName && !existingGroup) {
+      setClientGroupStatus('clientGroupError', true);
+      return;
+    }
+
+    var availableClients = new Set(data.clients || []);
+    var selectedClients = new Set(existingGroup ? (existingGroup.clients || []) : []);
+    var collator = new Intl.Collator(currentLang, { numeric: true, sensitivity: 'base' });
+    var allClients = Array.from(new Set([].concat(data.clients || [], existingGroup ? (existingGroup.clients || []) : [])))
+      .sort(function (a, b) {
+        var selDiff = (selectedClients.has(b) ? 1 : 0) - (selectedClients.has(a) ? 1 : 0);
+        return selDiff !== 0 ? selDiff : collator.compare(a, b);
+      });
+    allClients.forEach(function (name) {
+      var checked = selectedClients.has(name);
+      var unavailable = !availableClients.has(name);
+      var row = el('label', 'account-access-row' + (checked ? ' is-selected' : ''));
+      var checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = name;
+      checkbox.checked = checked;
+      row.appendChild(checkbox);
+      row.appendChild(el('span', 'account-access-client-name', name));
+      var badges = el('span', 'account-access-row-badges');
+      if (unavailable) {
+        badges.appendChild(el('span', 'badge badge-warn', t('accountAccessUnavailable')));
+      }
+      badges.appendChild(el('span', 'badge badge-ok account-access-allowed-badge', t('accountAccessAllowedBadge')));
+      row.appendChild(badges);
+      clientGroupClientsList.appendChild(row);
+      clientGroupClientRows.push({ row: row, checkbox: checkbox, name: name, searchText: foldAccountAccessName(name) });
+    });
+
+    clientGroupInitialAccountIds = new Set(existingGroup ? (existingGroup.accountIds || []) : []);
+    var allAccounts = (data.accounts || []).slice().sort(function (a, b) {
+      var selDiff = (clientGroupInitialAccountIds.has(b.id) ? 1 : 0) - (clientGroupInitialAccountIds.has(a.id) ? 1 : 0);
+      return selDiff !== 0 ? selDiff : collator.compare(a.name, b.name);
+    });
+    allAccounts.forEach(function (acct) {
+      var checked = clientGroupInitialAccountIds.has(acct.id);
+      var row = el('label', 'account-access-row' + (checked ? ' is-selected' : ''));
+      var checkbox = el('input');
+      checkbox.type = 'checkbox';
+      checkbox.value = acct.id;
+      checkbox.checked = checked;
+      row.appendChild(checkbox);
+      row.appendChild(el('span', 'account-access-client-name', acct.name));
+      var badges = el('span', 'account-access-row-badges');
+      var provLabel = formatAccountAccessProvider(acct.provider);
+      if (provLabel) badges.appendChild(el('span', 'badge', provLabel));
+      if (!acct.restricted) {
+        badges.appendChild(el('span', 'badge account-access-group-tag', t('clientGroupAccountAllBadge')));
+      } else if (!checked) {
+        badges.appendChild(el('span', 'badge', t('clientGroupAccountRestrictedBadge')));
+      }
+      badges.appendChild(el('span', 'badge badge-ok account-access-allowed-badge', t('accountAccessAllowedBadge')));
+      row.appendChild(badges);
+      clientGroupAccountsList.appendChild(row);
+      clientGroupAccountRows.push({
+        row: row,
+        checkbox: checkbox,
+        id: acct.id,
+        provider: String(acct.provider || 'anthropic').toLowerCase(),
+        searchText: foldAccountAccessName(acct.name + ' ' + provLabel),
+      });
+    });
+
+    clientGroupBusy = false;
+    inClientGroupName.disabled = false;
+    if (btnSaveClientGroup) btnSaveClientGroup.disabled = false;
+    setClientGroupStatus(null, false);
+    updateClientGroupEditorLists();
+    inClientGroupName.focus();
+  }
+
+  if (btnAddClientGroup) {
+    btnAddClientGroup.addEventListener('click', function () {
+      openClientGroupModal(null, btnAddClientGroup);
+    });
+  }
+  if (modalClientGroup) {
+    registerModalDismissHandler('modalClientGroup', function () {
+      clientGroupEditSession = null;
+      clientGroupBusy = false;
+      clientGroupStatusKey = null;
+    });
+    if (typeof registerDashboardHook === 'function') {
+      registerDashboardHook('langChange', function () {
+        if (cachedClientGroupsData) renderClientGroupsList(cachedClientGroupsData);
+        if (clientGroupEditSession) {
+          if (clientGroupStatusKey && clientGroupStatus) {
+            clientGroupStatus.textContent = t(clientGroupStatusKey);
+          }
+          updateClientGroupEditorLists();
+        }
+      });
+    }
+    if (clientGroupClientsList) clientGroupClientsList.addEventListener('change', updateClientGroupEditorLists);
+    if (clientGroupAccountsList) clientGroupAccountsList.addEventListener('change', updateClientGroupEditorLists);
+    if (inClientGroupClientSearch) inClientGroupClientSearch.addEventListener('input', updateClientGroupEditorLists);
+    if (inClientGroupAccountSearch) inClientGroupAccountSearch.addEventListener('input', updateClientGroupEditorLists);
+    if (selClientGroupProviderFilter) selClientGroupProviderFilter.addEventListener('change', updateClientGroupEditorLists);
+    if (btnClientGroupSelectClients) {
+      btnClientGroupSelectClients.addEventListener('click', function () {
+        if (clientGroupBusy) return;
+        clientGroupClientRows.forEach(function (e) { if (!e.row.classList.contains('is-hidden')) e.checkbox.checked = true; });
+        updateClientGroupEditorLists();
+      });
+    }
+    if (btnClientGroupClearClients) {
+      btnClientGroupClearClients.addEventListener('click', function () {
+        if (clientGroupBusy) return;
+        clientGroupClientRows.forEach(function (e) { if (!e.row.classList.contains('is-hidden')) e.checkbox.checked = false; });
+        updateClientGroupEditorLists();
+      });
+    }
+    if (btnClientGroupSelectAccounts) {
+      btnClientGroupSelectAccounts.addEventListener('click', function () {
+        if (clientGroupBusy) return;
+        clientGroupAccountRows.forEach(function (e) { if (!e.row.classList.contains('is-hidden')) e.checkbox.checked = true; });
+        updateClientGroupEditorLists();
+      });
+    }
+    if (btnClientGroupClearAccounts) {
+      btnClientGroupClearAccounts.addEventListener('click', function () {
+        if (clientGroupBusy) return;
+        clientGroupAccountRows.forEach(function (e) { if (!e.row.classList.contains('is-hidden')) e.checkbox.checked = false; });
+        updateClientGroupEditorLists();
+      });
+    }
+    ['btnCloseClientGroup', 'btnCancelClientGroup'].forEach(function (id) {
+      var btn = document.getElementById(id);
+      if (btn) btn.addEventListener('click', function () { dismissModal('modalClientGroup'); });
+    });
+    if (btnSaveClientGroup) {
+      btnSaveClientGroup.addEventListener('click', async function () {
+        var session = clientGroupEditSession;
+        if (!session || clientGroupBusy || btnSaveClientGroup.disabled) return;
+        var name = inClientGroupName.value.trim();
+        if (!name) {
+          setClientGroupStatus('clientGroupNameRequired', true);
+          inClientGroupName.focus();
+          return;
+        }
+        clientGroupBusy = true;
+        inClientGroupName.disabled = true;
+        btnSaveClientGroup.disabled = true;
+        updateClientGroupEditorLists();
+        setClientGroupStatus('clientGroupSaving', false);
+        var clients = clientGroupClientRows.filter(function (e) { return e.checkbox.checked; }).map(function (e) { return e.name; });
+        var addAccountIds = [];
+        var removeAccountIds = [];
+        clientGroupAccountRows.forEach(function (e) {
+          var wasAssigned = clientGroupInitialAccountIds.has(e.id);
+          if (e.checkbox.checked && !wasAssigned) addAccountIds.push(e.id);
+          else if (!e.checkbox.checked && wasAssigned) removeAccountIds.push(e.id);
+        });
+        clientGroupClientRows.forEach(function (e) { e.checkbox.disabled = true; });
+        clientGroupAccountRows.forEach(function (e) { e.checkbox.disabled = true; });
+        var payload = {
+          name: name,
+          previousName: session.previousName,
+          clients: clients,
+          addAccountIds: addAccountIds,
+          removeAccountIds: removeAccountIds,
+        };
+        var res = await apiCall(clientGroupsUrl, 'POST', payload).catch(function () { return null; });
+        if (clientGroupEditSession !== session) return;
+        if (!res || !res.ok) {
+          clientGroupBusy = false;
+          inClientGroupName.disabled = false;
+          btnSaveClientGroup.disabled = false;
+          clientGroupClientRows.forEach(function (e) { e.checkbox.disabled = false; });
+          clientGroupAccountRows.forEach(function (e) { e.checkbox.disabled = false; });
+          setClientGroupStatus(res && res.status === 409 ? 'clientGroupDuplicateError' : 'clientGroupError', true);
+          updateClientGroupEditorLists();
+          return;
+        }
+        clientGroupEditSession = null;
+        clientGroupBusy = false;
+        closeModal('modalClientGroup');
+        note('ok', t('clientGroupSaved', { name: name }));
+        loadClientGroups();
+        refreshAccountAccessModalIfOpen();
+        poll(true);
+      });
+    }
   }
 
   var editingApiAccountTarget = null;
@@ -4435,6 +5029,7 @@
     viewerUsersLastFetch = Date.now();
     return Promise.all([
       apiCall('/agent-lb/api/users', 'GET').catch(function () { return null; }),
+      loadClientGroups(),
       loadRbacAudit(),
       loadVaultConfig(),
       loadBrokerConfig(),

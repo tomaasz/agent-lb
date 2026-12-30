@@ -13,7 +13,7 @@ import { decideBand, decideSessionBurn, normalizeSessionBurn, decideWeeklyBurn, 
 import { BurnRateLearner, ConcurrencyLearner, scoreCandidate, ADAPTIVE_DEFAULTS } from './adaptive-distribution.js';
 import { safeLine } from './safe-text.js';
 import { sanitizeClientHost, sanitizeClientProcess, sanitizeClientPid } from './access-control.js';
-import { accountAllowsClient, excludeRestrictedAccounts } from './account-access.js';
+import { accountAllowsClient, attachClientGroups, excludeRestrictedAccounts, isAccountRestricted } from './account-access.js';
 import { isAutoResetConfigured, resolveResetThreshold, isCodexAccountNearLimit, triggerCodexAutoReset } from './codex-reset.js';
 import { stableAccountKey } from './account-id.js';
 import { CircuitBreaker } from './circuit-breaker.js';
@@ -94,7 +94,7 @@ const LOCAL_AUTH_RECOVERY_THROTTLE_MS = 60_000;
 // Shared by the constructor and addAccount() so the field set can never drift
 // between startup accounts and runtime-added ones (a divergence here once left
 // runtime-added accounts without `inFlight`, hanging every request in admit()).
-function makeAccount(acct, index) {
+function makeAccount(acct, index, getClientGroups = null) {
   const account = {
     index,
     // The entry this account was built from. `index` is a position in this list
@@ -109,6 +109,7 @@ function makeAccount(acct, index) {
     planType: acct.planType || null,
     routingPolicy: acct.routingPolicy || 'normal',
     allowedClients: acct.allowedClients,
+    allowedClientGroups: acct.allowedClientGroups,
     email: acct.email || null,
     // Codex scopes a token to one ChatGPT account via a request header; this is
     // that id. The Anthropic counterpart is `accountUuid`, which is patched
@@ -200,7 +201,7 @@ function makeAccount(acct, index) {
     account.status = 'error';
   }
   account.usage = makeUsageObject(account);
-  return account;
+  return attachClientGroups(account, getClientGroups);
 }
 
 // Does a declared `models` entry name `model`? The declared side may carry a
@@ -251,7 +252,8 @@ export class AccountManager {
             : DEFAULT_OAUTH_PROACTIVE_REFRESH_MARGIN_MS);
     this._grokRefreshFn = grokRefreshFn;
     this._grokMintFn = grokMintFn;
-    this.accounts = accounts.map((acct, index) => makeAccount(acct, index));
+    this._getClientGroups = null;
+    this.accounts = accounts.map((acct, index) => makeAccount(acct, index, this._getClientGroups));
     this.currentIndex = 0;
     // Session awareness (issue #109). The tracker is always on (passive — it just
     // observes the x-claude-code-session-id header for the status readout).
@@ -4966,12 +4968,17 @@ export class AccountManager {
     });
   }
 
+  bindClientGroups(getter) {
+    this._getClientGroups = typeof getter === 'function' ? getter : null;
+    for (const acct of this.accounts) attachClientGroups(acct, this._getClientGroups);
+  }
+
   /**
    * Add a new account at runtime.
    */
   addAccount(acctData) {
     const index = this.accounts.length;
-    this.accounts.push(makeAccount(acctData, index));
+    this.accounts.push(makeAccount(acctData, index, this._getClientGroups));
     this._emitStateChange();
     return index;
   }
@@ -5296,7 +5303,7 @@ export class AccountManager {
           priority: a.priority || 0,
           disabled: a.disabled || false,
           routingPolicy: a.routingPolicy || 'normal',
-          restrictedAccess: a.allowedClients !== undefined,
+          restrictedAccess: isAccountRestricted(a),
           upstream: a.upstream || null,
           upstreamLabel: a.upstreamLabel || null,
           authMode: a.authMode || null,

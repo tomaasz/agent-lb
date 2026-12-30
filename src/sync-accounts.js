@@ -76,6 +76,7 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
     // honour a budget defeats the budget.
     mgr.maxUsage = diskAcct.maxUsage ?? null;
     mgr.allowedClients = diskAcct.allowedClients;
+    mgr.allowedClientGroups = diskAcct.allowedClientGroups;
     // Third-party-backend bindings are read per request off this object
     // (`account.upstream || upstream`, `account.modelMap` in server.js), so a
     // disk edit must land here to take effect on reload. `|| null` mirrors the
@@ -111,6 +112,8 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
       if (diskAcct.maxUsage != null) cfgAcct.maxUsage = diskAcct.maxUsage; else delete cfgAcct.maxUsage;
       if (diskAcct.allowedClients !== undefined) cfgAcct.allowedClients = diskAcct.allowedClients;
       else delete cfgAcct.allowedClients;
+      if (diskAcct.allowedClientGroups !== undefined) cfgAcct.allowedClientGroups = diskAcct.allowedClientGroups;
+      else delete cfgAcct.allowedClientGroups;
     }
     // Pick up enable/disable toggles; re-enabling clears a stuck error state.
     const wantDisabled = !!diskAcct.disabled;
@@ -176,6 +179,11 @@ export async function syncAccountsFromDisk(diskConfig, memConfig, accountManager
   if (memConfig.proxy && diskConfig.proxy) {
     memConfig.proxy.clientKeys = diskConfig.proxy.clientKeys;
     memConfig.proxy.apiKey = diskConfig.proxy.apiKey;
+    if (diskConfig.proxy.clientGroups !== undefined) memConfig.proxy.clientGroups = diskConfig.proxy.clientGroups;
+    else delete memConfig.proxy.clientGroups;
+  }
+  if (memConfig?.proxy && typeof accountManager.bindClientGroups === 'function' && !accountManager._getClientGroups) {
+    accountManager.bindClientGroups(() => memConfig.proxy?.clientGroups);
   }
   return added;
 }

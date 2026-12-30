@@ -185,9 +185,172 @@ test('a stale profile card cannot change a different account with the same name'
   assert.equal(res.status, 404);
   assert.deepEqual(JSON.parse(await readFile(configPath, 'utf8')), disk);
 
-  const stale = { ...replacement, allowedClients: ['old-client'] };
+  const stale = { ...replacement, allowedClients: ['old-client'], allowedClientGroups: ['old-group'] };
   assert.deepEqual(mergeAccountsForSave([stale], [], [replacement])[0].allowedClients, ['dev']);
+  assert.equal(mergeAccountsForSave([stale], [], [replacement])[0].allowedClientGroups, undefined);
+  const withGroup = { ...replacement, allowedClientGroups: ['servers'] };
+  assert.deepEqual(mergeAccountsForSave([stale], [], [withGroup])[0].allowedClientGroups, ['servers']);
   const { allowedClients: omitted, ...unrestricted } = replacement;
   assert.deepEqual(omitted, ['dev']);
   assert.equal(mergeAccountsForSave([stale], [], [unrestricted])[0].allowedClients, undefined);
+});
+
+test('live client groups grant dynamic access, rename cleanly, and fail closed on removal/deletion', async (t) => {
+  for (const clientGroups of ['bad', [{}], [{ name: ' ', clients: [] }], [{ name: 'dup', clients: [] }, { name: 'DUP', clients: [] }], [{ name: 'ok', clients: [''] }]]) {
+    assert.throws(() => validateConfigCandidate({ proxy: { clientGroups } }), /clientGroups/);
+  }
+  for (const allowedClientGroups of ['servers', null, [''], [' servers'], [123]]) {
+    assert.throws(() => validateConfigCandidate({ accounts: [{ allowedClientGroups }] }), /allowedClientGroups/);
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'agentlb-client-groups-'));
+  const previous = process.env.AGENT_LB_CONFIG;
+  const configPath = join(dir, 'config.json');
+  process.env.AGENT_LB_CONFIG = configPath;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.AGENT_LB_CONFIG;
+    else process.env.AGENT_LB_CONFIG = previous;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const seen = [];
+  const upstream = await serve(t, http.createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    res.setHeader('content-type', 'text/event-stream');
+    res.end('data: {"type":"response.completed","response":{"id":"resp_grp","usage":{"input_tokens":1,"output_tokens":1}}}\n\n');
+  }));
+
+  const accounts = [
+    { id: 'grp-only', name: 'codex-group', provider: 'codex', type: 'oauth', accessToken: 'group-token', priority: 0, upstream, allowedClientGroups: ['Serwery'] },
+    { id: 'open-acct', name: 'codex-open', provider: 'codex', type: 'oauth', accessToken: 'open-token', priority: 1, upstream },
+  ];
+  const config = {
+    accounts,
+    agy: { enabled: false },
+    autoHealthCheck: { enabled: false },
+    proxy: {
+      apiKey: 'master-grp',
+      trustLoopback: true,
+      clientKeys: [
+        { name: 'srv-1', key: 'srv-1-key' },
+        { name: 'srv-2', key: 'srv-2-key' },
+        { name: 'laptop', key: 'laptop-key' },
+      ],
+      clientGroups: [
+        { name: 'Serwery', clients: ['srv-1'] },
+      ],
+    },
+  };
+  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+  const manager = new AccountManager(accounts);
+  const base = await serve(t, createProxyServer(manager, config));
+
+  const callPinned = (accountId, key) => fetch(`${base}/tc-acct/${accountId}/backend-api/codex/responses`, {
+    method: 'POST',
+    headers: {
+      ...(key ? { authorization: `Bearer ${key}` } : {}),
+      'content-type': 'application/json',
+      'user-agent': 'codex_cli_rs',
+    },
+    body: JSON.stringify({ model: 'gpt-5.6-sol', input: 'ping', stream: true }),
+  });
+  const adminJson = (method, path, body) => fetch(base + path, {
+    method,
+    headers: { authorization: 'Bearer master-grp', 'content-type': 'application/json' },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+
+  // Security: /api/client-groups must enforce admin-only auth and same-origin CSRF
+  assert.equal((await fetch(`${base}/api/client-groups`, { headers: { authorization: 'Bearer srv-1-key' } })).status, 403);
+  assert.equal((await fetch(`${base}/api/client-groups`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer srv-1-key', 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Hijack', previousName: null, clients: ['srv-1'], addAccountIds: ['grp-only'] }),
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/client-groups`, {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer srv-1-key', 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Serwery' }),
+  })).status, 403);
+  // Unauthenticated loopback must also be rejected when proxy.apiKey is set
+  assert.equal((await fetch(`${base}/api/client-groups`)).status, 403);
+  // Cross-origin POST/DELETE must be rejected with 403
+  assert.equal((await fetch(`${base}/api/client-groups`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer master-grp', origin: 'https://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'CsrfGroup', previousName: null, clients: [] }),
+  })).status, 403);
+  assert.equal((await fetch(`${base}/api/client-groups`, {
+    method: 'DELETE',
+    headers: { authorization: 'Bearer master-grp', origin: 'https://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Serwery' }),
+  })).status, 403);
+  // Creating a duplicate group with exact same name (previousName: null) must return 409 and never overwrite
+  const dupCreate = await adminJson('POST', '/api/client-groups', {
+    name: 'Serwery',
+    previousName: null,
+    clients: [],
+  });
+  assert.equal(dupCreate.status, 409);
+  assert.equal((await callPinned('grp-only', 'srv-1-key')).status, 200);
+
+  // Member srv-1 allowed; non-member srv-2 and master denied; export denied
+  assert.equal((await callPinned('grp-only', 'srv-1-key')).status, 200);
+  assert.equal((await callPinned('grp-only', 'srv-2-key')).status, 403);
+  assert.equal((await callPinned('grp-only', 'master-grp')).status, 403);
+  assert.equal((await adminJson('GET', '/api/accounts/export?id=grp-only')).status, 403);
+
+  // Add srv-2 to Serwery AND assign open-acct to Serwery in one atomic call
+  const updateRes = await adminJson('POST', '/api/client-groups', {
+    name: 'Prod-Serwery',
+    previousName: 'Serwery',
+    clients: ['srv-1', 'srv-2'],
+    addAccountIds: ['open-acct'],
+    removeAccountIds: [],
+  });
+  assert.equal(updateRes.status, 200);
+
+  // srv-2 immediately gains live access to BOTH grp-only (via renamed group!) and open-acct
+  assert.equal((await callPinned('grp-only', 'srv-2-key')).status, 200);
+  assert.equal((await callPinned('open-acct', 'srv-2-key')).status, 200);
+  // open-acct was restricted to Prod-Serwery, so laptop is now denied
+  assert.equal((await callPinned('open-acct', 'laptop-key')).status, 403);
+
+  // Unassign open-acct from Prod-Serwery -> must stay fail-closed (NOT reopen to everyone!)
+  const revokeRes = await adminJson('POST', '/api/client-groups', {
+    name: 'Prod-Serwery',
+    previousName: 'Prod-Serwery',
+    clients: ['srv-1', 'srv-2'],
+    addAccountIds: [],
+    removeAccountIds: ['open-acct'],
+  });
+  assert.equal(revokeRes.status, 200);
+  assert.equal((await callPinned('open-acct', 'srv-2-key')).status, 403);
+  assert.equal((await callPinned('open-acct', 'laptop-key')).status, 403);
+  const diskAfterRevoke = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.deepEqual(diskAfterRevoke.accounts[1].allowedClients, []);
+  assert.equal(diskAfterRevoke.accounts[1].allowedClientGroups, undefined);
+
+  // Deleting the group leaves grp-only fail-closed AND strips stale group ref so recreating never silently re-grants access
+  const delRes = await adminJson('DELETE', '/api/client-groups', { name: 'Prod-Serwery' });
+  assert.equal(delRes.status, 200);
+  assert.equal((await callPinned('grp-only', 'srv-1-key')).status, 403);
+  assert.equal((await callPinned('grp-only', 'srv-2-key')).status, 403);
+  const recreateRes = await adminJson('POST', '/api/client-groups', {
+    name: 'Prod-Serwery',
+    previousName: null,
+    clients: ['laptop'],
+  });
+  assert.equal(recreateRes.status, 200);
+  assert.equal((await callPinned('grp-only', 'laptop-key')).status, 403);
+
+  // syncAccountsFromDisk syncs clientGroups and allowedClientGroups cleanly
+  const memory = { accounts: [{ id: 'grp-only', name: 'codex-group', provider: 'codex', type: 'oauth', accessToken: 'group-token' }], proxy: { clientKeys: config.proxy.clientKeys } };
+  const syncMgr = new AccountManager(memory.accounts);
+  await syncAccountsFromDisk({
+    accounts: [{ ...memory.accounts[0], allowedClientGroups: ['SyncGroup'] }],
+    proxy: { clientKeys: config.proxy.clientKeys, apiKey: 'master-grp', clientGroups: [{ name: 'SyncGroup', clients: ['laptop'] }] },
+  }, memory, syncMgr);
+  assert.deepEqual(syncMgr.accounts[0].allowedClientGroups, ['SyncGroup']);
+  assert.deepEqual(memory.proxy.clientGroups, [{ name: 'SyncGroup', clients: ['laptop'] }]);
 });

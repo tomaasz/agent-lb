@@ -180,6 +180,8 @@ export function mergeAccountsForSave(configAccounts, managerAccounts, diskAccoun
     if (diskAcct) {
       if (diskAcct.allowedClients === undefined) delete out.allowedClients;
       else out.allowedClients = diskAcct.allowedClients;
+      if (diskAcct.allowedClientGroups === undefined) delete out.allowedClientGroups;
+      else out.allowedClientGroups = diskAcct.allowedClientGroups;
     }
     if (am && ownsInlineToken(a)) {
       if (am.refreshRejected) out.refreshRejected = true;

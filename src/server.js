@@ -15,6 +15,7 @@ import { sanitizeStatusForViewer, sanitizeAgyForViewer } from "./viewer-sanitize
 import { handleRoutingControl } from "./control-routing.js";
 import { handleBulkAccountControl } from "./control-bulk.js";
 import { handleAccountAccess } from "./control-account-access.js";
+import { handleClientGroups } from "./control-client-groups.js";
 import { handleObservabilityControl } from "./control-observability.js";
 import { handleWorkstationsControl } from "./control-workstations.js";
 import { handleVaultControl } from "./control-vault.js";
@@ -399,6 +400,9 @@ export function createProxyServer(
   dimensionUsage = null,
 ) {
   const authLimiter = new AuthAttemptLimiter();
+  if (typeof accountManager?.bindClientGroups === "function") {
+    accountManager.bindClientGroups(() => config?.proxy?.clientGroups);
+  }
   const resetLimiter = new AuthAttemptLimiter({ limit: 5, totalLimit: 20, windowMs: 15 * 60000 });
   const runExecFile = hooks.execFile || execFile;
   const exitProcess = typeof hooks.exit === "function" ? hooks.exit : (code) => process.exit(code);
@@ -1094,7 +1098,7 @@ export function createProxyServer(
       // Protect every management alias BEFORE dispatch (including reload,
       // switch and setup/pull). Provider identity endpoints remain data-plane.
       const managementPath =
-        /^\/(?:api\/(?:auth|keys|users|accounts|agy|muse|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault|fleet|mcp)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|fleet(?:\/|$)|mcp(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
+        /^\/(?:api\/(?:auth|keys|users|accounts|agy|muse|routing|drain|ready|system|reboot|restart|test|chat|health-check|setup|reload|probe|switch|inspector|analytics|alerts|workstations|vault|fleet|mcp|client-groups)(?:\/|$)|accounts(?:\/|$)|client-keys(?:\/|$)|client-groups(?:\/|$)|oauth(?:\/|$)|routing(?:\/|$)|drain(?:\/|$)|health-check(?:\/|$)|inspector(?:\/|$)|analytics(?:\/|$)|alerts(?:\/|$)|workstations(?:\/|$)|vault(?:\/|$)|fleet(?:\/|$)|mcp(?:\/|$)|reload$|probe$|switch$|reboot$|restart$|metrics$)/.test(
           normApiPath,
         );
       const isStationReadOnlyEndpoint =
@@ -5093,6 +5097,11 @@ export function createProxyServer(
 
       if (normApiPath === "/api/accounts/access" && (req.method === "GET" || req.method === "POST")) {
         await handleAccountAccess(req, res, { accountManager, config, reload: hooks.reload });
+        return;
+      }
+
+      if (normApiPath === "/api/client-groups" && (req.method === "GET" || req.method === "POST" || req.method === "DELETE")) {
+        await handleClientGroups(req, res, { accountManager, config, reload: hooks.reload });
         return;
       }
 

@@ -644,6 +644,28 @@ export function validateRoutingPolicies(candidate) {
         validateClientRoutingPolicy(candidate.proxy.clientKeys[i], `config.proxy.clientKeys[${i}]`);
       }
     }
+    if (candidate.proxy.clientGroups !== undefined && candidate.proxy.clientGroups !== null) {
+      if (!Array.isArray(candidate.proxy.clientGroups)) {
+        throw new Error('config.proxy.clientGroups must be an array');
+      }
+      const seenGroupNames = new Set();
+      for (let i = 0; i < candidate.proxy.clientGroups.length; i++) {
+        const grp = candidate.proxy.clientGroups[i];
+        assertPlainObject(grp, `config.proxy.clientGroups[${i}]`);
+        if (typeof grp.name !== 'string' || !grp.name || grp.name !== grp.name.trim() || grp.name.length > 80) {
+          throw new Error(`config.proxy.clientGroups[${i}].name must be a non-empty trimmed string (max 80 chars)`);
+        }
+        const key = grp.name.toLowerCase();
+        if (seenGroupNames.has(key)) {
+          throw new Error(`config.proxy.clientGroups[${i}].name duplicates an existing group`);
+        }
+        seenGroupNames.add(key);
+        if (!Array.isArray(grp.clients) ||
+            grp.clients.some(name => typeof name !== 'string' || !name || name !== name.trim())) {
+          throw new Error(`config.proxy.clientGroups[${i}].clients must be an array of exact client key names`);
+        }
+      }
+    }
   }
   if (candidate.accounts !== undefined && candidate.accounts !== null) {
     if (!Array.isArray(candidate.accounts)) {
@@ -656,6 +678,10 @@ export function validateRoutingPolicies(candidate) {
         if (acct.allowedClients !== undefined && (!Array.isArray(acct.allowedClients) ||
             acct.allowedClients.some(name => typeof name !== 'string' || !name || name !== name.trim()))) {
           throw new Error(`config.accounts[${i}].allowedClients must be an array of exact client key names`);
+        }
+        if (acct.allowedClientGroups !== undefined && (!Array.isArray(acct.allowedClientGroups) ||
+            acct.allowedClientGroups.some(name => typeof name !== 'string' || !name || name !== name.trim()))) {
+          throw new Error(`config.accounts[${i}].allowedClientGroups must be an array of exact client group names`);
         }
         if (acct.modelMap !== undefined && acct.modelMap !== null) {
           validateAccountModelMap(acct.modelMap, `config.accounts[${i}].modelMap`);
