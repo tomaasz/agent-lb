@@ -408,9 +408,35 @@ export async function executePlaywrightMuseAutoRenew({
   const loginStartedAtMs = Date.now();
 
   let nativeRestartReady = false;
+  /** @type {number | null} */
+  let confirmOtpStatus = null;
+  /** @type {number | null} */
+  let hatchTokenStatus = null;
+  let hatchTokenInFlight = 0;
+
+  page.on('request', (req) => {
+    if (req.url().includes('/api/hatch/token')) {
+      hatchTokenInFlight += 1;
+    }
+  });
+  page.on('requestfinished', (req) => {
+    if (req.url().includes('/api/hatch/token')) {
+      hatchTokenInFlight = Math.max(0, hatchTokenInFlight - 1);
+    }
+  });
+  page.on('requestfailed', (req) => {
+    if (req.url().includes('/api/hatch/token')) {
+      hatchTokenInFlight = Math.max(0, hatchTokenInFlight - 1);
+    }
+  });
   page.on('response', (resp) => {
-    if (resp.url().includes('/api/auth/native/restart') && resp.status() === 201) {
+    const u = resp.url();
+    if (u.includes('/api/auth/native/restart') && resp.status() === 201) {
       nativeRestartReady = true;
+    } else if (u.includes('/api/auth/native/confirm-otp')) {
+      confirmOtpStatus = resp.status();
+    } else if (u.includes('/api/hatch/token')) {
+      hatchTokenStatus = resp.status();
     }
   });
 
@@ -539,8 +565,13 @@ export async function executePlaywrightMuseAutoRenew({
     }
 
     await otpLocator.click({ timeout: 4_000 }).catch(() => {});
-    await otpLocator.fill(otp.code);
-    await page.waitForTimeout(900);
+    await otpLocator.fill('');
+    if (typeof otpLocator.pressSequentially === 'function') {
+      await otpLocator.pressSequentially(otp.code, { delay: 45 });
+    } else {
+      await otpLocator.fill(otp.code);
+    }
+    await page.waitForTimeout(1_000);
 
     const submitOtpBtn = page.getByRole('button', {
       name: /^(?:Next|Continue|Verify|Confirm|Log in|Sign in|Dalej|Kontynuuj|Zweryfikuj|Potwierdź)$/i,
@@ -552,11 +583,16 @@ export async function executePlaywrightMuseAutoRenew({
     return { ok: false, state: 'error', error: 'muse_otp_prompt_unavailable', detail: 'no_otp_or_password_prompt' };
   }
 
-  // Wait up to 36s for Muse session (`hatch_sess`) + Gateway VM auth cookie (`hatch_vml`)
+  // Wait up to ~63s (within remainingMs budget) for Muse session (`hatch_sess`) + cold-VM
+  // Gateway auth cookie (`hatch_vml`). Cold VMs inactive for days can take 20-45s on
+  // `/api/hatch/token`, so NEVER abort an in-flight VM boot with premature `page.goto`!
   let finalBlob = null;
   let hasSess = false;
   let hasVml = false;
-  for (let tick = 0; tick < 24; tick += 1) {
+  let reloadedForColdVm = false;
+  let lastConsentClickAt = 0;
+
+  for (let tick = 0; tick < 42; tick += 1) {
     if (remainingMs() <= 0) break;
     await page.waitForTimeout(1_500);
     const gate = await detectPageHumanGate(page);
@@ -570,16 +606,60 @@ export async function executePlaywrightMuseAutoRenew({
     hasSess = hasMuseCookie(finalBlob.cookies, 'hatch_sess');
     hasVml = hasMuseCookie(finalBlob.cookies, 'hatch_vml');
     if (hasSess && hasVml) break;
-    if (hasSess && (tick === 8 || tick === 16)) {
-      await page.goto(`${museOrigin}/`, { waitUntil: 'domcontentloaded', timeout: 25_000 }).catch(() => {});
+
+    // Handle intermediate Meta OIDC / post-OTP consent button ("Continue as ...", "Continue", "Allow")
+    const curUrl = String(page.url() || '');
+    let parsedCur = null;
+    try { parsedCur = new URL(curUrl); } catch { parsedCur = null; }
+    const onAuthOrOidcPage = Boolean(
+      parsedCur && (
+        parsedCur.hostname.includes('meta.com')
+        || /\/(?:login|auth|oidc)\b/i.test(parsedCur.pathname)
+        || parsedCur.searchParams.has('aymh_complete')
+      ),
+    );
+    if (onAuthOrOidcPage && tick >= 2 && (Date.now() - lastConsentClickAt) > 4_500) {
+      const consentBtn = page.getByRole('button', {
+        name: /^(?:Continue(?:\s+as\b.*)?|Allow|Kontynuuj(?:\s+jako\b.*)?|Zezwól)$/i,
+      }).first();
+      if (await consentBtn.isVisible().catch(() => false) && await consentBtn.isEnabled().catch(() => false)) {
+        const otpStillVisible = await otpLocator.isVisible().catch(() => false);
+        if (!otpStillVisible) {
+          lastConsentClickAt = Date.now();
+          await consentBtn.click({ timeout: 2_500 }).catch(() => {});
+          continue;
+        }
+      }
+    }
+
+    // Only reload once if `/api/hatch/token` returned 5xx or if 33s passed with no in-flight `/api/hatch/token`
+    const shouldGentleReload = !reloadedForColdVm
+      && hasSess
+      && hatchTokenInFlight === 0
+      && ((hatchTokenStatus !== null && hatchTokenStatus >= 500) || (tick >= 22 && hatchTokenStatus === null))
+      && remainingMs() > 15_000;
+    if (shouldGentleReload) {
+      reloadedForColdVm = true;
+      await page.goto(`${museOrigin}/`, {
+        waitUntil: 'domcontentloaded',
+        timeout: Math.min(25_000, remainingMs()),
+      }).catch(() => {});
     }
   }
 
+  let diagSuffix = '';
+  try {
+    const u = new URL(String(page.url() || ''));
+    diagSuffix = `:otp=${confirmOtpStatus ?? 'none'}:hatch=${hatchTokenStatus ?? (hatchTokenInFlight > 0 ? 'inflight' : 'none')}:at=${u.hostname}${u.pathname.slice(0, 32)}`;
+  } catch {
+    diagSuffix = `:otp=${confirmOtpStatus ?? 'none'}:hatch=${hatchTokenStatus ?? 'none'}`;
+  }
+
   if (!hasSess) {
-    return { ok: false, state: 'login_required', error: 'muse_session_not_established', detail: 'missing_hatch_sess' };
+    return { ok: false, state: 'login_required', error: 'muse_session_not_established', detail: `missing_hatch_sess${diagSuffix}` };
   }
   if (!hasVml) {
-    return { ok: false, state: 'error', error: 'missing_vm_auth_cookie', detail: 'missing_hatch_vml' };
+    return { ok: false, state: 'error', error: 'missing_vm_auth_cookie', detail: `missing_hatch_vml${diagSuffix}` };
   }
 
   return {

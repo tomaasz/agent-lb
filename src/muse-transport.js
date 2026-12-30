@@ -362,7 +362,7 @@ export class BrowserBridgeTransport {
    *
    * @param {{ account: any, password?: string | null, timeoutMs?: number }} params
    */
-  async renewSession({ account, password = null, timeoutMs = 150_000 }) {
+  async renewSession({ account, password = null, timeoutMs = 180_000 }) {
     const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
     const region = this._regionConfig(regionId);
     const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
