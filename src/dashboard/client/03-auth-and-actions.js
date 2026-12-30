@@ -1134,15 +1134,63 @@
   var accountAccessChoices = document.getElementById('accountAccessChoices');
   var accountAccessStatus = document.getElementById('accountAccessStatus');
   var accountAccessSave = document.getElementById('btnSaveAccountAccess');
+  var accountAccessSearch = document.getElementById('inAccountAccessSearch');
+  var accountAccessFilter = document.getElementById('selAccountAccessFilter');
+  var accountAccessSort = document.getElementById('selAccountAccessSort');
+  var accountAccessReset = document.getElementById('btnResetAccountAccessFilters');
+  var accountAccessRows = [];
   var accountAccessTarget = null;
   var accountAccessUrl = '/agent-lb/api/accounts/access';
+
+  function foldAccountAccessName(name) {
+    return name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
+  }
+
+  function sortAccountAccessRows() {
+    var collator = new Intl.Collator(currentLang, { numeric: true, sensitivity: 'base' });
+    var direction = accountAccessSort.value === 'desc' ? -1 : 1;
+    var sorted = accountAccessRows.slice().sort(function (a, b) {
+      return direction * collator.compare(a.checkbox.value, b.checkbox.value);
+    });
+    sorted.forEach(function (entry) {
+      if (typeof accountAccessList.moveBefore === 'function') accountAccessList.moveBefore(entry.row, null);
+      else accountAccessList.appendChild(entry.row);
+    });
+    accountAccessList.scrollTop = 0;
+  }
 
   function updateAccountAccessChoices() {
     var restricted = accountAccessMode.value === 'selected';
     accountAccessChoices.classList.toggle('is-hidden', !restricted);
-    document.getElementById('accountAccessEmpty').classList.toggle(
-      'is-hidden', !restricted || !!accountAccessList.querySelector(':checked')
-    );
+    if (!restricted) return;
+
+    var query = foldAccountAccessName(accountAccessSearch.value.trim());
+    var filter = accountAccessFilter.value;
+    var visible = 0;
+    var selected = 0;
+    var active = document.activeElement;
+    accountAccessRows.forEach(function (entry) {
+      var checked = entry.checkbox.checked;
+      var show = entry.searchName.includes(query) && (
+        filter === 'all' ||
+        (filter === 'selected' && checked) ||
+        (filter === 'unselected' && !checked) ||
+        (filter === 'unavailable' && entry.unavailable)
+      );
+      if (checked) selected++;
+      if (show) visible++;
+      entry.row.classList.toggle('is-hidden', !show);
+      if (!show && active === entry.checkbox) accountAccessFilter.focus({ preventScroll: true });
+    });
+
+    var count = document.getElementById('accountAccessCount');
+    var summary = t('accountAccessCount', { visible: visible, total: accountAccessRows.length, selected: selected });
+    if (count.textContent !== summary) count.textContent = summary;
+    var empty = document.getElementById('accountAccessNoResults');
+    empty.classList.toggle('is-hidden', visible > 0);
+    if (!visible) empty.textContent = t(accountAccessRows.length ? 'accountAccessNoResults' : 'accountAccessNoChoices');
+    document.getElementById('accountAccessEmpty').classList.toggle('is-hidden', selected !== 0);
+    accountAccessReset.disabled = !accountAccessSearch.value && filter === 'all';
   }
 
   async function openAccountAccessModal(account, trigger) {
@@ -1150,10 +1198,17 @@
     var target = { id: account.id };
     accountAccessTarget = target;
     document.getElementById('accountAccessName').textContent = account.name;
+    var modeField = document.getElementById('accountAccessModeField');
+    modeField.classList.add('is-hidden');
     accountAccessMode.value = 'all';
+    accountAccessSearch.value = '';
+    accountAccessFilter.value = 'all';
+    accountAccessSort.value = 'asc';
     accountAccessMode.disabled = true;
     accountAccessSave.disabled = true;
+    accountAccessRows = [];
     accountAccessList.textContent = '';
+    accountAccessStatus.classList.remove('has-error');
     accountAccessStatus.textContent = t('accountAccessLoading');
     updateAccountAccessChoices();
     openModal('modalAccountAccess', trigger);
@@ -1163,25 +1218,30 @@
     if (accountAccessTarget !== target) return;
     if (!data || !data.ok) {
       accountAccessStatus.textContent = t('accountAccessError');
+      accountAccessStatus.classList.add('has-error');
       return;
     }
 
     var available = new Set(data.clients);
     var selected = new Set(data.allowedClients || []);
-    var names = Array.from(new Set([].concat(data.clients, data.allowedClients || []))).sort();
+    var names = new Set([].concat(data.clients, data.allowedClients || []));
     names.forEach(function (name) {
-      var label = el('label');
+      var unavailable = !available.has(name);
+      var row = el('label', 'account-access-row');
       var checkbox = el('input');
       checkbox.type = 'checkbox';
       checkbox.value = name;
       checkbox.checked = selected.has(name);
-      label.appendChild(checkbox);
-      label.appendChild(el('span', '', available.has(name) ? name : name + ' (' + t('accountAccessUnavailable') + ')'));
-      accountAccessList.appendChild(label);
+      row.appendChild(checkbox);
+      row.appendChild(el('span', 'account-access-client-name', name));
+      if (unavailable) row.appendChild(el('span', 'badge badge-warn', t('accountAccessUnavailable')));
+      accountAccessList.appendChild(row);
+      accountAccessRows.push({ row: row, checkbox: checkbox, searchName: foldAccountAccessName(name), unavailable: unavailable });
     });
-    if (!names.length) accountAccessList.textContent = t('accountAccessNoChoices');
+    sortAccountAccessRows();
     accountAccessMode.value = data.allowedClients === null ? 'all' : 'selected';
     accountAccessMode.disabled = false;
+    modeField.classList.remove('is-hidden');
     accountAccessSave.disabled = false;
     accountAccessStatus.textContent = '';
     updateAccountAccessChoices();
@@ -1191,21 +1251,38 @@
     registerModalDismissHandler('modalAccountAccess', function () { accountAccessTarget = null; });
     accountAccessMode.addEventListener('change', updateAccountAccessChoices);
     accountAccessList.addEventListener('change', updateAccountAccessChoices);
+    accountAccessSearch.addEventListener('input', updateAccountAccessChoices);
+    accountAccessFilter.addEventListener('change', updateAccountAccessChoices);
+    accountAccessSort.addEventListener('change', sortAccountAccessRows);
+    accountAccessReset.addEventListener('click', function () {
+      accountAccessSearch.value = '';
+      accountAccessFilter.value = 'all';
+      accountAccessSearch.focus();
+      updateAccountAccessChoices();
+    });
     ['btnCloseAccountAccess', 'btnCancelAccountAccess'].forEach(function (id) {
       document.getElementById(id).addEventListener('click', function () { dismissModal('modalAccountAccess'); });
     });
     accountAccessSave.addEventListener('click', async function () {
       var account = accountAccessTarget;
       if (!account || accountAccessSave.disabled) return;
+      accountAccessMode.disabled = true;
       accountAccessSave.disabled = true;
+      accountAccessStatus.classList.remove('has-error');
+      accountAccessStatus.textContent = t('accountAccessSaving');
       var selected = accountAccessMode.value === 'all' ? null :
-        Array.from(accountAccessList.querySelectorAll(':checked'), function (checkbox) { return checkbox.value; });
+        accountAccessRows.filter(function (entry) { return entry.checkbox.checked; })
+          .map(function (entry) { return entry.checkbox.value; });
+      accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = true; });
       var data = await apiCall(accountAccessUrl, 'POST', { id: account.id, allowedClients: selected })
         .catch(function () { return null; });
       if (accountAccessTarget !== account) return;
-      accountAccessSave.disabled = false;
       if (!data || !data.ok) {
+        accountAccessMode.disabled = false;
+        accountAccessSave.disabled = false;
+        accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = false; });
         accountAccessStatus.textContent = t('accountAccessError');
+        accountAccessStatus.classList.add('has-error');
         return;
       }
       accountAccessTarget = null;

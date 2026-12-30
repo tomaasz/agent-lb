@@ -2216,27 +2216,61 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
   </div>
 
   <div id="modalAccountAccess" class="modal-backdrop is-hidden">
-    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modalAccountAccessTitle" tabindex="-1">
-      <div class="modal-head mb-3">
-        <span class="modal-title" id="modalAccountAccessTitle" data-i18n="accountAccessTitle">Dostęp do profilu</span>
+    <div class="modal-box account-access-modal" role="dialog" aria-modal="true" aria-labelledby="modalAccountAccessTitle" aria-describedby="accountAccessName" tabindex="-1">
+      <div class="modal-head account-access-head">
+        <div class="account-access-icon" aria-hidden="true"><svg class="ico"><use href="#ico-lock"></use></svg></div>
+        <div class="account-access-heading">
+          <h2 class="modal-title" id="modalAccountAccessTitle" data-i18n="accountAccessTitle">Dostęp do profilu</h2>
+          <p id="accountAccessName"></p>
+        </div>
         <button class="btn btn-sm modal-close" id="btnCloseAccountAccess" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
       </div>
-      <div class="form-grid">
-        <div id="accountAccessName"></div>
-        <div>
+      <div class="form-grid account-access-body">
+        <div id="accountAccessModeField" class="account-access-mode is-hidden">
           <label for="selAccountAccessMode" data-i18n="accountAccessMode">Kto może korzystać</label>
           <select id="selAccountAccessMode" disabled>
             <option value="all" data-i18n="accountAccessEveryone">Wszystkie urządzenia i aplikacje</option>
-            <option value="selected" data-i18n="accountAccessSelected">Tylko wybrane urządzenia i aplikacje</option>
+            <option value="selected" data-i18n="accountAccessSelected">Tylko wybrane</option>
           </select>
         </div>
-        <div id="accountAccessChoices" class="is-hidden">
-          <div id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</div>
-          <div id="accountAccessList" class="account-access-list" role="group" aria-labelledby="accountAccessChoicesLabel"></div>
-          <p class="quick-station-meta" id="accountAccessEmpty" data-i18n="accountAccessEmpty">Przy pustej liście nikt nie będzie mógł użyć tego profilu.</p>
-        </div>
-        <div id="accountAccessStatus" role="status" aria-live="polite"></div>
-        <div class="v23-modal-actions">
+        <section id="accountAccessChoices" class="account-access-choices is-hidden" aria-labelledby="accountAccessChoicesLabel">
+          <h3 id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</h3>
+          <p id="accountAccessEmpty" class="account-access-warning" data-i18n="accountAccessEmpty">Bez zaznaczonych pozycji nikt nie będzie mógł użyć tego profilu.</p>
+          <div class="account-access-tools">
+            <div class="account-access-search">
+              <label for="inAccountAccessSearch" data-i18n="accountAccessSearch">Szukaj po nazwie</label>
+              <input id="inAccountAccessSearch" type="search" autocomplete="off" spellcheck="false">
+            </div>
+            <div>
+              <label for="selAccountAccessFilter" data-i18n="accountAccessFilter">Pokaż</label>
+              <select id="selAccountAccessFilter">
+                <option value="all" data-i18n="accountAccessFilterAll">Wszystkie</option>
+                <option value="selected" data-i18n="accountAccessFilterSelected">Zaznaczone</option>
+                <option value="unselected" data-i18n="accountAccessFilterUnselected">Niezaznaczone</option>
+                <option value="unavailable" data-i18n="accountAccessUnavailable">Poza listą klientów</option>
+              </select>
+            </div>
+            <div>
+              <label for="selAccountAccessSort" data-i18n="accountAccessSort">Sortuj</label>
+              <select id="selAccountAccessSort">
+                <option value="asc" data-i18n="accountAccessSortAsc">Nazwa A–Z</option>
+                <option value="desc" data-i18n="accountAccessSortDesc">Nazwa Z–A</option>
+              </select>
+            </div>
+          </div>
+          <div class="account-access-summary">
+            <p id="accountAccessCount" role="status"></p>
+            <button id="btnResetAccountAccessFilters" class="btn btn-xs" type="button" data-i18n="accountAccessResetFilters" disabled>Wyczyść filtry</button>
+          </div>
+          <div class="account-access-results">
+            <div id="accountAccessList" class="account-access-list" role="group" aria-labelledby="accountAccessChoicesLabel"></div>
+            <p id="accountAccessNoResults" class="account-access-no-results is-hidden"></p>
+          </div>
+        </section>
+      </div>
+      <div class="v23-modal-actions account-access-footer">
+        <div id="accountAccessStatus" class="account-access-status" role="status"></div>
+        <div class="account-access-actions">
           <button class="btn btn-sm" id="btnCancelAccountAccess" type="button" data-i18n="btnCancelEditApiKey">Anuluj</button>
           <button class="btn btn-sm btn-accent" id="btnSaveAccountAccess" type="button" data-i18n="btnSaveEditApiKey" disabled>Zapisz zmiany</button>
         </div>

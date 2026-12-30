@@ -266,6 +266,7 @@ async function startSmokeHarness(t, chromeBin) {
       provider: "codex",
       type: "oauth",
       accessToken: "fake-upstream-oauth-token",
+      allowedClients: ["retired-station"],
     }],
     autoHealthCheck: { enabled: false },
     proxy: {
@@ -277,6 +278,8 @@ async function startSmokeHarness(t, chromeBin) {
           key: STATION_KEY,
           role: "client",
         },
+        { name: "Żółw-2", key: "smoke-client-two", role: "client" },
+        { name: "Żółw-10", key: "smoke-client-ten", role: "client" },
       ],
     },
   };
@@ -416,7 +419,7 @@ test("dashboard-browser-smoke: all 5 DASH-04 real-browser E2E flows pass against
     await assertCleanBrowserSecurityState(page, "Flow 3 (post-login)");
   });
 
-  await t.test("Codex profile access is editable on its card without editing any client keys", async () => {
+  await t.test("Codex profile access filters and sorts without dropping hidden selections", async () => {
     await page.goto(`${base}/dashboard/accounts`);
     const menu = '#listCodex .card-more-summary';
     const access = '#listCodex [data-focus-id="codex:codex-profile:access"]';
@@ -426,17 +429,56 @@ test("dashboard-browser-smoke: all 5 DASH-04 real-browser E2E flows pass against
     await page.click(access);
     await page.waitFor("!document.getElementById('btnSaveAccountAccess').disabled");
     const before = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
-    await page.evaluate(`(() => {
-      const mode = document.getElementById('selAccountAccessMode');
-      mode.value = 'selected';
-      mode.dispatchEvent(new Event('change', { bubbles: true }));
-    })()`);
+    const filter = '#selAccountAccessFilter';
+    const search = '#inAccountAccessSearch';
+    const visibleNames = () => page.evaluate(`Array.from(
+      document.querySelectorAll('#accountAccessList .account-access-row:not(.is-hidden) input'),
+      input => input.value
+    )`);
+    assert.equal(await page.evaluate("document.getElementById('accountAccessName').textContent"), "codex-profile");
+    await page.fill('#selAccountAccessMode', 'all');
+    assert.equal(await page.evaluate("document.getElementById('accountAccessChoices').classList.contains('is-hidden')"), true);
+    await page.fill('#selAccountAccessMode', 'selected');
+    await page.fill(filter, 'unavailable');
+    assert.deepEqual(await visibleNames(), ['retired-station']);
+    assert.equal(await page.evaluate("document.querySelector('#accountAccessList .badge-warn') !== null"), true);
+
+    await page.fill(filter, 'all');
+    await page.fill(search, 'ZOLW');
+    assert.deepEqual(await visibleNames(), ['Żółw-2', 'Żółw-10']);
+    await page.fill('#selAccountAccessSort', 'desc');
+    assert.deepEqual(await visibleNames(), ['Żółw-10', 'Żółw-2']);
+
+    await page.click('#btnResetAccountAccessFilters');
+    await page.fill(filter, 'unselected');
     await page.click('#accountAccessList input[value="smoke-station"]');
+    assert.deepEqual(await visibleNames(), ['Żółw-10', 'Żółw-2']);
+    assert.equal(await page.evaluate("document.activeElement.id"), 'selAccountAccessFilter');
+    await page.fill(filter, 'selected');
+    assert.deepEqual(await visibleNames(), ['smoke-station', 'retired-station']);
+
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 568, deviceScaleFactor: 1, mobile: false });
+    try {
+      assert.equal(await page.evaluate(`(() => {
+        const dialog = document.querySelector('#modalAccountAccess [role="dialog"]');
+        const body = dialog.querySelector('.account-access-body');
+        const save = document.getElementById('btnSaveAccountAccess').getBoundingClientRect();
+        return dialog.scrollWidth <= dialog.clientWidth && body.scrollWidth <= body.clientWidth &&
+          save.top >= 0 && save.bottom <= innerHeight && save.right <= innerWidth;
+      })()`), true, "dialog fits a narrow screen and keeps Save visible");
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+
+    await page.fill(search, 'no-match');
+    assert.deepEqual(await visibleNames(), []);
+    assert.equal(await page.evaluate("document.getElementById('accountAccessNoResults').classList.contains('is-hidden')"), false);
+    assert.equal(await page.evaluate("document.getElementById('accountAccessEmpty').classList.contains('is-hidden')"), true);
     await page.click('#btnSaveAccountAccess');
     await page.waitFor(`document.querySelector('${modal}').classList.contains('is-hidden')`);
 
     const after = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
-    assert.deepEqual(after.accounts[0].allowedClients, ["smoke-station"]);
+    assert.deepEqual(after.accounts[0].allowedClients, ["smoke-station", "retired-station"]);
     assert.deepEqual(after.proxy.clientKeys, before.proxy.clientKeys);
     assert.equal(after.accounts[0].accessToken, before.accounts[0].accessToken);
     assert.equal((await fetch(`${base}/api/accounts/access?id=codex-profile`, {
