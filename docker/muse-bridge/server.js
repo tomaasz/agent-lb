@@ -3,8 +3,8 @@
 // Security invariants:
 // - Runs inside `network_mode: service:gluetun-us-east` (iptables kill-switch).
 // - Self-checks US egress before EVERY browser navigation (fail-closed 503).
-// - Listens strictly on 127.0.0.1:3461 with constant-time X-Muse-Bridge-Token.
-// - ZERO headless password typing, ZERO CAPTCHA/MFA bypass.
+// - Listens strictly on 127.0.0.1:3461 (or Tailscale IP) with constant-time X-Muse-Bridge-Token.
+// - ZERO CAPTCHA/MFA/anti-bot bypass (aborts immediately on any human_gate).
 // - ZERO persistent credentials or sessions written to container disk.
 // - Per-region sequential execution mutex + Chromium WebRTC non-proxied UDP off.
 
@@ -38,6 +38,7 @@ import {
   parseConnectedApps,
   detectDriveAuthErrorText,
 } from './ui-parser.js';
+import { executePlaywrightMuseAutoRenew } from './auto-renew.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SELECTORS = JSON.parse(readFileSync(join(__dirname, 'selectors.json'), 'utf8'));
@@ -109,7 +110,15 @@ function resolveCleanProxyUrl(bridgeProxyUrl) {
   }
   const key = String(bridgeProxyUrl).trim();
   const cached = cleanProxyCache.get(key);
-  if (cached) return cached;
+  if (cached) return cached.promise;
+
+  // Evict oldest loopback forwarder if cache exceeds 16 entries (e.g. rotated ephemeral relay credentials)
+  while (cleanProxyCache.size >= 16) {
+    const oldestKey = cleanProxyCache.keys().next().value;
+    const oldest = cleanProxyCache.get(oldestKey);
+    cleanProxyCache.delete(oldestKey);
+    try { oldest?.server?.close?.(); } catch { /* ignore */ }
+  }
 
   const parsed = new URL(key);
   const upHost = parsed.hostname;
@@ -118,6 +127,7 @@ function resolveCleanProxyUrl(bridgeProxyUrl) {
     ? `Basic ${Buffer.from(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password || '')}`).toString('base64')}`
     : null;
 
+  let localSrv = null;
   const p = new Promise((resolve, reject) => {
     const srv = http.createServer((req, res) => {
       const fwdHeaders = { ...req.headers };
@@ -162,6 +172,11 @@ function resolveCleanProxyUrl(bridgeProxyUrl) {
         }
         up.off('data', onData);
         const statusLine = buf.subarray(0, buf.indexOf('\r\n')).toString('latin1');
+        if (/^HTTP\/1\.[01]\s+407\b/.test(statusLine)) {
+          clientSock.end('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+          up.destroy();
+          return;
+        }
         if (!/^HTTP\/1\.[01]\s+200\b/.test(statusLine)) {
           clientSock.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
           up.destroy();
@@ -185,6 +200,7 @@ function resolveCleanProxyUrl(bridgeProxyUrl) {
       cleanProxyCache.delete(key);
       reject(err);
     });
+    localSrv = srv;
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
@@ -192,7 +208,7 @@ function resolveCleanProxyUrl(bridgeProxyUrl) {
     });
   });
 
-  cleanProxyCache.set(key, p);
+  cleanProxyCache.set(key, { promise: p, server: localSrv });
   return p;
 }
 
@@ -523,7 +539,7 @@ async function collectApprovalButtons(page) {
 
 async function handleSend(body) {
   const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
-  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+  const effectiveProxy = body.bridgeProxyUrl || null;
   const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
@@ -1487,7 +1503,7 @@ async function museAccountMatches(page, expectedEmail) {
 
 async function handleCheckSession(body) {
   const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
-  const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+  const effectiveProxy = body.bridgeProxyUrl || null;
   const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
   if (!vpn.ok) {
     return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
@@ -1776,6 +1792,120 @@ async function killProcAndWait(proc, timeoutMs = 3000) {
   });
 }
 
+async function handleRenewSession(body) {
+  const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
+  const effectiveProxy = body.bridgeProxyUrl || null;
+  const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
+  if (!vpn.ok) {
+    return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
+  }
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!email) {
+    return { status: 400, data: { ok: false, error: 'missing_account_email' } };
+  }
+  const regionId = String(body.regionId || 'direct');
+  const mutexKey = egressMode === 'direct' ? `acct:${String(body.accountName || 'muse')}` : regionId;
+
+  return withRegionMutex(mutexKey, () => withHeadlessSlot(async () => {
+    const cleanProxy = effectiveProxy ? await resolveCleanProxyUrl(effectiveProxy) : null;
+    const profileDir = createIsolatedAccountProfileDir(body.accountName, 'renew');
+    const launchOpts = {
+      headless: true,
+      args: CHROMIUM_ARGS,
+      locale: 'en-US',
+      timezoneId: body.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
+      viewport: { width: 1440, height: 960 },
+    };
+    if (cleanProxy) launchOpts.proxy = { server: cleanProxy };
+    const ctx = await chromium.launchPersistentContext(profileDir, launchOpts);
+    try {
+      const page = ctx.pages()[0] || await ctx.newPage();
+      const targetUrl = String(body.baseUrl || SELECTORS.baseUrl || 'https://muse.ai').replace(/\/+$/, '') + '/';
+      const museOrigin = new URL(targetUrl).origin;
+      await installMuseImmutableAssetRoute(page, museOrigin, { cache: IMMUTABLE_ASSET_CACHE });
+
+      let loginOut;
+      try {
+        const innerBudgetMs = Math.max(25_000, Math.min(220_000, (Number(body.timeoutMs) || 150_000) - 20_000));
+        loginOut = await executePlaywrightMuseAutoRenew({
+          ctx,
+          page,
+          targetUrl,
+          museOrigin,
+          email,
+          password,
+          timeoutMs: innerBudgetMs,
+        });
+      } catch (err) {
+        const code = typeof err?.code === 'string' ? err.code : 'auto_renew_failed';
+        return {
+          status: 200,
+          data: {
+            ok: false,
+            state: 'error',
+            error: code,
+            detail: String(err?.message || code).slice(0, 160),
+          },
+        };
+      }
+
+      if (!loginOut.ok) {
+        return {
+          status: 200,
+          data: {
+            ok: false,
+            state: loginOut.state || 'error',
+            error: loginOut.error || 'auto_renew_failed',
+            detail: loginOut.detail || null,
+          },
+        };
+      }
+
+      await dismissMusePromoOverlays(page).catch(() => {});
+      const liveBanners = await getLiveBannersText(page, 4000);
+      const bannerLimit = parseTokenLimitFromText(liveBanners, { patterns: SELECTORS.tokenLimitTextPatterns });
+      const scraped = await scrapeUsageAndConnectors(page);
+      const { usage, connectors } = scraped;
+      const sessionBlob = await ctx.storageState();
+
+      const exhaustedByUsage = Boolean(
+        usage
+        && typeof usage.weeklyUsedPct === 'number'
+        && usage.weeklyUsedPct >= 100
+        && (usage.additionalUsedPct === null || usage.additionalUsedPct >= 100),
+      );
+      const tokenLimited = bannerLimit.tokenLimited || exhaustedByUsage;
+      const tokenLimitResetAt = bannerLimit.tokenLimitResetAt
+        || (tokenLimited && usage?.weeklyResetsText
+          ? parseResetTimestampIso(usage.weeklyResetsText, Date.now(), { weeklyCalendar: true })
+          : null);
+      const tokenLimitReason = bannerLimit.tokenLimitReason
+        || (exhaustedByUsage
+          ? (usage?.weeklyResetsText ? `Weekly limit 100% (resets ${usage.weeklyResetsText})` : 'muse_usage_100pct')
+          : null);
+
+      return {
+        status: 200,
+        data: {
+          ok: true,
+          state: tokenLimited ? 'token_limited' : 'healthy',
+          detail: 'renewed',
+          tokenLimited,
+          tokenLimitResetAt,
+          tokenLimitReason,
+          usage,
+          connectors,
+          sessionBlob,
+        },
+      };
+    } finally {
+      await ctx.close().catch(() => {});
+      rmSync(profileDir, { recursive: true, force: true });
+    }
+  }));
+}
+
 async function teardownLoginSession() {
   const sess = activeLoginSession;
   if (!sess) return;
@@ -1834,7 +1964,7 @@ function waitForTcpPort(port, timeoutMs = 15000, proc = null) {
 async function handleStartLoginSession(body) {
   return withLoginLock(async () => {
     const egressMode = String(body.egressMode || (body.regionId === 'direct' ? 'direct' : DEFAULT_EGRESS_MODE)).trim().toLowerCase();
-    const effectiveProxy = egressMode === 'direct' ? null : body.bridgeProxyUrl;
+    const effectiveProxy = body.bridgeProxyUrl || null;
     const vpn = await verifyLocalUsVpn(effectiveProxy, egressMode);
     if (!vpn.ok) {
       return { status: 503, data: { ok: false, error: 'muse_us_vpn_unavailable', reason: vpn.reason } };
@@ -2023,6 +2153,12 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/check-session') {
       const body = await readJsonBody(req);
       const out = await handleCheckSession(body);
+      sendJson(res, out.status, out.data);
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/renew-session') {
+      const body = await readJsonBody(req);
+      const out = await handleRenewSession(body);
       sendJson(res, out.status, out.data);
       return;
     }

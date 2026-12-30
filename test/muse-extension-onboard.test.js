@@ -1252,7 +1252,7 @@ test('auto-renew selects only eligible due Tmail accounts, schedules alarms, ren
   const bgSrc = fs.readFileSync(path.join(EXT_DIR, 'background.js'), 'utf8');
   const onboardSrc = fs.readFileSync(path.join(EXT_DIR, 'onboard-utils.js'), 'utf8');
 
-  const nowMs = Date.parse('2026-12-27T15:00:00Z');
+  const nowMs = Date.now();
   const createdAlarms = [];
   const clearedAlarms = [];
   const removedWindows = [];
@@ -1272,7 +1272,7 @@ test('auto-renew selects only eligible due Tmail accounts, schedules alarms, ren
   const mockAccounts = [
     { name: 'muse-1', enabled: true, email: 'me@gmail.com', hasPassword: true, hasSession: true, state: 'login_required', egress: { ok: true } },
     { name: 'muse-4', enabled: true, email: 'a@wapium.com', hasPassword: true, hasSession: true, state: 'login_required', vmAuthExpiresAt: null, vmAuthExpiringSoon: true, egress: { ok: true } },
-    { name: 'muse-10', enabled: true, email: 'b@wapium.com', hasPassword: true, hasSession: true, state: 'healthy', vmAuthExpiresAt: '2026-12-29T15:00:00.000Z', vmAuthExpiringSoon: false, egress: { ok: true } },
+    { name: 'muse-10', enabled: true, email: 'b@wapium.com', hasPassword: true, hasSession: true, state: 'healthy', vmAuthExpiresAt: new Date(nowMs + 48 * 3_600_000).toISOString(), vmAuthExpiringSoon: false, egress: { ok: true } },
     { name: 'muse-13', enabled: true, email: 'c@wapium.com', hasPassword: true, hasSession: true, state: 'vpn_unavailable', vmAuthExpiresAt: null, vmAuthExpiringSoon: true, egress: { ok: false } },
     { name: 'muse-off', enabled: false, email: 'd@wapium.com', hasPassword: true, hasSession: false, state: 'disabled', egress: { ok: true } },
   ];

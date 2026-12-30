@@ -23,6 +23,7 @@ import { validateMuseConfig, DEFAULT_MUSE_CONFIG } from "./muse-config.js";
 import { MuseVpnGuard } from "./muse-vpn-guard.js";
 import { MuseAccountStore } from "./muse-accounts.js";
 import { createMuseTransport } from "./muse-transport.js";
+import { createMuseDirectRelay } from "./muse-direct-relay.js";
 import { createMuseControlHandler, isClientKeyAllowedForMuse, isMuseAgentAllowedPath } from "./control-muse.js";
 import { isMuseModelName, listAvailableMuseModels, handleMuseOpenAiRequest } from "./muse-openai-adapter.js";
 import { resolveMuseCodeApiKey, executeMuseCodeApiCall } from "./muse-code-oauth.js";
@@ -649,9 +650,22 @@ export function createProxyServer(
     regions: Object.keys(museConfig.regions || { direct: true }),
     defaultRegion: museConfig.defaultRegion || "direct",
   });
-  const museTransport = hooks.museTransport || createMuseTransport({ config: museConfig, vpnGuard: museVpnGuard });
+  const museDirectRelay = hooks.museDirectRelay || createMuseDirectRelay({
+    getMuseConfig: () => resolveMuseConfig(),
+  });
+  const museTransport = hooks.museTransport || createMuseTransport({
+    config: museConfig,
+    vpnGuard: museVpnGuard,
+    getDirectRelayUrl: () => museDirectRelay.getProxyUrl(),
+    ...(!hooks.museVpnGuard && !hooks.museDirectRelay
+      ? { resolveDirectRelayUrl: () => museDirectRelay.startIfNeeded() }
+      : {}),
+  });
   if (museConfig.enabled && !hooks.museVpnGuard) {
     museVpnGuard.start();
+  }
+  if (museConfig.enabled && !hooks.museVpnGuard && !hooks.museTransport) {
+    museDirectRelay.startIfNeeded().catch(() => {});
   }
   const readMuseReadOnly = () => {
     const cfg = resolveMuseConfig();
@@ -686,14 +700,27 @@ export function createProxyServer(
   });
   /** @type {ReturnType<typeof setInterval> | null} */
   let museUsageTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let museBootSweepTimer = null;
   const startMuseUsageTimer = () => {
     if (museUsageTimer || hooks.museVpnGuard || hooks.museTransport) return;
     museUsageTimer = setInterval(() => {
       handleMuseControl.runPeriodicUsageProbe().catch(() => {});
     }, 60_000);
     museUsageTimer.unref?.();
+    if (!museBootSweepTimer) {
+      museBootSweepTimer = setTimeout(() => {
+        museBootSweepTimer = null;
+        handleMuseControl.runPeriodicUsageProbe().catch(() => {});
+      }, 5_000);
+      museBootSweepTimer.unref?.();
+    }
   };
   const stopMuseUsageTimer = () => {
+    if (museBootSweepTimer) {
+      clearTimeout(museBootSweepTimer);
+      museBootSweepTimer = null;
+    }
     if (museUsageTimer) {
       clearInterval(museUsageTimer);
       museUsageTimer = null;
@@ -6880,9 +6907,13 @@ export function createProxyServer(
       if (museConfig.enabled) {
         museVpnGuard?.start?.();
         museVpnGuard?.probeAllRegions?.({ forceRefresh: true })?.catch?.(() => {});
+        if (!hooks.museTransport) {
+          museDirectRelay?.startIfNeeded?.()?.catch?.(() => {});
+        }
         startMuseUsageTimer();
       } else {
         museVpnGuard?.stop?.();
+        museDirectRelay?.stop?.()?.catch?.(() => {});
         stopMuseUsageTimer();
       }
     }
@@ -6901,6 +6932,7 @@ export function createProxyServer(
     requestInspector.closeAll();
     alertNotifier.stop();
     museVpnGuard?.stop?.();
+    museDirectRelay?.stop?.()?.catch?.(() => {});
     stopMuseUsageTimer();
     agyPool?.stopAll();
     agyChecks?.stop?.();

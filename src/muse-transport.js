@@ -13,6 +13,7 @@ import http from 'node:http';
 import { validateBridgeHttpUrl } from './muse-config.js';
 import { MuseUsVpnUnavailableError } from './muse-vpn-guard.js';
 import { HttpApiMuseTransport } from './muse-transport-http.js';
+import { shouldUseMuseDirectRelay } from './muse-direct-relay.js';
 
 const MAX_BRIDGE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB (accommodates Playwright storageState)
 
@@ -91,12 +92,49 @@ function bridgeRequest(baseUrl, method, path, { body = undefined, secret = null,
 
 export class BrowserBridgeTransport {
   /**
-   * @param {{ config: any, vpnGuard: any }} opts
+   * @param {{
+   *   config: any,
+   *   vpnGuard: any,
+   *   getDirectRelayUrl?: (() => string | null) | null,
+   *   resolveDirectRelayUrl?: (() => Promise<string | null> | string | null) | null,
+   * }} opts
    */
-  constructor({ config, vpnGuard }) {
+  constructor({ config, vpnGuard, getDirectRelayUrl = null, resolveDirectRelayUrl = null }) {
     this.kind = 'browser-bridge';
     this._config = config;
     this._vpnGuard = vpnGuard;
+    this._getDirectRelayUrl = typeof getDirectRelayUrl === 'function' ? getDirectRelayUrl : null;
+    this._resolveDirectRelayUrl = typeof resolveDirectRelayUrl === 'function' ? resolveDirectRelayUrl : null;
+  }
+
+  /**
+   * Resolve bridge proxy URL for an operation. For `direct` accounts when `resolveDirectRelayUrl`
+   * is wired (production remote Tailscale bridge), lazily starts/retries the Tailscale direct
+   * relay and fails closed with 503 if the relay is required but unavailable.
+   *
+   * @param {string} egressMode
+   * @param {any} region
+   * @returns {Promise<string | null>}
+   */
+  async _resolveBridgeProxyUrl(egressMode, region) {
+    if (egressMode === 'direct') {
+      if (this._resolveDirectRelayUrl) {
+        const resolved = await this._resolveDirectRelayUrl();
+        if (resolved) return resolved;
+        if (shouldUseMuseDirectRelay({
+          bridgeUrl: this._config?.bridgeUrl,
+          localBindIp: this._config?.novncBindIp,
+        })) {
+          throw new MuseUsVpnUnavailableError(
+            'Local Tailscale direct-egress relay is unavailable for remote muse-browser-bridge',
+            { regionId: 'direct', reason: 'direct_relay_unavailable' },
+          );
+        }
+        return null;
+      }
+      return this._getDirectRelayUrl ? (this._getDirectRelayUrl() || null) : null;
+    }
+    return region?.bridgeProxyUrl || null;
   }
 
   /** @param {any} nextConfig */
@@ -168,7 +206,7 @@ export class BrowserBridgeTransport {
         accountName: account.name,
         regionId,
         egressMode,
-        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        bridgeProxyUrl: await this._resolveBridgeProxyUrl(egressMode, region),
         timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         threadId: newThread ? null : (threadId || account.defaultThreadId || null),
@@ -273,7 +311,7 @@ export class BrowserBridgeTransport {
         accountName: account.name,
         regionId,
         egressMode,
-        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        bridgeProxyUrl: await this._resolveBridgeProxyUrl(egressMode, region),
         timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         exchangeDir: account.exchangeDir || null,
@@ -319,6 +357,74 @@ export class BrowserBridgeTransport {
   }
 
   /**
+   * Perform headless server-side OTP login renewal via `muse-browser-bridge`
+   * so `hatch_sess` and `hatch_vml` are minted directly on the server's verified egress.
+   *
+   * @param {{ account: any, password?: string | null, timeoutMs?: number }} params
+   */
+  async renewSession({ account, password = null, timeoutMs = 150_000 }) {
+    const regionId = account.vpnRegion || this._config?.defaultRegion || 'direct';
+    const region = this._regionConfig(regionId);
+    const egressMode = region.egressType || (regionId === 'direct' ? 'direct' : 'gluetun');
+    const vpn = await this._vpnGuard.assertUsEgress(regionId);
+
+    const res = await bridgeRequest(this._bridgeBaseUrl(), 'POST', '/renew-session', {
+      secret: this._bridgeSecret(),
+      timeoutMs,
+      body: {
+        accountName: account.name,
+        email: account.email || '',
+        password: password || '',
+        regionId,
+        egressMode,
+        bridgeProxyUrl: await this._resolveBridgeProxyUrl(egressMode, region),
+        timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
+        baseUrl: this._config?.baseUrl || 'https://muse.ai',
+        timeoutMs,
+      },
+    });
+    if (res.status === 503 && res.json?.error === 'muse_us_vpn_unavailable') {
+      await this._vpnGuard.verifyRegion(regionId, { forceRefresh: true }).catch(() => {});
+      throw new MuseUsVpnUnavailableError(
+        `US VPN egress rejected by muse-browser-bridge for region "${regionId}" (${res.json?.reason || 'bridge_503'})`,
+        {
+          regionId,
+          reason: res.json?.reason || 'bridge_us_vpn_unavailable',
+          country: res.json?.country ?? null,
+          ip: res.json?.ip ?? null,
+        },
+      );
+    }
+    if (res.status < 200 || res.status >= 300 || !res.json) {
+      return {
+        ok: false,
+        state: 'error',
+        error: res.json?.error || `bridge_http_${res.status || 0}`,
+        detail: res.json?.detail || null,
+        sessionBlob: null,
+        usage: null,
+        connectors: null,
+        egressIp: vpn.ip,
+        egressCountry: vpn.country,
+      };
+    }
+    return {
+      ok: Boolean(res.json.ok && res.json.sessionBlob),
+      state: res.json.state || (res.json.ok ? 'healthy' : 'error'),
+      error: res.json.error || null,
+      detail: res.json.detail || null,
+      tokenLimited: Boolean(res.json.tokenLimited || res.json.state === 'token_limited'),
+      tokenLimitResetAt: typeof res.json.tokenLimitResetAt === 'string' ? res.json.tokenLimitResetAt : null,
+      tokenLimitReason: typeof res.json.tokenLimitReason === 'string' ? res.json.tokenLimitReason : null,
+      usage: res.json.usage && typeof res.json.usage === 'object' ? res.json.usage : null,
+      connectors: res.json.connectors && typeof res.json.connectors === 'object' ? res.json.connectors : null,
+      sessionBlob: res.json.sessionBlob && typeof res.json.sessionBlob === 'object' ? res.json.sessionBlob : null,
+      egressIp: vpn.ip,
+      egressCountry: vpn.country,
+    };
+  }
+
+  /**
    * Start a single-use Tailscale-bound noVNC guided human login session.
    *
    * @param {{ account: any, ttlSeconds?: number }} params
@@ -339,7 +445,7 @@ export class BrowserBridgeTransport {
         accountName: account.name,
         regionId,
         egressMode,
-        bridgeProxyUrl: egressMode === 'direct' ? null : region.bridgeProxyUrl,
+        bridgeProxyUrl: await this._resolveBridgeProxyUrl(egressMode, region),
         timezone: region.timezone || (egressMode === 'direct' ? 'Europe/Warsaw' : 'America/New_York'),
         baseUrl: this._config?.baseUrl || 'https://muse.ai',
         novncBindIp: expectedHost,
@@ -412,10 +518,15 @@ export class BrowserBridgeTransport {
  * Factory returning a transport dispatcher that supports both `browser-bridge`
  * and `http-api` per-account or globally via a unified `MuseTransport` contract.
  *
- * @param {{ config: any, vpnGuard: any }} opts
+ * @param {{
+ *   config: any,
+ *   vpnGuard: any,
+ *   getDirectRelayUrl?: (() => string | null) | null,
+ *   resolveDirectRelayUrl?: (() => Promise<string | null> | string | null) | null,
+ * }} opts
  */
-export function createMuseTransport({ config, vpnGuard }) {
-  const browserBridge = new BrowserBridgeTransport({ config, vpnGuard });
+export function createMuseTransport({ config, vpnGuard, getDirectRelayUrl = null, resolveDirectRelayUrl = null }) {
+  const browserBridge = new BrowserBridgeTransport({ config, vpnGuard, getDirectRelayUrl, resolveDirectRelayUrl });
   const httpApi = new HttpApiMuseTransport({ config, vpnGuard });
 
   const pick = (account) => {
@@ -434,6 +545,7 @@ export function createMuseTransport({ config, vpnGuard }) {
     health: (regionId, kind) => (kind === 'http-api' ? httpApi.health(regionId) : browserBridge.health(regionId)),
     sendMessage: (params) => pick(params.account).sendMessage(params),
     checkSession: (params) => pick(params.account).checkSession(params),
+    renewSession: (params) => browserBridge.renewSession(params),
     startLoginSession: (params) => pick(params.account).startLoginSession(params),
     completeLoginSession: (params) => browserBridge.completeLoginSession(params),
     cancelLoginSession: (params) => browserBridge.cancelLoginSession(params),

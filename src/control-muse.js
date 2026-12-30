@@ -20,7 +20,18 @@ import { isDeepStrictEqual } from 'node:util';
 import { readControlBody } from './control-body.js';
 import { SlidingWindowRpmLimiter } from './routing-policy.js';
 import { MuseUsVpnUnavailableError, MUSE_US_VPN_ERROR_CODE } from './muse-vpn-guard.js';
-import { normalizeMuseAccountName, isValidMuseAccountNameSegment, parseDriveAccountReply } from './muse-accounts.js';
+import {
+  normalizeMuseAccountName,
+  isValidMuseAccountNameSegment,
+  parseDriveAccountReply,
+  extractVmAuthExpiresAt,
+} from './muse-accounts.js';
+import {
+  DEFAULT_MUSE_RENEW_LEAD_MS,
+  resolveMuseAutoOtpProvider,
+  selectMuseAutoRenewTargets,
+  getMuseRenewCooldownMs,
+} from './muse-auto-renew.js';
 import { getMuseResetTime } from './muse-reset-date.js';
 import { sanitizeMuseForViewer } from './viewer-sanitizer.js';
 import { syncTokenLimitToAkta } from './muse-akta-sync.js';
@@ -629,6 +640,185 @@ export function createMuseControlHandler({
       return {
         status: 502,
         body: { ok: false, error: 'muse_probe_failed', detail: err?.message || 'probe_failed', account: accountName },
+      };
+    } finally {
+      endPendingOp(accountName);
+    }
+  }
+
+  /**
+   * Renew a single Muse account server-side via `muse-browser-bridge`:
+   * 1. If the stored session already holds a fresh `hatch_vml` (> 6h remaining) and was
+   *    merely marked `login_required`, first verify via passive `executeProbe` before
+   *    requesting a new OTP email.
+   * 2. Otherwise perform full headless OTP login via `transport.renewSession`.
+   *
+   * @param {string} accountName
+   * @param {{ isPeriodic?: boolean, tryFastProbeFirst?: boolean }} [opts]
+   */
+  async function executeRenew(accountName, { isPeriodic = false, tryFastProbeFirst = true } = {}) {
+    const cfg = getMuseConfig();
+    const store = getMuseStore();
+    const vpnGuard = getMuseVpnGuard();
+    const transport = getMuseTransport();
+    const internal = store.getInternalAccount(accountName);
+    if (!internal) {
+      return { status: 404, body: { ok: false, error: `Muse account "${accountName}" not found` } };
+    }
+    if (!internal.enabled) {
+      return { status: 409, body: { ok: false, error: 'muse_account_disabled', account: accountName } };
+    }
+    if (internal.transport === 'http-api') {
+      return { status: 422, body: { ok: false, error: 'muse_http_api_no_web_renew', account: accountName } };
+    }
+
+    const existingVmExp = extractVmAuthExpiresAt(internal.sessionBlob);
+    const existingVmMs = existingVmExp ? Date.parse(existingVmExp) : NaN;
+    const hasFreshVmCookie = Number.isFinite(existingVmMs) && (existingVmMs - now()) > DEFAULT_MUSE_RENEW_LEAD_MS;
+    if (tryFastProbeFirst && internal.sessionBlob && hasFreshVmCookie) {
+      const fastOut = await executeProbe(accountName, { includeUsage: true, isPeriodic });
+      const fastState = fastOut.body?.probe?.state || fastOut.body?.account?.state;
+      if (fastOut.status === 200 && ['healthy', 'awaiting_approval', 'token_limited'].includes(fastState)) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            renewed: true,
+            recoveredWithoutOtp: true,
+            account: fastOut.body.account,
+            state: fastState,
+          },
+        };
+      }
+    }
+
+    const provider = resolveMuseAutoOtpProvider(internal.email);
+    if (!provider || (provider === 'tmail' && !internal.password)) {
+      return {
+        status: 422,
+        body: { ok: false, error: 'otp_mailbox_unavailable', account: accountName },
+      };
+    }
+    if (typeof transport?.renewSession !== 'function') {
+      return {
+        status: 501,
+        body: { ok: false, error: 'muse_renew_transport_unsupported', account: accountName },
+      };
+    }
+
+    const wasTokenLimited = internal.state === 'token_limited' || Boolean(internal.tokenLimitReportedAt);
+    beginPendingOp(accountName);
+    try {
+      await vpnGuard.assertUsEgress(internal.vpnRegion);
+      const renewOut = await transport.renewSession({
+        account: internal,
+        password: internal.password || null,
+      });
+      const current = store.getInternalAccount(accountName);
+      if (
+        !current
+        || !current.enabled
+        || current.transport === 'http-api'
+        || current.vpnRegion !== internal.vpnRegion
+        || current.email !== internal.email
+      ) {
+        return { status: 409, body: { ok: false, error: 'muse_account_changed', account: accountName } };
+      }
+
+      if (!renewOut.ok || !renewOut.sessionBlob) {
+        const errCode = renewOut.error || 'auto_renew_failed';
+        try {
+          onAudit?.({
+            account: accountName,
+            action: 'muse.auto_renew_session',
+            exchangeDir: internal.exchangeDir || null,
+            outcome: `failed:${errCode}`,
+            at: new Date(now()).toISOString(),
+          });
+        } catch { /* non-fatal */ }
+        return {
+          status: errCode === 'human_gate' ? 409 : 502,
+          body: {
+            ok: false,
+            error: errCode,
+            detail: renewOut.detail || null,
+            account: accountName,
+          },
+        };
+      }
+
+      await store.saveSession(accountName, renewOut.sessionBlob);
+      const readUsage = Number.isFinite(renewOut.usage?.weeklyUsedPct);
+      const updated = await store.recordProbeResult(accountName, {
+        state: renewOut.state || 'healthy',
+        detail: 'renewed',
+        tokenLimited: Boolean(renewOut.tokenLimited),
+        tokenLimitResetAt: renewOut.tokenLimitResetAt || null,
+        tokenLimitReason: renewOut.tokenLimitReason || null,
+        usage: renewOut.usage || null,
+        requiresFreshUsage: internal.transport !== 'http-api' && wasTokenLimited,
+        connectors: renewOut.connectors || null,
+        refreshedSessionBlob: renewOut.sessionBlob,
+        ...(readUsage ? { usageCheck: { result: 'read', automatic: isPeriodic } } : {}),
+      });
+
+      if (renewOut.tokenLimited || renewOut.state === 'token_limited') {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'report',
+          source: 'agent-lb',
+        }).catch(() => {});
+      } else if (
+        (wasTokenLimited || (readUsage && internal.usage?.weeklyUsedPct >= 100 && renewOut.usage.weeklyUsedPct < 100))
+        && readUsage
+        && updated
+        && !updated.tokenLimitReportedAt
+        && (updated.state === 'healthy' || updated.state === 'awaiting_approval')
+      ) {
+        syncToAkta({
+          aktaSyncConfig: cfg?.aktaSync,
+          workerName: accountName,
+          action: 'clear',
+          source: 'agent-lb',
+        }).catch(() => {});
+      }
+
+      try {
+        onAudit?.({
+          account: accountName,
+          action: 'muse.auto_renew_session',
+          exchangeDir: internal.exchangeDir || null,
+          outcome: 'renewed',
+          at: new Date(now()).toISOString(),
+        });
+      } catch { /* non-fatal */ }
+
+      const publicWithEgress = store.getPublic(accountName, { vpnStatusByRegion: vpnGuard.statusSnapshot() }) || updated;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          renewed: true,
+          account: publicWithEgress,
+          state: publicWithEgress?.state || 'healthy',
+        },
+      };
+    } catch (err) {
+      if (err instanceof MuseUsVpnUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: MUSE_US_VPN_ERROR_CODE,
+            region: err.regionId || internal.vpnRegion,
+            reason: err.reason,
+          },
+        };
+      }
+      return {
+        status: 502,
+        body: { ok: false, error: 'muse_renew_failed', detail: err?.message || 'renew_failed', account: accountName },
       };
     } finally {
       endPendingOp(accountName);
@@ -1503,6 +1693,121 @@ export function createMuseControlHandler({
       return true;
     }
 
+    // 4d. POST /api/muse/accounts/:name/renew & POST /api/muse/renew-expired (Admin or Operator: server-side OTP session renewal)
+    const renewNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/renew$/);
+    if (req.method === 'POST' && renewNamedMatch) {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session renewal' });
+        return true;
+      }
+      let name;
+      try {
+        name = normalizeMuseAccountName(decodeURIComponent(renewNamedMatch[1]));
+      } catch (err) {
+        sendJson(res, 400, { ok: false, error: err?.message || 'invalid account name' });
+        return true;
+      }
+      const opToken = await acquireManualBridgeOp('renew', name, res);
+      if (!opToken) {
+        if (!res.writableEnded) sendJson(res, 409, buildBridgeBusyBody());
+        return true;
+      }
+      try {
+        const out = await executeRenew(name, { isPeriodic: false });
+        if (out.body?.ok) renewCooldowns.delete(name);
+        else renewCooldowns.set(name, now() + getMuseRenewCooldownMs(out.body?.error));
+        sendJson(res, out.status, out.body);
+      } finally {
+        releaseBridgeOp(opToken);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && normApiPath === '/api/muse/renew-expired') {
+      if (isClientKeyCaller || (!isAdmin && !isOperator)) {
+        sendJson(res, 403, { ok: false, error: 'administrator or operator role required for session renewal' });
+        return true;
+      }
+      let body = {};
+      try {
+        body = await parseJsonObject(req, 4 * 1024);
+      } catch (err) {
+        sendJson(res, err?.statusCode || 400, { ok: false, error: err?.message || 'invalid request body' });
+        return true;
+      }
+      const runAsync = body.async === true;
+      const opToken = await acquireManualBridgeOp('renew-expired', null, res);
+      if (!opToken) {
+        if (!res.writableEnded) sendJson(res, 409, buildBridgeBusyBody());
+        return true;
+      }
+
+      const vpnMap = await vpnGuard.probeAllRegions().catch(() => vpnGuard.statusSnapshot());
+      const allPublic = store.listPublic({ vpnStatusByRegion: vpnMap });
+      const targets = selectMuseAutoRenewTargets(allPublic, {
+        nowMs: now(),
+        cooldownUntilByAccount: renewCooldowns,
+        ignoreCooldown: true,
+      });
+
+      const runBatch = async () => {
+        const results = [];
+        try {
+          for (const acc of targets) {
+            if (activeBridgeOp && activeBridgeOp.token === opToken) {
+              activeBridgeOp.account = acc.name;
+            }
+            const out = await executeRenew(acc.name, { isPeriodic: false });
+            const ok = Boolean(out.body?.ok);
+            if (ok) renewCooldowns.delete(acc.name);
+            else renewCooldowns.set(acc.name, now() + getMuseRenewCooldownMs(out.body?.error));
+            results.push({
+              account: acc.name,
+              status: out.status,
+              ok,
+              state: out.body?.state || out.body?.account?.state || null,
+              error: out.body?.error || null,
+              detail: out.body?.detail || null,
+            });
+          }
+          return results;
+        } finally {
+          releaseBridgeOp(opToken);
+        }
+      };
+
+      if (runAsync) {
+        if (targets.length === 0) {
+          releaseBridgeOp(opToken);
+          sendJson(res, 200, { ok: true, started: false, async: true, total: 0, renewed: 0, failed: 0, results: [] });
+          return true;
+        }
+        if (activeBridgeOp && activeBridgeOp.token === opToken) {
+          activeBridgeOp.account = targets[0].name;
+        }
+        sendJson(res, 202, {
+          ok: true,
+          started: true,
+          async: true,
+          total: targets.length,
+        });
+        runBatch().catch(() => {});
+        return true;
+      }
+
+      const results = await runBatch();
+      const renewed = results.filter((r) => r.ok).length;
+      sendJson(res, 200, {
+        ok: true,
+        started: targets.length > 0,
+        total: targets.length,
+        renewed,
+        failed: results.length - renewed,
+        results,
+      });
+      return true;
+    }
+
     // 5. POST /api/muse/accounts/:name/send
     const sendNamedMatch = normApiPath.match(/^\/api\/muse\/accounts\/([^/]+)\/send$/);
     if (req.method === 'POST' && sendNamedMatch) {
@@ -1693,9 +1998,26 @@ export function createMuseControlHandler({
     return executeProbe(name, opts);
   };
 
+  handleMuseControl.renewAccount = async (name, opts = {}) => {
+    if (opts && opts.isPeriodic) {
+      const opToken = acquireBridgeOp('auto-renew', name, 'periodic');
+      if (!opToken) {
+        return { status: 409, body: buildBridgeBusyBody() };
+      }
+      try {
+        return await executeRenew(name, opts);
+      } finally {
+        releaseBridgeOp(opToken);
+      }
+    }
+    return executeRenew(name, opts);
+  };
+
   let periodicProbeRunning = false;
   const regularChecks = new Map();
   const resetRetries = new Map();
+  /** @type {Map<string, number>} */
+  const renewCooldowns = new Map();
   const resetRetryMs = 5 * 60_000;
 
   handleMuseControl.runPeriodicUsageProbe = async () => {
@@ -1707,7 +2029,36 @@ export function createMuseControlHandler({
     try {
       const startedAt = now();
       const intervalMs = getMuseConfig().periodicCheckIntervalMs || 1_800_000;
-      const accounts = getMuseStore().listPublic().filter((acc) => acc.enabled && acc.hasSession);
+      const vpnSnapshot = getMuseVpnGuard()?.statusSnapshot?.() || null;
+      const allAccounts = getMuseStore().listPublic({ vpnStatusByRegion: vpnSnapshot });
+      const allKnownNames = new Set(allAccounts.map((acc) => acc.name));
+      for (const name of renewCooldowns.keys()) {
+        if (!allKnownNames.has(name)) renewCooldowns.delete(name);
+      }
+
+      // 1. Proactive 24/7 server-side session & `hatch_vml` VM token auto-renewal
+      if (getMuseConfig()?.transport !== 'http-api' && typeof getMuseTransport()?.renewSession === 'function') {
+        const renewTargets = selectMuseAutoRenewTargets(allAccounts, {
+          nowMs: startedAt,
+          cooldownUntilByAccount: renewCooldowns,
+          ignoreCooldown: false,
+        });
+        for (const acc of renewTargets) {
+          if (!canProbe()) break;
+          if (acc.activeInflight || (renewCooldowns.get(acc.name) || 0) > now()) continue;
+          const out = await handleMuseControl.renewAccount(acc.name, { isPeriodic: true }).catch(() => null);
+          if (out?.status === 409 && out?.body?.error === 'muse_bridge_busy') break;
+          if (out?.body?.ok) {
+            renewCooldowns.delete(acc.name);
+            regularChecks.set(acc.name, now());
+          } else {
+            renewCooldowns.set(acc.name, now() + getMuseRenewCooldownMs(out?.body?.error));
+          }
+        }
+      }
+
+      // 2. Periodic quota reset & usage probes
+      const accounts = getMuseStore().listPublic({ vpnStatusByRegion: vpnSnapshot }).filter((acc) => acc.enabled && acc.hasSession);
       const activeNames = new Set(accounts.map((acc) => acc.name));
       const due = new Set(accounts.filter((acc) => acc.transport !== 'http-api'
         && getMuseResetTime(acc) <= startedAt).map((acc) => acc.name));

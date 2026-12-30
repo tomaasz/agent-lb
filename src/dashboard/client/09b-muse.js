@@ -45,7 +45,7 @@ var museFleetModule = (function () {
     var n = 0;
     for (var i = 0; i < data.accounts.length; i += 1) {
       var a = data.accounts[i];
-      if (!a || !a.enabled) continue;
+      if (!a || !a.enabled || a.transport === 'http-api') continue;
       if (a.state === 'vpn_unavailable' || (a.egress && a.egress.ok === false)) continue;
       var em = String(a.email || '').trim().toLowerCase();
       var isTuan89 = /@(?:tuan89\.site|shoptoolgiare\.com)$/.test(em);
@@ -63,21 +63,25 @@ var museFleetModule = (function () {
     var btn = byId('btnMuseExtRenewExpired');
     if (!btn) return;
     var dueCount = countMuseRenewCandidates(lastMuseData);
+    var bridgeRenewBusy = Boolean(
+      lastMuseData
+      && (lastMuseData.bridgeBusyOp === 'renew-expired'
+        || lastMuseData.bridgeBusyOp === 'renew'
+        || lastMuseData.bridgeBusyOp === 'auto-renew'),
+    );
     var supported = Boolean(
-      extBridgeVersion
-      && compareSemver(extBridgeVersion, '2.6.0') >= 0
-      && !(lastMuseData && lastMuseData.viewerMode)
-      && (dueCount > 0 || renewingExpired),
+      !(lastMuseData && lastMuseData.viewerMode)
+      && (dueCount > 0 || renewingExpired || bridgeRenewBusy),
     );
     if (!supported) {
       btn.classList.add('is-hidden');
       return;
     }
     btn.classList.remove('is-hidden');
-    btn.disabled = renewingExpired;
+    btn.disabled = renewingExpired || isManualMuseCheckRunning(lastMuseData);
     var lbl = btn.querySelector('.btn-label');
     if (lbl) {
-      lbl.textContent = renewingExpired
+      lbl.textContent = (renewingExpired || bridgeRenewBusy)
         ? t('museExtRenewingBtn')
         : (t('museExtRenewExpiredBtn') + ' (' + dueCount + ')');
     }
@@ -469,11 +473,14 @@ var museFleetModule = (function () {
         acct = Object.keys(checkingAccounts)[0];
       }
     }
-    var opLabel = op === 'check-drive'
-      ? t('museBusyOpDrive')
-      : (op === 'check-all'
-        ? t('museBusyOpAll')
-        : (op === 'periodic-check' ? t('museBusyOpBg') : t('museBusyOpCheck')));
+    var isRenewOp = op === 'auto-renew' || op === 'renew' || op === 'renew-expired';
+    var opLabel = isRenewOp
+      ? String(t('museExtRenewingBtn') || 'Odnawianie').replace(/\.+$/, '')
+      : (op === 'check-drive'
+        ? t('museBusyOpDrive')
+        : (op === 'check-all'
+          ? t('museBusyOpAll')
+          : (op === 'periodic-check' ? t('museBusyOpBg') : t('museBusyOpCheck'))));
     var target = acct ? (': ' + formatMuseDisplayName({ name: acct })) : '';
     var extras = [];
     if (data && data.bridgeBusySource === 'client-key') extras.push('akta-trans');
@@ -1615,23 +1622,36 @@ var museFleetModule = (function () {
     if (btnExtRenew) {
       btnExtRenew.addEventListener('click', function () {
         if (renewingExpired) return;
+        if (isManualMuseCheckRunning(lastMuseData)) {
+          notifyMuse(t('museBridgeBusyErr'), true);
+          return;
+        }
         renewingExpired = true;
         refreshExtRenewButton();
-        callMuseExtension('renew_expired')
+        notifyMuse(t('museExtRenewStartedMsg'));
+        apiCall('/agent-lb/api/muse/renew-expired', 'POST', { async: true })
           .then(function (res) {
+            renewingExpired = false;
+            refreshExtRenewButton();
             if (!res || !res.ok) {
-              renewingExpired = false;
-              refreshExtRenewButton();
-              notifyMuse((res && res.error) || 'Failed to renew Muse accounts', true);
+              var errTxt = (res && res.error === 'muse_bridge_busy')
+                ? t('museBridgeBusyErr')
+                : ((res && res.error) || 'Failed to renew Muse accounts');
+              notifyMuse(errTxt, true);
+              loadMuseFleet();
               return;
             }
-            if (res.started) {
-              notifyMuse(t('museExtRenewStartedMsg'));
-            } else {
-              renewingExpired = false;
-              refreshExtRenewButton();
+            if (!res.started || !res.total) {
               notifyMuse(t('museExtRenewNoneMsg'));
+            } else if (!res.async) {
+              notifyMuse(
+                t('museExtRenewDoneMsg')
+                  .replace('{ok}', String(res.renewed || 0))
+                  .replace('{total}', String(res.total || 0)),
+                (res.renewed || 0) === 0 && (res.failed || 0) > 0,
+              );
             }
+            loadMuseFleet();
           })
           .catch(function (err) {
             renewingExpired = false;
