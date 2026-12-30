@@ -13,7 +13,7 @@ import http from 'node:http';
 import { validateBridgeHttpUrl } from './muse-config.js';
 import { MuseUsVpnUnavailableError } from './muse-vpn-guard.js';
 import { HttpApiMuseTransport } from './muse-transport-http.js';
-import { shouldUseMuseDirectRelay } from './muse-direct-relay.js';
+import { resolveLocalMuseRelayBindIp, shouldUseMuseDirectRelay } from './muse-direct-relay.js';
 
 const MAX_BRIDGE_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB (accommodates Playwright storageState)
 
@@ -123,7 +123,7 @@ export class BrowserBridgeTransport {
         if (resolved) return resolved;
         if (shouldUseMuseDirectRelay({
           bridgeUrl: this._config?.bridgeUrl,
-          localBindIp: this._config?.novncBindIp,
+          localBindIp: resolveLocalMuseRelayBindIp(this._config),
         })) {
           throw new MuseUsVpnUnavailableError(
             'Local Tailscale direct-egress relay is unavailable for remote muse-browser-bridge',

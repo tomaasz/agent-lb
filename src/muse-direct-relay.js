@@ -14,6 +14,7 @@
 import dns from 'node:dns';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { isLoopbackAddr, isTailnetAddr, safeKeyEqual } from './access-control.js';
 import { classifyConnectIp } from './vault-provider.js';
@@ -34,6 +35,55 @@ export function isStrictTailscaleIpv4(rawIp) {
   const clean = rawIp.trim().replace(/^::ffff:/i, '');
   if (!clean || isLoopbackAddr(clean) || clean === '100.100.100.200') return false;
   return net.isIPv4(clean) && isTailnetAddr(clean);
+}
+
+/**
+ * Resolve the local Tailscale IPv4 address for this AgentLB host so a remote
+ * `muse-browser-bridge` (whose `novncBindIp` points to the remote bridge host, e.g.
+ * `100.96.24.39`, while this host's `tailscale0` is `100.87.39.48`) routes `direct`
+ * accounts back through this host's public IP.
+ *
+ * Priority:
+ * 1. Explicit `cfg.directRelayBindIp` (if strict Tailscale IPv4).
+ * 2. Active local `tailscale*` / `utun*` (or other non-internal) interface with strict Tailscale IPv4.
+ * 3. Fallback `cfg.novncBindIp` (for CI/test environments without a live `tailscale0` interface).
+ *
+ * @param {any} cfg
+ * @param {typeof os.networkInterfaces} [networkInterfacesFn]
+ * @returns {string | null}
+ */
+export function resolveLocalMuseRelayBindIp(cfg, networkInterfacesFn = os.networkInterfaces) {
+  if (typeof cfg?.directRelayBindIp === 'string' && isStrictTailscaleIpv4(cfg.directRelayBindIp)) {
+    return cfg.directRelayBindIp.trim();
+  }
+  let ifaces = null;
+  try {
+    ifaces = typeof networkInterfacesFn === 'function' ? networkInterfacesFn() : null;
+  } catch {
+    ifaces = null;
+  }
+  if (ifaces && typeof ifaces === 'object') {
+    /** @type {string | null} */
+    let fallbackTailnetIp = null;
+    for (const [ifName, entries] of Object.entries(ifaces)) {
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (!entry || entry.internal) continue;
+        const fam = entry.family;
+        if (fam !== 'IPv4' && fam !== 4) continue;
+        if (!isStrictTailscaleIpv4(entry.address)) continue;
+        if (/^(?:tailscale|ts|utun)/i.test(ifName)) {
+          return entry.address.trim();
+        }
+        if (!fallbackTailnetIp) fallbackTailnetIp = entry.address.trim();
+      }
+    }
+    if (fallbackTailnetIp) return fallbackTailnetIp;
+  }
+  if (typeof cfg?.novncBindIp === 'string' && isStrictTailscaleIpv4(cfg.novncBindIp)) {
+    return cfg.novncBindIp.trim();
+  }
+  return null;
 }
 
 /**
@@ -121,6 +171,7 @@ export function createPublicOnlyLookup(lookupFn = dns.lookup) {
  * @param {{
  *   getMuseConfig: () => any,
  *   lookup?: typeof dns.lookup,
+ *   networkInterfaces?: typeof os.networkInterfaces,
  *   allowLoopbackForTests?: boolean,
  *   maxTunnels?: number,
  *   idleTimeoutMs?: number,
@@ -130,6 +181,7 @@ export function createPublicOnlyLookup(lookupFn = dns.lookup) {
 export function createMuseDirectRelay({
   getMuseConfig,
   lookup = dns.lookup,
+  networkInterfaces = os.networkInterfaces,
   allowLoopbackForTests = false,
   maxTunnels = 128,
   idleTimeoutMs = 60_000,
@@ -169,8 +221,8 @@ export function createMuseDirectRelay({
       return null;
     }
     const targetBindHost = allowLoopbackForTests
-      ? (cfg.novncBindIp || '127.0.0.1')
-      : String(cfg.novncBindIp || '').trim();
+      ? (cfg.directRelayBindIp || cfg.novncBindIp || '127.0.0.1')
+      : (resolveLocalMuseRelayBindIp(cfg, networkInterfaces) || '');
     const needed = allowLoopbackForTests
       ? Boolean(cfg.bridgeUrl)
       : shouldUseMuseDirectRelay({ bridgeUrl: cfg.bridgeUrl, localBindIp: targetBindHost });

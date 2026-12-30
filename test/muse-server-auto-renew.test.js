@@ -10,6 +10,7 @@ import { Readable } from 'node:stream';
 
 import {
   isStrictTailscaleIpv4,
+  resolveLocalMuseRelayBindIp,
   shouldUseMuseDirectRelay,
   createPublicOnlyLookup,
   createMuseDirectRelay,
@@ -91,6 +92,21 @@ test('shouldUseMuseDirectRelay activates only for distinct remote Tailnet bridge
   assert.equal(isStrictTailscaleIpv4('::ffff:127.0.0.1'), false);
   assert.equal(isStrictTailscaleIpv4('100.100.100.200'), false);
   assert.equal(isStrictTailscaleIpv4('100.96.24.39'), true);
+
+  // Production topology: novncBindIp points to remote debianovh (100.96.24.39), while local tailscale0 is debian-lite (100.87.39.48)
+  const resolvedLocalIp = resolveLocalMuseRelayBindIp(
+    { bridgeUrl: 'http://100.96.24.39:3461', novncBindIp: '100.96.24.39' },
+    () => ({
+      lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+      ens3: [{ address: '192.168.1.144', family: 'IPv4', internal: false }],
+      tailscale0: [{ address: '100.87.39.48', family: 'IPv4', internal: false }],
+    }),
+  );
+  assert.equal(resolvedLocalIp, '100.87.39.48');
+  assert.equal(
+    shouldUseMuseDirectRelay({ bridgeUrl: 'http://100.96.24.39:3461', localBindIp: resolvedLocalIp }),
+    true,
+  );
 
   // Production relay (`allowLoopbackForTests: false`) strictly rejects loopback peers
   const prodRelay = createMuseDirectRelay({
