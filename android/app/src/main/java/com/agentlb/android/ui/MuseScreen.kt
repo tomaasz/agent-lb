@@ -52,6 +52,15 @@ import androidx.compose.ui.unit.dp
 import com.agentlb.android.core.AgentLbApiClient
 import com.agentlb.android.core.MuseAccount
 import com.agentlb.android.core.MuseAccountsResponse
+import com.agentlb.android.core.countMuseRenewCandidates
+import com.agentlb.android.core.formatMuseBusyPill
+import com.agentlb.android.core.formatMuseDisplayName
+import com.agentlb.android.core.formatMuseUsageCheckLine
+import com.agentlb.android.core.formatShortDateTime
+import com.agentlb.android.core.hasFreshCookielessVmCheck
+import com.agentlb.android.core.isMuseAutoRenewCandidate
+import com.agentlb.android.core.isMuseBridgeRenewBusy
+import com.agentlb.android.core.sortMuseAccounts
 import com.agentlb.android.ui.theme.AgentLbColors
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -64,14 +73,24 @@ private enum class MusePromptMode {
     SINGLE,
 }
 
+private enum class MuseQuickFilter(val label: String) {
+    ALL("Wszystkie"),
+    PROBLEMS("Problemy"),
+    NO_GD("Bez GD"),
+    LIMIT("Limit"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MuseScreen(
     state: AgentLbUiState,
     onRefresh: () -> Unit,
     onCheckAll: () -> Unit,
+    onRenewExpired: () -> Unit,
     onAddAccount: (name: String, email: String?, password: String?, vpnRegion: String?, exchangeDir: String?, autoApproveDriveTools: Boolean) -> Unit,
     onCheckAccount: (MuseAccount, autoApprove: Boolean) -> Unit,
+    onCheckDrive: (MuseAccount) -> Unit,
+    onRenewAccount: (MuseAccount) -> Unit,
     onSendPrompt: (accountName: String?, prompt: String) -> Unit,
     onBroadcastPrompt: (prompt: String) -> Unit,
     onStartLogin: (MuseAccount) -> Unit,
@@ -86,13 +105,17 @@ fun MuseScreen(
     onRenameAccount: (MuseAccount, String) -> Unit,
     onUpdateEmail: (MuseAccount, String) -> Unit,
     onUpdatePassword: (MuseAccount, String) -> Unit,
+    onUpdateRegion: (MuseAccount, String) -> Unit,
     onCopyPassword: (MuseAccount) -> Unit,
     onSetTokenLimit: (MuseAccount, report: Boolean) -> Unit,
     onDeleteAccount: (MuseAccount) -> Unit,
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    var onlyProblems by rememberSaveable { mutableStateOf(false) }
+    var quickFilterName by rememberSaveable { mutableStateOf(MuseQuickFilter.ALL.name) }
+    val quickFilter = remember(quickFilterName) {
+        MuseQuickFilter.entries.firstOrNull { it.name == quickFilterName } ?: MuseQuickFilter.ALL
+    }
 
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var promptMode by remember { mutableStateOf<MusePromptMode?>(null) }
@@ -100,6 +123,7 @@ fun MuseScreen(
     var renameAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var editEmailAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var editPasswordAccount by remember { mutableStateOf<MuseAccount?>(null) }
+    var editRegionAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var importSessionAccount by remember { mutableStateOf<MuseAccount?>(null) }
     var deleteConfirmAccount by remember { mutableStateOf<MuseAccount?>(null) }
 
@@ -110,13 +134,27 @@ fun MuseScreen(
     }
 
     val muse = state.muse
-    val allAccounts = muse?.accounts.orEmpty()
-    val filteredAccounts = allAccounts.filter { acc ->
-        val matchesQuery = query.isBlank() ||
-            acc.name.contains(query, ignoreCase = true) ||
-            (acc.email?.contains(query, ignoreCase = true) == true) ||
-            (acc.exchangeDir?.contains(query, ignoreCase = true) == true)
-        matchesQuery && (!onlyProblems || acc.hasProblem)
+    val allAccounts = remember(muse?.accounts) {
+        sortMuseAccounts(muse?.accounts.orEmpty())
+    }
+    val filteredAccounts = remember(allAccounts, query, quickFilter) {
+        allAccounts.filter { acc ->
+            val displayName = formatMuseDisplayName(acc)
+            val matchesQuery = query.isBlank() ||
+                acc.name.contains(query, ignoreCase = true) ||
+                displayName.contains(query, ignoreCase = true) ||
+                (acc.email?.contains(query, ignoreCase = true) == true) ||
+                (acc.googleDriveEmail?.contains(query, ignoreCase = true) == true) ||
+                (acc.exchangeDir?.contains(query, ignoreCase = true) == true) ||
+                acc.vpnRegion.contains(query, ignoreCase = true)
+            val matchesFilter = when (quickFilter) {
+                MuseQuickFilter.ALL -> true
+                MuseQuickFilter.PROBLEMS -> acc.hasProblem
+                MuseQuickFilter.NO_GD -> acc.enabled && acc.googleDriveConnected == false
+                MuseQuickFilter.LIMIT -> acc.enabled && (acc.state == "token_limited" || (acc.usage?.weeklyUsedPct ?: 0) >= 100)
+            }
+            matchesQuery && matchesFilter
+        }
     }
 
     // Active native Muse Code OAuth device-flow modal
@@ -300,7 +338,14 @@ fun MuseScreen(
                         label = "Wyjście / region",
                         selected = selectedRegion,
                         options = regionOptions,
-                        optionLabel = { it },
+                        optionLabel = { regId ->
+                            val reg = muse?.regions?.get(regId)
+                            if (reg != null && !reg.label.isNullOrBlank() && reg.label != regId) {
+                                "$regId (${reg.label})"
+                            } else {
+                                regId
+                            }
+                        },
                         onSelect = { selectedRegion = it },
                     )
                     Row(
@@ -348,6 +393,59 @@ fun MuseScreen(
         )
     }
 
+    // Region picker dialog for existing Muse account
+    editRegionAccount?.let { acc ->
+        val regionOptions = remember(muse, acc.vpnRegion) {
+            (muse?.regions?.keys.orEmpty() + acc.vpnRegion).distinct()
+        }
+        var selectedRegion by remember(acc.name, acc.vpnRegion) { mutableStateOf(acc.vpnRegion) }
+        AlertDialog(
+            onDismissRequest = { editRegionAccount = null },
+            title = { Text("Region wyjściowy: ${formatMuseDisplayName(acc)}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Wybierz region VPN lub połączenie bezpośrednie (direct) dla konta ${acc.name}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AgentLbColors.TextMuted,
+                    )
+                    SelectionMenu(
+                        label = "Wyjście / region",
+                        selected = selectedRegion,
+                        options = regionOptions,
+                        optionLabel = { regId ->
+                            val reg = muse?.regions?.get(regId)
+                            buildString {
+                                append(regId)
+                                if (reg != null) {
+                                    if (!reg.country.isNullOrBlank()) append(" · ${reg.country}")
+                                    if (!reg.ok) append(" [niedostępny]")
+                                }
+                            }
+                        },
+                        onSelect = { selectedRegion = it },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateRegion(acc, selectedRegion)
+                        editRegionAccount = null
+                    },
+                    enabled = selectedRegion != acc.vpnRegion,
+                ) {
+                    Text("Zapisz")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editRegionAccount = null }) {
+                    Text("Anuluj")
+                }
+            },
+        )
+    }
+
     // Send prompt dialog (single / auto / broadcast)
     val activePromptMode = promptMode
     if (activePromptMode != null) {
@@ -361,7 +459,7 @@ fun MuseScreen(
         }
         var promptInput by remember(activePromptMode, promptTargetAccount?.name) { mutableStateOf(defaultText) }
         val title = when (activePromptMode) {
-            MusePromptMode.SINGLE -> "Wyślij prompt: ${promptTargetAccount?.name.orEmpty()}"
+            MusePromptMode.SINGLE -> "Wyślij prompt: ${promptTargetAccount?.let { formatMuseDisplayName(it) }.orEmpty()}"
             MusePromptMode.AUTO -> "Wyślij prompt (automatyczny wybór)"
             MusePromptMode.BROADCAST -> "Broadcast do wszystkich aktywnych Muse"
         }
@@ -459,10 +557,12 @@ fun MuseScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onUpdatePassword(acc, pwdDraft)
-                    editPasswordAccount = null
-                }) {
+                TextButton(
+                    onClick = {
+                        onUpdatePassword(acc, pwdDraft)
+                        editPasswordAccount = null
+                    },
+                ) {
                     Text(if (pwdDraft.isEmpty()) "Usuń hasło" else "Zapisz")
                 }
             },
@@ -542,10 +642,12 @@ fun MuseScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onUpdateEmail(acc, emailDraft)
-                    editEmailAccount = null
-                }) {
+                TextButton(
+                    onClick = {
+                        onUpdateEmail(acc, emailDraft)
+                        editEmailAccount = null
+                    },
+                ) {
                     Text("Zapisz")
                 }
             },
@@ -599,7 +701,9 @@ fun MuseScreen(
                 MuseSummaryCard(
                     muse = muse,
                     busyKeys = state.busyKeys,
+                    renewAllowed = !state.museRenewUnsupported && muse?.serverAutoRenewSupported != false,
                     onCheckAll = onCheckAll,
+                    onRenewExpired = onRenewExpired,
                     onOpenAutoSend = {
                         promptTargetAccount = null
                         promptMode = MusePromptMode.AUTO
@@ -613,23 +717,26 @@ fun MuseScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Szukaj konta Muse…") },
+                        placeholder = { Text("Szukaj konta Muse, e-maila, Drive…") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    FilterChip(
-                        selected = onlyProblems,
-                        onClick = { onlyProblems = !onlyProblems },
-                        label = { Text("Problemy") },
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MuseQuickFilter.entries.forEach { f ->
+                            FilterChip(
+                                selected = quickFilter == f,
+                                onClick = { quickFilterName = f.name },
+                                label = { Text(f.label) },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -644,7 +751,7 @@ fun MuseScreen(
             } else if (filteredAccounts.isEmpty()) {
                 item {
                     Text(
-                        text = if (onlyProblems || query.isNotBlank()) {
+                        text = if (quickFilter != MuseQuickFilter.ALL || query.isNotBlank()) {
                             "Brak pasujących kont Muse."
                         } else {
                             "Brak skonfigurowanych kont Muse. Stuknij „Dodaj konto”, aby rozpocząć."
@@ -657,6 +764,7 @@ fun MuseScreen(
                 items(filteredAccounts, key = { "muse:${it.name}" }) { account ->
                     val isBusy = "muse:${account.name}" in state.busyKeys ||
                         "muse:send:${account.name}" in state.busyKeys ||
+                        (muse.bridgeBusy && muse.bridgeBusyAccount == account.name) ||
                         (state.isMuseLoginBusy && state.museLoginSession?.accountName == account.name) ||
                         (state.isMuseOauthBusy && state.museOauthSession?.accountName == account.name)
                     MuseAccountCard(
@@ -664,8 +772,11 @@ fun MuseScreen(
                         isBusy = isBusy,
                         isLoginBusy = state.isMuseLoginBusy,
                         isOauthBusy = state.isMuseOauthBusy,
+                        renewAllowed = !state.museRenewUnsupported && muse.serverAutoRenewSupported != false,
                         onCheck = { onCheckAccount(account, false) },
                         onApproveDriveCheck = { onCheckAccount(account, true) },
+                        onCheckDrive = { onCheckDrive(account) },
+                        onRenewAccount = { onRenewAccount(account) },
                         onSend = {
                             promptTargetAccount = account
                             promptMode = MusePromptMode.SINGLE
@@ -677,6 +788,7 @@ fun MuseScreen(
                         onCopyLogin = { copyPlainToClipboard("Login", account.displayLogin) },
                         onCopyPassword = { onCopyPassword(account) },
                         onEditPassword = { editPasswordAccount = account },
+                        onEditRegion = { editRegionAccount = account },
                         onRename = { renameAccount = account },
                         onToggleEnabled = { onToggleEnabled(account) },
                         onToggleAutoApprove = { onToggleAutoApprove(account) },
@@ -695,14 +807,21 @@ fun MuseScreen(
 private fun MuseSummaryCard(
     muse: MuseAccountsResponse?,
     busyKeys: Set<String>,
+    renewAllowed: Boolean,
     onCheckAll: () -> Unit,
+    onRenewExpired: () -> Unit,
     onOpenAutoSend: () -> Unit,
     onOpenBroadcast: () -> Unit,
     onOpenAdd: () -> Unit,
 ) {
     val summary = muse?.summary
-    val checkAllBusy = "muse:check-all" in busyKeys
+    val checkAllBusy = "muse:check-all" in busyKeys ||
+        (muse?.bridgeBusy == true && muse.bridgeBusySource == "manual" && muse.bridgeBusyOp == "check-all")
+    val renewExpiredBusy = "muse:renew-expired" in busyKeys || isMuseBridgeRenewBusy(muse)
+    val renewDueCount = countMuseRenewCandidates(muse)
     val sendBusy = "muse:send:auto" in busyKeys || "muse:broadcast" in busyKeys
+    val busyPillText = formatMuseBusyPill(muse)
+
     Card(
         colors = CardDefaults.cardColors(containerColor = AgentLbColors.Surface),
         border = BorderStroke(1.dp, AgentLbColors.Border),
@@ -745,6 +864,10 @@ private fun MuseSummaryCard(
                 )
             }
 
+            if (!busyPillText.isNullOrBlank()) {
+                StatusPill(busyPillText, AgentLbColors.WarningAmber)
+            }
+
             val regions = muse?.regions.orEmpty()
             if (regions.isNotEmpty()) {
                 FlowRow(
@@ -779,6 +902,18 @@ private fun MuseSummaryCard(
                         Text("Sprawdź wszystkie")
                     }
                 }
+                if (renewAllowed && (renewDueCount > 0 || renewExpiredBusy)) {
+                    OutlinedButton(
+                        onClick = onRenewExpired,
+                        enabled = !renewExpiredBusy && muse?.enabled == true,
+                    ) {
+                        if (renewExpiredBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Odnów wygasłe ($renewDueCount)")
+                        }
+                    }
+                }
                 OutlinedButton(onClick = onOpenAdd, enabled = muse != null) {
                     Text("+ Dodaj konto")
                 }
@@ -800,8 +935,11 @@ private fun MuseAccountCard(
     isBusy: Boolean,
     isLoginBusy: Boolean,
     isOauthBusy: Boolean,
+    renewAllowed: Boolean,
     onCheck: () -> Unit,
     onApproveDriveCheck: () -> Unit,
+    onCheckDrive: () -> Unit,
+    onRenewAccount: () -> Unit,
     onSend: () -> Unit,
     onStartLogin: () -> Unit,
     onStartOauth: () -> Unit,
@@ -810,6 +948,7 @@ private fun MuseAccountCard(
     onCopyLogin: () -> Unit,
     onCopyPassword: () -> Unit,
     onEditPassword: () -> Unit,
+    onEditRegion: () -> Unit,
     onRename: () -> Unit,
     onToggleEnabled: () -> Unit,
     onToggleAutoApprove: () -> Unit,
@@ -817,11 +956,15 @@ private fun MuseAccountCard(
     onSetTokenLimit: (report: Boolean) -> Unit,
     onDelete: () -> Unit,
 ) {
+    var moreExpanded by rememberSaveable(account.name) { mutableStateOf(false) }
+    val displayTitle = formatMuseDisplayName(account)
     val (stateLabel, stateColor) = museStateBadge(account)
     val borderColor = when {
         !account.enabled -> AgentLbColors.Border
-        account.state == "healthy" && account.hasAnyAuth && !account.awaitingApproval -> AgentLbColors.HealthyGreen.copy(alpha = 0.6f)
-        account.state == "token_limited" || account.state == "awaiting_approval" || account.awaitingApproval -> AgentLbColors.WarningAmber
+        account.state == "healthy" && account.hasAnyAuth && !account.awaitingApproval && account.googleDriveConnected != false ->
+            AgentLbColors.HealthyGreen.copy(alpha = 0.6f)
+        account.state == "token_limited" || account.state == "awaiting_approval" || account.awaitingApproval || account.googleDriveConnected == false ->
+            AgentLbColors.WarningAmber
         else -> AgentLbColors.ErrorRed
     }
 
@@ -843,15 +986,25 @@ private fun MuseAccountCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = account.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AgentLbColors.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AgentLbColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (displayTitle != account.name) {
+                        Text(
+                            text = account.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AgentLbColors.TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusPill(stateLabel, stateColor)
                     if (account.museCodeConnected || account.hasMuseCodeAuth) {
@@ -877,10 +1030,29 @@ private fun MuseAccountCard(
                 if (account.hasPassword) {
                     AssistChip(onClick = onCopyPassword, label = { Text("Kopiuj hasło") })
                 }
-                AssistChip(
-                    onClick = onEditPassword,
-                    label = { Text(if (account.hasPassword) "Zmień hasło" else "Ustaw hasło") },
-                )
+            }
+
+            // VM auth cookie expiry / cookieless fresh check status
+            if (account.hasSession && account.transport != "http-api") {
+                val vmExp = account.vmAuthExpiresAt
+                if (!vmExp.isNullOrBlank()) {
+                    val formatted = formatShortDateTime(vmExp) ?: vmExp
+                    Text(
+                        text = if (account.vmAuthExpiringSoon) {
+                            "Token VM wkrótce wygaśnie ($formatted)"
+                        } else {
+                            "Ważność tokenu VM do $formatted"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (account.vmAuthExpiringSoon) AgentLbColors.WarningAmber else AgentLbColors.TextMuted,
+                    )
+                } else if (account.vmAuthExpiringSoon && account.state != "login_required" && !hasFreshCookielessVmCheck(account)) {
+                    Text(
+                        text = "Brak tokenu VM — rozważ odnowienie sesji",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AgentLbColors.WarningAmber,
+                    )
+                }
             }
 
             if ((account.museCodeConnected || account.hasMuseCodeAuth) && !account.hasSession) {
@@ -902,13 +1074,18 @@ private fun MuseAccountCard(
                 color = AgentLbColors.TextMuted,
             )
 
-            // Google Drive & auto-approve status row
+            // Google Drive (including connected email) & auto-approve status row
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 val (gdText, gdColor) = when (account.googleDriveConnected) {
-                    true -> "Google Drive: połączony" to AgentLbColors.HealthyGreen
+                    true -> {
+                        val label = account.googleDriveEmail?.takeIf { it.isNotBlank() }
+                            ?.let { "GD: $it" }
+                            ?: "Google Drive: połączony"
+                        label to AgentLbColors.HealthyGreen
+                    }
                     false -> "Google Drive: brak połączenia" to AgentLbColors.ErrorRed
                     null -> "Google Drive: niesprawdzony" to AgentLbColors.TextMuted
                 }
@@ -919,15 +1096,29 @@ private fun MuseAccountCard(
                 )
             }
 
-            // Live usage & limits
+            // Live usage & limits (with past-reset confirmation awareness)
             account.usage?.let { usage ->
                 val pct = usage.weeklyUsedPct
                 if (pct != null) {
+                    val baseTitle = if (usage.resetDatePassed) {
+                        "Ostatni odczyt"
+                    } else {
+                        usage.plan?.takeIf { it.isNotBlank() } ?: "Limit tygodniowy"
+                    }
                     val label = buildString {
-                        append(usage.plan?.takeIf { it.isNotBlank() } ?: "Limit tygodniowy")
-                        if (!usage.weeklyResetsText.isNullOrBlank()) append(" · reset ${usage.weeklyResetsText}")
+                        append(baseTitle)
+                        if (!usage.resetDatePassed && !usage.weeklyResetsText.isNullOrBlank()) {
+                            append(" · reset ${usage.weeklyResetsText}")
+                        }
                     }
                     QuotaBarRow(label = label, usedFraction = pct / 100f)
+                }
+                if (usage.resetDatePassed) {
+                    Text(
+                        text = "Data resetu minęła — oczekuje na potwierdzenie odczytu",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AgentLbColors.WarningAmber,
+                    )
                 }
                 val extraParts = buildList {
                     if (usage.additionalUsedPct != null) add("Dodatkowe: ${usage.additionalUsedPct}%")
@@ -938,6 +1129,38 @@ private fun MuseAccountCard(
                         text = extraParts.joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = AgentLbColors.TextMuted,
+                    )
+                }
+            }
+
+            // Token limit reason / reset status
+            if (account.state == "token_limited") {
+                val limitText = when {
+                    account.tokenLimitResetDatePassed && account.usage?.resetDatePassed != true ->
+                        "Data resetu limitu minęła — oczekuje na potwierdzenie"
+                    !account.tokenLimitReason.isNullOrBlank() -> "Limit: ${account.tokenLimitReason}"
+                    else -> null
+                }
+                if (!limitText.isNullOrBlank()) {
+                    Text(
+                        text = limitText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AgentLbColors.WarningAmber,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Outcome of last quota recovery / usage check
+            if (account.enabled && account.lastUsageCheck != null &&
+                (account.usage?.resetDatePassed == true || account.tokenLimitResetDatePassed || account.lastUsageCheck.result != "read")
+            ) {
+                formatMuseUsageCheckLine(account.lastUsageCheck)?.let { (line, isProblem) ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isProblem) AgentLbColors.WarningAmber else AgentLbColors.TextMuted,
                     )
                 }
             }
@@ -979,17 +1202,6 @@ private fun MuseAccountCard(
                 }
             }
 
-            // Token limit reason
-            if (account.state == "token_limited" && !account.tokenLimitReason.isNullOrBlank()) {
-                Text(
-                    text = "Limit: ${account.tokenLimitReason}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = AgentLbColors.WarningAmber,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
             // Last error
             if (!account.lastError.isNullOrBlank()) {
                 Text(
@@ -1001,7 +1213,7 @@ private fun MuseAccountCard(
                 )
             }
 
-            // Action chips
+            // Primary & collapsible More action chips
             if (isBusy) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1011,25 +1223,15 @@ private fun MuseAccountCard(
                     Text("Wykonywanie operacji…", style = MaterialTheme.typography.labelSmall, color = AgentLbColors.TextMuted)
                 }
             } else {
+                val showPrimaryRenew = renewAllowed && account.transport != "http-api" &&
+                    (isMuseAutoRenewCandidate(account) || account.state == "login_required")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    AssistChip(
-                        onClick = onStartOauth,
-                        enabled = !isOauthBusy,
-                        label = {
-                            Text(
-                                text = if (account.museCodeConnected || account.hasMuseCodeAuth) "Odnów OAuth" else "API OAuth",
-                                color = AgentLbColors.AccentBlue,
-                            )
-                        },
-                    )
-                    if (account.museCodeConnected || account.hasMuseCodeAuth) {
-                        AssistChip(onClick = onRefreshOauth, label = { Text("Odśwież API") })
-                    }
                     if (account.hasSession) {
                         AssistChip(onClick = onCheck, label = { Text("Sprawdź") })
+                        AssistChip(onClick = onCheckDrive, label = { Text("Sprawdź GD") })
                     }
                     if (account.hasSession && (account.awaitingApproval || account.state == "awaiting_approval")) {
                         AssistChip(
@@ -1037,38 +1239,79 @@ private fun MuseAccountCard(
                             label = { Text("Zatwierdź Drive", color = AgentLbColors.HealthyGreen) },
                         )
                     }
+                    if (showPrimaryRenew) {
+                        AssistChip(
+                            onClick = onRenewAccount,
+                            label = { Text("Odnów sesję", color = AgentLbColors.AccentBlue) },
+                        )
+                    }
                     if (account.enabled && account.hasSession) {
                         AssistChip(onClick = onSend, label = { Text("Wyślij") })
                     }
-                    AssistChip(onClick = onImportSession, label = { Text("Import sesji") })
+                    if (!account.museCodeConnected && !account.hasMuseCodeAuth) {
+                        AssistChip(
+                            onClick = onStartOauth,
+                            enabled = !isOauthBusy,
+                            label = { Text("API OAuth", color = AgentLbColors.AccentBlue) },
+                        )
+                    }
                     AssistChip(
-                        onClick = onStartLogin,
-                        enabled = !isLoginBusy,
-                        label = { Text(if (account.hasSession) "Odnów (noVNC)" else "Logowanie (noVNC)") },
+                        onClick = { moreExpanded = !moreExpanded },
+                        label = { Text(if (moreExpanded) "Mniej ▴" else "Więcej ▾") },
                     )
-                    AssistChip(onClick = onRename, label = { Text("Zmień nazwę") })
-                    AssistChip(onClick = onEditEmail, label = { Text("E-mail") })
-                    AssistChip(
-                        onClick = onToggleEnabled,
-                        label = {
-                            Text(
-                                text = if (account.enabled) "Wyłącz" else "Włącz",
-                                color = if (account.enabled) AgentLbColors.WarningAmber else AgentLbColors.HealthyGreen,
+                }
+
+                if (moreExpanded) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (account.museCodeConnected || account.hasMuseCodeAuth) {
+                            AssistChip(
+                                onClick = onStartOauth,
+                                enabled = !isOauthBusy,
+                                label = { Text("Odnów OAuth", color = AgentLbColors.AccentBlue) },
                             )
-                        },
-                    )
-                    AssistChip(
-                        onClick = onToggleAutoApprove,
-                        label = { Text(if (account.autoApproveDriveTools) "Wył. Auto-GD" else "Wł. Auto-GD") },
-                    )
-                    AssistChip(
-                        onClick = { onSetTokenLimit(account.state != "token_limited") },
-                        label = { Text(if (account.state == "token_limited") "Wyczyść limit" else "Zgłoś limit") },
-                    )
-                    AssistChip(
-                        onClick = onDelete,
-                        label = { Text("Usuń", color = AgentLbColors.ErrorRed) },
-                    )
+                            AssistChip(onClick = onRefreshOauth, label = { Text("Odśwież API") })
+                        }
+                        if (renewAllowed && !showPrimaryRenew && account.transport != "http-api") {
+                            AssistChip(onClick = onRenewAccount, label = { Text("Odnów sesję (auto)") })
+                        }
+                        AssistChip(onClick = onImportSession, label = { Text("Import sesji") })
+                        AssistChip(
+                            onClick = onStartLogin,
+                            enabled = !isLoginBusy,
+                            label = { Text(if (account.hasSession) "Odnów (noVNC)" else "Logowanie (noVNC)") },
+                        )
+                        AssistChip(onClick = onEditRegion, label = { Text("Region (${account.vpnRegion})") })
+                        AssistChip(
+                            onClick = onEditPassword,
+                            label = { Text(if (account.hasPassword) "Zmień hasło" else "Ustaw hasło") },
+                        )
+                        AssistChip(onClick = onRename, label = { Text("Zmień nazwę") })
+                        AssistChip(onClick = onEditEmail, label = { Text("E-mail") })
+                        AssistChip(
+                            onClick = onToggleAutoApprove,
+                            label = { Text(if (account.autoApproveDriveTools) "Wył. Auto-GD" else "Wł. Auto-GD") },
+                        )
+                        AssistChip(
+                            onClick = { onSetTokenLimit(account.state != "token_limited") },
+                            label = { Text(if (account.state == "token_limited") "Wyczyść limit" else "Zgłoś limit") },
+                        )
+                        AssistChip(
+                            onClick = onToggleEnabled,
+                            label = {
+                                Text(
+                                    text = if (account.enabled) "Wyłącz" else "Włącz",
+                                    color = if (account.enabled) AgentLbColors.WarningAmber else AgentLbColors.HealthyGreen,
+                                )
+                            },
+                        )
+                        AssistChip(
+                            onClick = onDelete,
+                            label = { Text("Usuń", color = AgentLbColors.ErrorRed) },
+                        )
+                    }
                 }
             }
         }

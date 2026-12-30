@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.agentlb.android.BuildConfig
 import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.AgentLbApiException
 import com.agentlb.android.core.AgyAccount
 import com.agentlb.android.core.AgyAccountsResponse
 import com.agentlb.android.core.AlertsResponse
@@ -124,6 +125,7 @@ data class AgentLbUiState(
     val isRefreshing: Boolean = false,
     val connectionError: String? = null,
     val status: StatusResponse? = null,
+    val sessionRole: String? = null,
     val agy: AgyAccountsResponse? = null,
     val muse: MuseAccountsResponse? = null,
     val serverAlerts: AlertsResponse? = null,
@@ -148,6 +150,7 @@ data class AgentLbUiState(
     val isMuseLoginBusy: Boolean = false,
     val museOauthSession: MuseOauthSession? = null,
     val isMuseOauthBusy: Boolean = false,
+    val museRenewUnsupported: Boolean = false,
     val connectSuccessSeq: Int = 0,
     val update: UpdateUiState = UpdateUiState(),
 )
@@ -202,6 +205,12 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
+    fun showSnackbar(message: String) {
+        if (message.isNotBlank()) {
+            _uiState.update { it.copy(snackbarMessage = message) }
+        }
+    }
+
     fun clearConnectionError() {
         _uiState.update { it.copy(connectionError = null) }
     }
@@ -239,6 +248,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update { it.copy(isConnecting = true, connectionError = null) }
             try {
                 val status = api.verifyConnection(candidate)
+                val sessionRole = fetchOptional { api.fetchSessionRole(candidate) }
                 val agy = fetchOptional { api.fetchAgyAccounts(candidate) }
                 val muse = fetchOptional { api.fetchMuseAccounts(candidate) }
                 val serverAlerts = fetchOptional { api.fetchAlerts(candidate) }
@@ -271,6 +281,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         isConnecting = false,
                         connectionError = null,
                         status = status,
+                        sessionRole = sessionRole,
                         agy = agy,
                         muse = muse,
                         serverAlerts = serverAlerts,
@@ -287,6 +298,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                         museLoginSession = null,
                         museOauthSession = null,
                         isMuseOauthBusy = false,
+                        museRenewUnsupported = false,
                         lastUpdatedMs = System.currentTimeMillis(),
                         connectSuccessSeq = it.connectSuccessSeq + 1,
                         snackbarMessage = "Połączono z ${profile.name}",
@@ -323,6 +335,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 config = updated,
                 status = null,
+                sessionRole = null,
                 agy = null,
                 muse = null,
                 serverAlerts = null,
@@ -339,6 +352,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 museLoginSession = null,
                 museOauthSession = null,
                 isMuseOauthBusy = false,
+                museRenewUnsupported = false,
                 connectionError = null,
                 snackbarMessage = "Przełączono na ${target.name}",
             )
@@ -374,6 +388,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 config = updated,
                 status = if (switched) null else it.status,
+                sessionRole = if (switched) null else it.sessionRole,
                 agy = if (switched) null else it.agy,
                 muse = if (switched) null else it.muse,
                 serverAlerts = if (switched) null else it.serverAlerts,
@@ -390,6 +405,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 museLoginSession = if (switched) null else it.museLoginSession,
                 museOauthSession = if (switched) null else it.museOauthSession,
                 isMuseOauthBusy = if (switched) false else it.isMuseOauthBusy,
+                museRenewUnsupported = if (switched) false else it.museRenewUnsupported,
                 snackbarMessage = "Usunięto profil serwera",
             )
         }
@@ -519,6 +535,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
         }
         try {
             val status = api.fetchStatus(config)
+            val sessionRole = _uiState.value.sessionRole ?: fetchOptional { api.fetchSessionRole(config) }
             val agy = fetchOptional { api.fetchAgyAccounts(config) }
             val muse = fetchOptional { api.fetchMuseAccounts(config) }
             val serverAlerts = fetchOptional { api.fetchAlerts(config) }
@@ -555,6 +572,7 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                     isRefreshing = false,
                     connectionError = null,
                     status = status,
+                    sessionRole = sessionRole,
                     agy = agy,
                     muse = muse,
                     serverAlerts = serverAlerts,
@@ -636,15 +654,17 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
 
     fun testPoolAccount(account: PoolAccount) =
         runAccountAction("test:${account.stableId}") { cfg ->
-            val model = when (account.provider) {
+            val testProvider = if (account.isGrok) "grok" else account.provider
+            val model = account.defaultModel?.takeIf { it.isNotBlank() } ?: when (testProvider) {
                 "codex" -> "gpt-5.6-sol"
                 "anthropic" -> "claude-haiku-4-5-20251001"
+                "grok" -> "grok-4-1-fast-non-reasoning"
                 else -> null
             }
             val res = api.sendTestChat(
                 cfg,
                 TestChatRequest(
-                    provider = account.provider,
+                    provider = testProvider,
                     account = account.name,
                     model = model,
                     message = "Reply with OK",
@@ -1193,6 +1213,15 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
             "Zaktualizowano e-mail dla ${account.name}"
         }
 
+    fun updateMuseRegion(account: MuseAccount, vpnRegion: String) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val clean = vpnRegion.trim().lowercase()
+            if (clean.isEmpty()) throw IllegalArgumentException("Wybierz region wyjściowy")
+            val res = api.updateMuseAccount(cfg, account.name, vpnRegion = clean)
+            if (!res.ok) throw IllegalStateException(res.error ?: "Nie udało się zmienić regionu")
+            "Zmieniono region dla ${account.name} na $clean"
+        }
+
     fun deleteMuseAccount(account: MuseAccount) =
         runAccountAction("muse:${account.name}") { cfg ->
             val res = api.deleteMuseAccount(cfg, account.name)
@@ -1214,6 +1243,55 @@ class AgentLbViewModel(application: Application) : AndroidViewModel(application)
                 "${account.name}: ${probe?.state ?: "OK"} · $pctText · $gdText"
             } else {
                 "${account.name}: ${res.error ?: res.detail ?: probe?.detail ?: "błąd sprawdzenia"}"
+            }
+        }
+
+    fun checkMuseDrive(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = api.checkMuseDrive(cfg, account.name)
+            val dc = res.driveCheck
+            when {
+                !res.ok -> "${account.name}: ${res.error ?: res.detail ?: "błąd sprawdzania GD"}"
+                dc?.connected == true && !dc.email.isNullOrBlank() -> "${account.name}: GD połączony (${dc.email})"
+                dc?.connected == true -> "${account.name}: GD połączony"
+                dc?.connected == false -> "${account.name}: brak dostępu do Google Drive"
+                else -> "${account.name}: sprawdzono Google Drive"
+            }
+        }
+
+    fun renewMuseAccount(account: MuseAccount) =
+        runAccountAction("muse:${account.name}") { cfg ->
+            val res = try {
+                api.renewMuseAccount(cfg, account.name)
+            } catch (e: AgentLbApiException) {
+                if (e.httpStatus == 404) {
+                    _uiState.update { it.copy(museRenewUnsupported = true) }
+                }
+                throw e
+            }
+            when {
+                res.ok && res.recoveredWithoutOtp -> "${account.name}: sesja nadal aktywna (odzyskana bez OTP)"
+                res.ok -> "${account.name}: odnowiono sesję automatycznie"
+                else -> "${account.name}: ${res.error ?: res.detail ?: "nie udało się odnowić sesji"}"
+            }
+        }
+
+    fun renewExpiredMuseAccounts() =
+        runAccountAction("muse:renew-expired") { cfg ->
+            val res = try {
+                api.renewExpiredMuseAccounts(cfg, async = true)
+            } catch (e: AgentLbApiException) {
+                if (e.httpStatus == 404) {
+                    _uiState.update { it.copy(museRenewUnsupported = true) }
+                }
+                throw e
+            }
+            when {
+                !res.ok -> res.error ?: "Nie udało się uruchomić odnawiania"
+                res.started -> "Uruchomiono odnawianie ${res.total} kont Muse w tle"
+                res.total == 0 -> "Brak wygasłych kont Muse kwalifikujących się do auto-odnawiania"
+                else -> "Odnowiono Muse: ${res.renewed}/${res.total}" +
+                    if (res.failed > 0) " (${res.failed} błędów)" else ""
             }
         }
 

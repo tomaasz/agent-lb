@@ -2,16 +2,24 @@ package com.agentlb.android
 
 import com.agentlb.android.core.AccountError
 import com.agentlb.android.core.AgentLbApiClient
+import com.agentlb.android.core.AgentLbApiException
 import com.agentlb.android.core.AlertSeverity
 import com.agentlb.android.core.AlertsResponse
 import com.agentlb.android.core.FleetAlertEvaluator
 import com.agentlb.android.core.MuseAccount
 import com.agentlb.android.core.MuseAccountsResponse
+import com.agentlb.android.core.MuseUsageCheck
 import com.agentlb.android.core.PoolAccount
 import com.agentlb.android.core.ServerAlertRule
 import com.agentlb.android.core.ServerConfig
 import com.agentlb.android.core.ServerProfile
 import com.agentlb.android.core.StatusResponse
+import com.agentlb.android.core.countMuseRenewCandidates
+import com.agentlb.android.core.formatMuseBusyPill
+import com.agentlb.android.core.formatMuseDisplayName
+import com.agentlb.android.core.formatMuseUsageCheckLine
+import com.agentlb.android.core.hasFreshCookielessVmCheck
+import com.agentlb.android.core.sortMuseAccounts
 import com.agentlb.android.ui.formatMuseRelativeTime
 import com.agentlb.android.ui.museStateBadge
 import com.agentlb.android.widget.AgentLbWidgetProvider
@@ -375,5 +383,163 @@ class MuseSupportTest {
         assertTrue(oauthAlerts.isEmpty())
         val snap = AgentLbWidgetProvider.buildSnapshot("Prod", StatusResponse(), null, muse = oauthOnlyMuse)
         assertEquals("1/1 OK", snap.museSummary)
+    }
+
+    @Test
+    fun supportsMuseV19DriveCheckRenewHelpersAndBusyLock() = runTest {
+        val calls = mutableListOf<String>()
+        val api = AgentLbApiClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                val key = "${req.method} ${req.url.encodedPath}"
+                calls += key
+                when (key) {
+                    "GET /api/muse/accounts" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """
+                            {
+                              "ok": true,
+                              "enabled": true,
+                              "bridgeBusy": true,
+                              "bridgeBusyOp": "check-drive",
+                              "bridgeBusyAccount": "muse-10",
+                              "bridgeBusySource": "client-key",
+                              "bridgeManualQueued": true,
+                              "accounts": [
+                                {
+                                  "name": "muse-10",
+                                  "email": "u10@tuan89.site",
+                                  "enabled": true,
+                                  "hasSession": true,
+                                  "state": "healthy",
+                                  "googleDriveConnected": true,
+                                  "googleDriveEmail": "drive10@gmail.com",
+                                  "vmAuthExpiresAt": "2026-12-31T20:00:00.000Z",
+                                  "vmAuthExpiringSoon": false,
+                                  "tokenLimitResetDatePassed": true,
+                                  "usage": {"weeklyUsedPct": 100, "resetDatePassed": true},
+                                  "lastUsageCheck": {"at": "2026-12-30T10:00:00.000Z", "result": "no_reading", "automatic": true}
+                                },
+                                {
+                                  "name": "muse-2",
+                                  "email": "u2@wapium.com",
+                                  "enabled": true,
+                                  "hasSession": false,
+                                  "hasPassword": true,
+                                  "state": "login_required"
+                                }
+                              ]
+                            }
+                            """.trimIndent().toResponseBody(),
+                        )
+                        .build()
+                    "POST /api/muse/accounts/muse-10/check-drive" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"ok":true,"driveCheck":{"connected":true,"email":"drive10@gmail.com"}}""".toResponseBody())
+                        .build()
+                    "POST /api/muse/accounts/muse-2/renew" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"ok":true,"renewed":true,"state":"healthy"}""".toResponseBody())
+                        .build()
+                    "POST /api/muse/renew-expired" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(202)
+                        .message("Accepted")
+                        .body("""{"ok":true,"started":true,"async":true,"total":1}""".toResponseBody())
+                        .build()
+                    "POST /api/muse/accounts/muse-10/check" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(409)
+                        .message("Conflict")
+                        .body("""{"ok":false,"error":"muse_bridge_busy","busyOp":"check-drive","busyAccount":"muse-10"}""".toResponseBody())
+                        .build()
+                    "POST /api/muse/accounts/muse-404/renew" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"ok":false,"error":"unknown muse endpoint"}""".toResponseBody())
+                        .build()
+                    else -> error("Unexpected request: $key")
+                }
+            }.build(),
+        )
+        val cfg = ServerConfig(
+            profiles = listOf(ServerProfile("p1", "Prod", "https://lb.example.test", "admin-secret")),
+            activeProfileId = "p1",
+        )
+
+        val fetched = api.fetchMuseAccounts(cfg)
+        assertTrue(fetched.bridgeBusy)
+        assertEquals("⏳ Sprawdzanie GD: #10 (akta-trans · czeka ręczne)", formatMuseBusyPill(fetched))
+
+        val sorted = sortMuseAccounts(fetched.accounts)
+        assertEquals(listOf("muse-2", "muse-10"), sorted.map { it.name })
+        assertEquals("#2", formatMuseDisplayName(sorted[0]))
+        assertEquals("#10", formatMuseDisplayName(sorted[1]))
+        assertEquals("drive10@gmail.com", sorted[1].googleDriveEmail)
+        assertTrue(sorted[1].usage?.resetDatePassed == true)
+        assertTrue(sorted[1].tokenLimitResetDatePassed)
+
+        val usageCheckLine = formatMuseUsageCheckLine(sorted[1].lastUsageCheck)
+        assertNotNull(usageCheckLine)
+        assertTrue(usageCheckLine!!.second)
+        assertTrue(usageCheckLine.first.contains("brak odczytu"))
+
+        // Only muse-2 (wapium + password + login_required) is due for renew
+        assertEquals(1, countMuseRenewCandidates(fetched))
+
+        // Cookieless VM fresh check suppresses false vmAuthExpiringSoon warning within 42h
+        val nowMs = java.time.Instant.parse("2026-12-30T12:00:00Z").toEpochMilli()
+        val cookielessFresh = MuseAccount(
+            name = "muse-5",
+            email = "u5@tuan89.site",
+            enabled = true,
+            hasSession = true,
+            vmAuthExpiresAt = null,
+            vmAuthExpiringSoon = true,
+            state = "healthy",
+            lastUsageCheck = MuseUsageCheck(at = "2026-12-30T10:00:00Z", result = "read", automatic = true),
+        )
+        assertTrue(hasFreshCookielessVmCheck(cookielessFresh, nowMs))
+        assertEquals(0, countMuseRenewCandidates(MuseAccountsResponse(enabled = true, accounts = listOf(cookielessFresh)), nowMs))
+
+        val drive = api.checkMuseDrive(cfg, "muse-10")
+        assertTrue(drive.ok)
+        assertEquals("drive10@gmail.com", drive.driveCheck?.email)
+
+        val renewed = api.renewMuseAccount(cfg, "muse-2")
+        assertTrue(renewed.ok)
+        assertTrue(renewed.renewed)
+
+        val batch = api.renewExpiredMuseAccounts(cfg, async = true)
+        assertTrue(batch.ok)
+        assertTrue(batch.started)
+        assertEquals(1, batch.total)
+
+        val busyErr = runCatching { api.checkMuseAccount(cfg, "muse-10") }.exceptionOrNull() as? AgentLbApiException
+        assertNotNull(busyErr)
+        assertEquals(409, busyErr!!.httpStatus)
+        assertTrue(busyErr.message.contains("Mostek Muse jest zajęty"))
+        assertTrue(busyErr.message.contains("muse-10"))
+
+        val unsupportedRenewErr = runCatching { api.renewMuseAccount(cfg, "muse-404") }.exceptionOrNull() as? AgentLbApiException
+        assertNotNull(unsupportedRenewErr)
+        assertEquals(404, unsupportedRenewErr!!.httpStatus)
+        assertTrue(unsupportedRenewErr.message.contains("nie obsługuje jeszcze automatycznego odnawiania"))
+
+        assertEquals(6, calls.size)
     }
 }

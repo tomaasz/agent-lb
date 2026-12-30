@@ -73,6 +73,7 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 private enum class SettingsDestination {
     HOME,
     USERS,
+    CLIENT_GROUPS,
     VAULT,
     PHONE_AGENT,
 }
@@ -167,6 +168,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                                 AppTab.SETTINGS -> when (settingsDestination) {
                                     SettingsDestination.HOME -> "Agent LB · Serwer"
                                     SettingsDestination.USERS -> "Agent LB · Użytkownicy"
+                                    SettingsDestination.CLIENT_GROUPS -> "Agent LB · Grupy klientów"
                                     SettingsDestination.VAULT -> "Agent LB · 1Password"
                                     SettingsDestination.PHONE_AGENT -> "Agent LB · Agent na telefonie"
                                 }
@@ -288,6 +290,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                 when (currentTab) {
                     AppTab.FLEET -> FleetScreen(
                         state = state,
+                        api = vm.api,
                         onRefresh = vm::refreshNow,
                         onTestFleet = vm::runFleetHealthCheck,
                         onTestAccount = vm::testPoolAccount,
@@ -298,6 +301,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         onStartRelogin = vm::startPoolRelogin,
                         onSubmitRelogin = vm::submitPoolRelogin,
                         onCancelRelogin = vm::cancelPoolRelogin,
+                        onOpenClientGroups = {
+                            settingsDestination = SettingsDestination.CLIENT_GROUPS
+                            selectedTab = AppTab.SETTINGS.ordinal
+                        },
+                        onShowMessage = vm::showSnackbar,
                         onOpenInspector = openInspector,
                     )
                     AppTab.AGY -> AgyScreen(
@@ -318,8 +326,11 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         state = state,
                         onRefresh = vm::refreshNow,
                         onCheckAll = vm::checkAllMuseAccounts,
+                        onRenewExpired = vm::renewExpiredMuseAccounts,
                         onAddAccount = vm::addMuseAccount,
                         onCheckAccount = vm::checkMuseAccount,
+                        onCheckDrive = vm::checkMuseDrive,
+                        onRenewAccount = vm::renewMuseAccount,
                         onSendPrompt = vm::sendMusePrompt,
                         onBroadcastPrompt = vm::broadcastMusePrompt,
                         onStartLogin = vm::startMuseLogin,
@@ -334,6 +345,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                         onRenameAccount = vm::renameMuseAccount,
                         onUpdateEmail = vm::updateMuseEmail,
                         onUpdatePassword = vm::updateMusePassword,
+                        onUpdateRegion = vm::updateMuseRegion,
                         onCopyPassword = vm::copyMusePasswordToClipboard,
                         onSetTokenLimit = vm::setMuseTokenLimit,
                         onDeleteAccount = vm::deleteMuseAccount,
@@ -371,6 +383,7 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                             onInstallDownloadedUpdate = vm::installDownloadedUpdate,
                             onExportBilling = vm::exportBillingReport,
                             onOpenUsers = { settingsDestination = SettingsDestination.USERS },
+                            onOpenClientGroups = { settingsDestination = SettingsDestination.CLIENT_GROUPS },
                             onOpenVault = { settingsDestination = SettingsDestination.VAULT },
                             onOpenPhoneAgent = { settingsDestination = SettingsDestination.PHONE_AGENT },
                         )
@@ -378,6 +391,12 @@ fun AgentLbRoot(vm: AgentLbViewModel = viewModel()) {
                             config = state.config,
                             api = vm.api,
                             onBack = { settingsDestination = SettingsDestination.HOME },
+                        )
+                        SettingsDestination.CLIENT_GROUPS -> ClientGroupsScreen(
+                            config = state.config,
+                            api = vm.api,
+                            onBack = { settingsDestination = SettingsDestination.HOME },
+                            onAccountsChanged = vm::refreshNow,
                         )
                         SettingsDestination.VAULT -> VaultScreen(
                             config = state.config,

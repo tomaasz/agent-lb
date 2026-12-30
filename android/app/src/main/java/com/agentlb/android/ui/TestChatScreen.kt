@@ -69,12 +69,18 @@ internal fun chatModelsFor(
     provider: String,
     agy: AgyAccountsResponse?,
     accountId: String?,
+    accountDefaultModel: String? = null,
 ): List<ChatModel> {
     val providerModels = catalog.filter { it.provider == provider && it.id.isNotBlank() }
     val hiddenIds = providerModels.filter { it.visibility == "hide" || it.visibility == "hidden" }
         .map { it.id }.toSet()
     val visible = providerModels.filterNot { it.id in hiddenIds }.distinctBy { it.id }
-    if (provider != "agy") return visible
+    val withAccountDefault = if (!accountDefaultModel.isNullOrBlank() && visible.none { it.id == accountDefaultModel }) {
+        listOf(ChatModel(accountDefaultModel, provider)) + visible
+    } else {
+        visible
+    }
+    if (provider != "agy") return withAccountDefault
 
     val accountModels = agy?.accounts?.firstOrNull { it.id == accountId }?.modelCatalog?.models.orEmpty()
     val modelIds = when {
@@ -155,15 +161,29 @@ fun TestChatScreen(
                     !account.enabled -> "wyłączone"
                     account.state == "token_limited" -> "limit"
                     account.state == "awaiting_approval" || account.awaitingApproval -> "zatwierdzenie"
-                    account.state == "login_required" || !account.hasSession -> "logowanie"
+                    account.state == "login_required" || !account.hasAnyAuth -> "logowanie"
                     account.state != "healthy" -> "błąd"
+                    account.museCodeConnected && !account.hasSession -> "API OAuth"
                     else -> account.usage?.weeklyUsedPct?.let { "$it%" }
                 }
                 account.name to account.name.withNote(note)
             }
         }
+        "grok" -> {
+            state.status?.accounts.orEmpty().filter { it.isGrok && it.name.isNotBlank() }.associate { account ->
+                val note = when {
+                    account.disabled -> "wyłączone"
+                    account.unavailable in listOf("quota", "throttled", "upstream-rejected") -> "limit"
+                    account.unavailable != null || account.status == "error" -> "błąd"
+                    else -> null
+                }
+                account.name to account.name.withNote(note)
+            }
+        }
         else -> {
-            state.status?.accounts.orEmpty().filter { it.provider == provider && it.name.isNotBlank() }.associate { account ->
+            state.status?.accounts.orEmpty().filter {
+                !it.isGrok && it.provider == provider && it.name.isNotBlank()
+            }.associate { account ->
                 val note = when {
                     account.disabled -> "wyłączone"
                     account.unavailable in listOf("quota", "throttled", "upstream-rejected") -> "limit"
@@ -174,11 +194,18 @@ fun TestChatScreen(
             }
         }
     }
-    val models = if (provider == "muse") emptyMap() else chatModelsFor(catalog, provider, state.agy, targetAccount).associateBy { it.id }
+    val selectedPoolDefaultModel = state.status?.accounts
+        ?.firstOrNull { it.name == targetAccount }
+        ?.defaultModel
+    val models = if (provider == "muse") {
+        emptyMap()
+    } else {
+        chatModelsFor(catalog, provider, state.agy, targetAccount, selectedPoolDefaultModel).associateBy { it.id }
+    }
     val accountUnavailable = targetAccount != null && targetAccount !in accounts
     val modelUnavailable = provider != "muse" && modelId != null && modelId != CUSTOM_MODEL_OPTION && modelId !in models
     val model = if (provider == "muse") null else if (modelId == CUSTOM_MODEL_OPTION) customModel.trim() else modelId
-    val hasGrokAccounts = state.status?.accounts?.any { it.provider == "grok" } == true
+    val hasGrokAccounts = state.status?.accounts?.any { it.isGrok } == true
     val hasByokAccounts = state.status?.accounts?.any { it.provider == "byok" } == true
     val hasMuseProvider = state.muse?.enabled == true || state.muse?.accounts?.isNotEmpty() == true
 

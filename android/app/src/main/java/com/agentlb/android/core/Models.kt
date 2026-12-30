@@ -144,6 +144,16 @@ data class PoolAccount(
     val disabled: Boolean = false,
     val status: String = "active",
     val unavailable: String? = null,
+    val restrictedAccess: Boolean = false,
+    val upstream: String? = null,
+    val upstreamLabel: String? = null,
+    val authMode: String? = null,
+    val defaultModel: String? = null,
+    val modelMap: Map<String, String>? = null,
+    val quotaUrl: String? = null,
+    val preset: String? = null,
+    val allowPrivateUpstream: Boolean = false,
+    val hasBackendQuota: Boolean = false,
     val expiresAt: Long? = null,
     val hasRefreshToken: Boolean = false,
     val deadRefreshToken: Boolean = false,
@@ -160,14 +170,51 @@ data class PoolAccount(
     val stableId: String
         get() = id?.takeIf { it.isNotBlank() } ?: name
 
+    val isApiKey: Boolean
+        get() = type.lowercase() in API_KEY_TYPES
+
+    val isGrok: Boolean
+        get() = provider.equals("grok", ignoreCase = true) || preset.equals("grok", ignoreCase = true)
+
+    val isLocalEndpoint: Boolean
+        get() {
+            if (allowPrivateUpstream) return true
+            if (preset.equals("ollama", ignoreCase = true) ||
+                preset.equals("vllm", ignoreCase = true) ||
+                preset.equals("lmstudio", ignoreCase = true)
+            ) {
+                return true
+            }
+            val tokens = listOfNotNull(upstream, upstreamLabel, preset).joinToString(" ").lowercase()
+            return LOCAL_ENDPOINT_REGEX.containsMatchIn(tokens)
+        }
+
+    val isByokOrCustom: Boolean
+        get() = isApiKey || !upstream.isNullOrBlank() || !upstreamLabel.isNullOrBlank() ||
+            (!preset.isNullOrBlank() && !preset.equals("grok", ignoreCase = true))
+
+    val effectiveUpstreamLabel: String?
+        get() {
+            val explicit = upstreamLabel?.trim()?.takeIf { it.isNotEmpty() }
+            if (explicit != null) return explicit
+            val raw = upstream?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return runCatching { java.net.URI(raw).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: raw
+        }
+
     val displayPlan: String
         get() = when {
             hasClaudeMax == true -> "Max"
             hasClaudePro == true -> "Pro"
             !planType.isNullOrBlank() -> planType
-            type == "api_key" -> "API Key"
+            isApiKey -> "API Key"
             else -> type.uppercase()
         }
+
+    companion object {
+        private val API_KEY_TYPES = setOf("api", "apikey", "api-key", "api_key")
+        private val LOCAL_ENDPOINT_REGEX =
+            Regex("""\b(localhost|127\.0\.0\.1|0\.0\.0\.0|ollama|vllm|lmstudio|lm-studio|llama\.cpp|local)\b""")
+    }
 }
 
 @Serializable
@@ -190,12 +237,189 @@ data class AccountTestResult(
 )
 
 @Serializable
+data class AccountBackendQuota(
+    val label: String? = null,
+    val text: String? = null,
+    val utilization: Double? = null,
+    val balance: Double? = null,
+    val currency: String? = null,
+    val at: Long? = null,
+)
+
+@Serializable
 data class AccountQuota(
     val unified5h: Double? = null,
     val unified7d: Double? = null,
     val unified5hReset: Long? = null,
     val unified7dReset: Long? = null,
     val unifiedStatus: String? = null,
+    val backend: AccountBackendQuota? = null,
+)
+
+data class ApiKeyPresetOption(
+    val id: String,
+    val label: String,
+    val provider: String,
+    val upstream: String,
+    val authMode: String,
+    val defaultModel: String,
+    val quotaUrl: String? = null,
+    val isLocal: Boolean = false,
+    val requiresApiKey: Boolean = true,
+) {
+    companion object {
+        val BUILT_IN: List<ApiKeyPresetOption> = listOf(
+            ApiKeyPresetOption(
+                id = "miraiapi",
+                label = "MiraiAPI",
+                provider = "anthropic",
+                upstream = "https://api.miraiapi.com",
+                authMode = "bearer",
+                defaultModel = "deepseek-v4.1-flash-1214",
+                quotaUrl = "https://miraiapi.com/usage/",
+            ),
+            ApiKeyPresetOption(
+                id = "mwapi",
+                label = "MWAPI",
+                provider = "anthropic",
+                upstream = "https://api.mwapi.dev",
+                authMode = "bearer",
+                defaultModel = "claude-sonnet-5",
+                quotaUrl = "https://api.mwapi.dev/usage",
+            ),
+            ApiKeyPresetOption(
+                id = "deepseek",
+                label = "DeepSeek",
+                provider = "anthropic",
+                upstream = "https://api.deepseek.com/anthropic",
+                authMode = "bearer",
+                defaultModel = "deepseek-chat",
+                quotaUrl = "https://platform.deepseek.com/usage",
+            ),
+            ApiKeyPresetOption(
+                id = "openrouter",
+                label = "OpenRouter",
+                provider = "codex",
+                upstream = "https://openrouter.ai/api",
+                authMode = "bearer",
+                defaultModel = "anthropic/claude-sonnet-4",
+                quotaUrl = "https://openrouter.ai/credits",
+            ),
+            ApiKeyPresetOption(
+                id = "grok",
+                label = "Grok (xAI)",
+                provider = "codex",
+                upstream = "https://api.x.ai",
+                authMode = "bearer",
+                defaultModel = "grok-4-1-fast-non-reasoning",
+            ),
+            ApiKeyPresetOption(
+                id = "groq",
+                label = "Groq",
+                provider = "codex",
+                upstream = "https://api.groq.com/openai",
+                authMode = "bearer",
+                defaultModel = "llama-3.3-70b-versatile",
+            ),
+            ApiKeyPresetOption(
+                id = "cerebras",
+                label = "Cerebras",
+                provider = "codex",
+                upstream = "https://api.cerebras.ai",
+                authMode = "bearer",
+                defaultModel = "llama-3.3-70b",
+            ),
+            ApiKeyPresetOption(
+                id = "ollama",
+                label = "Ollama (Local / LAN)",
+                provider = "codex",
+                upstream = "http://127.0.0.1:11434",
+                authMode = "bearer",
+                defaultModel = "qwen2.5-coder:32b",
+                isLocal = true,
+                requiresApiKey = false,
+            ),
+            ApiKeyPresetOption(
+                id = "vllm",
+                label = "vLLM (Local / LAN)",
+                provider = "codex",
+                upstream = "http://127.0.0.1:8000",
+                authMode = "bearer",
+                defaultModel = "default",
+                isLocal = true,
+                requiresApiKey = false,
+            ),
+            ApiKeyPresetOption(
+                id = "lmstudio",
+                label = "LM Studio (Local / LAN)",
+                provider = "codex",
+                upstream = "http://127.0.0.1:1234",
+                authMode = "bearer",
+                defaultModel = "local-model",
+                isLocal = true,
+                requiresApiKey = false,
+            ),
+        )
+    }
+}
+
+@Serializable
+data class ApiKeyAccountResponse(
+    val ok: Boolean = false,
+    val account: String? = null,
+    val oldName: String? = null,
+    val id: String? = null,
+    val provider: String? = null,
+    val preset: String? = null,
+    val defaultModel: String? = null,
+    val upstream: String? = null,
+    val quotaUrl: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class ClientGroupEntry(
+    val name: String = "",
+    val clients: List<String> = emptyList(),
+    val accountIds: List<String> = emptyList(),
+)
+
+@Serializable
+data class AccountAccessResponse(
+    val ok: Boolean = false,
+    val restricted: Boolean = false,
+    val allowedClients: List<String>? = null,
+    val allowedClientGroups: List<String>? = null,
+    val clients: List<String> = emptyList(),
+    val groups: List<ClientGroupEntry> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class ClientGroupAccountSummary(
+    val id: String = "",
+    val name: String = "",
+    val provider: String = "anthropic",
+    val restricted: Boolean = false,
+    val allowedClientsCount: Int = 0,
+    val allowedClientGroups: List<String> = emptyList(),
+)
+
+@Serializable
+data class ClientGroupsResponse(
+    val ok: Boolean = false,
+    val groups: List<ClientGroupEntry> = emptyList(),
+    val clients: List<String> = emptyList(),
+    val accounts: List<ClientGroupAccountSummary> = emptyList(),
+    val error: String? = null,
+)
+
+@Serializable
+data class ClientGroupSaveResponse(
+    val ok: Boolean = false,
+    val group: ClientGroupEntry? = null,
+    val deleted: String? = null,
+    val error: String? = null,
 )
 
 @Serializable
@@ -653,6 +877,12 @@ data class MuseAccountsResponse(
     val transport: String = "browser-bridge",
     val defaultRegion: String = "direct",
     val regions: Map<String, MuseRegionStatus> = emptyMap(),
+    val bridgeBusy: Boolean = false,
+    val bridgeBusyOp: String? = null,
+    val bridgeBusyAccount: String? = null,
+    val bridgeBusySource: String? = null,
+    val bridgeManualQueued: Boolean = false,
+    val serverAutoRenewSupported: Boolean? = null,
     val summary: MuseSummary? = null,
     val accounts: List<MuseAccount> = emptyList(),
 )
@@ -689,10 +919,18 @@ data class MuseUsage(
     val plan: String? = null,
     val weeklyUsedPct: Int? = null,
     val weeklyResetsText: String? = null,
+    val resetDatePassed: Boolean = false,
     val additionalUsedPct: Int? = null,
     val additionalRemainingText: String? = null,
     val additionalNeverExpires: Boolean = false,
     val checkedAt: String? = null,
+)
+
+@Serializable
+data class MuseUsageCheck(
+    val at: String? = null,
+    val result: String? = null,
+    val automatic: Boolean = false,
 )
 
 @Serializable
@@ -713,8 +951,11 @@ data class MuseAccount(
     val vpnRegion: String = "direct",
     val exchangeDir: String? = null,
     val batchPrefix: String? = null,
+    val transport: String? = null,
     val enabled: Boolean = true,
     val hasSession: Boolean = false,
+    val vmAuthExpiresAt: String? = null,
+    val vmAuthExpiringSoon: Boolean = false,
     val hasPassword: Boolean = false,
     val hasMuseCodeAuth: Boolean = false,
     val museCodeConnected: Boolean = false,
@@ -724,6 +965,7 @@ data class MuseAccount(
     val state: String = "login_required",
     val tokenLimitReportedAt: String? = null,
     val tokenLimitResetAt: String? = null,
+    val tokenLimitResetDatePassed: Boolean = false,
     val tokenLimitReason: String? = null,
     val awaitingApproval: Boolean = false,
     val approvalType: String? = null,
@@ -732,7 +974,9 @@ data class MuseAccount(
     val autoApprovalCount: Int = 0,
     val lastAutoApprovalAt: String? = null,
     val usage: MuseUsage? = null,
+    val lastUsageCheck: MuseUsageCheck? = null,
     val googleDriveConnected: Boolean? = null,
+    val googleDriveEmail: String? = null,
     val connectedApps: List<String> = emptyList(),
     val connectorsCheckedAt: String? = null,
     val defaultThreadId: String? = null,
@@ -756,6 +1000,7 @@ data class MuseAccount(
         get() = enabled && (
             state in PROBLEM_STATES ||
                 awaitingApproval ||
+                googleDriveConnected == false ||
                 (egress != null && !egress.ok && vpnRegion != "direct")
             )
 
@@ -920,5 +1165,43 @@ data class MuseOauthRefreshResponse(
     val modelsOk: Boolean = false,
     val models: List<String> = emptyList(),
     val modelsError: String? = null,
+    val error: String? = null,
+)
+
+@Serializable
+data class MuseDriveCheckResult(
+    val connected: Boolean? = null,
+    val email: String? = null,
+    val reply: String? = null,
+)
+
+@Serializable
+data class MuseCheckDriveResponse(
+    val ok: Boolean = false,
+    val account: MuseAccount? = null,
+    val driveCheck: MuseDriveCheckResult? = null,
+    val error: String? = null,
+    val detail: String? = null,
+)
+
+@Serializable
+data class MuseRenewAccountResponse(
+    val ok: Boolean = false,
+    val renewed: Boolean = false,
+    val recoveredWithoutOtp: Boolean = false,
+    val account: MuseAccount? = null,
+    val state: String? = null,
+    val error: String? = null,
+    val detail: String? = null,
+)
+
+@Serializable
+data class MuseRenewExpiredResponse(
+    val ok: Boolean = false,
+    val started: Boolean = false,
+    val async: Boolean = false,
+    val total: Int = 0,
+    val renewed: Int = 0,
+    val failed: Int = 0,
     val error: String? = null,
 )

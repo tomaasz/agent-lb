@@ -212,8 +212,70 @@ class AgentLbApiClient(
             config,
             "/api/muse/accounts/${encodePathSegment(name)}/check",
             payload.toString(),
-            timeoutSeconds = 90,
+            timeoutSeconds = 130,
         )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun checkMuseDrive(
+        config: ServerConfig,
+        name: String,
+    ): MuseCheckDriveResponse {
+        val raw = executePost(
+            config,
+            "/api/muse/accounts/${encodePathSegment(name)}/check-drive",
+            "{}",
+            timeoutSeconds = 130,
+        )
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun renewMuseAccount(
+        config: ServerConfig,
+        name: String,
+    ): MuseRenewAccountResponse {
+        val raw = try {
+            executePost(
+                config,
+                "/api/muse/accounts/${encodePathSegment(name)}/renew",
+                "{}",
+                timeoutSeconds = 180,
+            )
+        } catch (e: AgentLbApiException) {
+            if (e.httpStatus == 404) {
+                throw AgentLbApiException(
+                    404,
+                    "Ten serwer nie obsługuje jeszcze automatycznego odnawiania sesji Muse",
+                )
+            }
+            throw e
+        }
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun renewExpiredMuseAccounts(
+        config: ServerConfig,
+        async: Boolean = true,
+    ): MuseRenewExpiredResponse {
+        val payload = buildJsonObject {
+            put("async", JsonPrimitive(async))
+        }
+        val raw = try {
+            executePost(
+                config,
+                "/api/muse/renew-expired",
+                payload.toString(),
+                timeoutSeconds = if (async) 60 else 240,
+            )
+        } catch (e: AgentLbApiException) {
+            if (e.httpStatus == 404) {
+                throw AgentLbApiException(
+                    404,
+                    "Ten serwer nie obsługuje jeszcze automatycznego odnawiania sesji Muse",
+                )
+            }
+            throw e
+        }
         return json.decodeFromString(raw)
     }
 
@@ -407,6 +469,169 @@ class AgentLbApiClient(
             put("account", JsonPrimitive(accountName))
         }
         return postJson(config, "/api/accounts/probe-single", payload)
+    }
+
+    suspend fun addApiKeyAccount(
+        config: ServerConfig,
+        name: String?,
+        provider: String,
+        apiKey: String?,
+        preset: String? = null,
+        upstream: String? = null,
+        authMode: String? = null,
+        defaultModel: String? = null,
+        mapAllModels: Boolean = false,
+        quotaUrl: String? = null,
+        allowPrivateUpstream: Boolean = false,
+        priority: Int = 0,
+    ): ApiKeyAccountResponse {
+        val payload = buildJsonObject {
+            put("type", JsonPrimitive("api"))
+            put("provider", JsonPrimitive(provider.trim().lowercase()))
+            put("priority", JsonPrimitive(priority))
+            if (!name.isNullOrBlank()) put("name", JsonPrimitive(name.trim()))
+            if (!apiKey.isNullOrBlank()) put("apiKey", JsonPrimitive(apiKey.trim()))
+            if (!preset.isNullOrBlank()) put("preset", JsonPrimitive(preset.trim().lowercase()))
+            if (!upstream.isNullOrBlank()) put("upstream", JsonPrimitive(upstream.trim()))
+            if (!authMode.isNullOrBlank()) put("authMode", JsonPrimitive(authMode.trim().lowercase()))
+            if (!defaultModel.isNullOrBlank()) put("defaultModel", JsonPrimitive(defaultModel.trim()))
+            if (mapAllModels) put("mapAllModels", JsonPrimitive(true))
+            if (!quotaUrl.isNullOrBlank()) put("quotaUrl", JsonPrimitive(quotaUrl.trim()))
+            if (allowPrivateUpstream) put("allowPrivateUpstream", JsonPrimitive(true))
+        }
+        val raw = executePost(config, "/api/accounts/add", payload.toString(), timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun editApiKeyAccount(
+        config: ServerConfig,
+        idOrName: String,
+        newName: String? = null,
+        provider: String? = null,
+        apiKey: String? = null,
+        preset: String? = null,
+        upstream: String? = null,
+        authMode: String? = null,
+        defaultModel: String? = null,
+        mapAllModels: Boolean? = null,
+        quotaUrl: String? = null,
+        allowPrivateUpstream: Boolean? = null,
+    ): ApiKeyAccountResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(idOrName.trim()))
+            if (newName != null) put("name", JsonPrimitive(newName.trim()))
+            if (!provider.isNullOrBlank()) put("provider", JsonPrimitive(provider.trim().lowercase()))
+            if (!apiKey.isNullOrBlank()) put("apiKey", JsonPrimitive(apiKey.trim()))
+            if (preset != null) {
+                val cleanPreset = preset.trim().lowercase()
+                put("preset", JsonPrimitive(cleanPreset))
+                if (cleanPreset.isEmpty()) {
+                    put("upstreamLabel", JsonPrimitive(""))
+                }
+            }
+            if (upstream != null) put("upstream", JsonPrimitive(upstream.trim()))
+            if (!authMode.isNullOrBlank()) put("authMode", JsonPrimitive(authMode.trim().lowercase()))
+            if (defaultModel != null) put("defaultModel", JsonPrimitive(defaultModel.trim()))
+            if (mapAllModels != null) put("mapAllModels", JsonPrimitive(mapAllModels))
+            if (quotaUrl != null) put("quotaUrl", JsonPrimitive(quotaUrl.trim()))
+            if (allowPrivateUpstream != null) put("allowPrivateUpstream", JsonPrimitive(allowPrivateUpstream))
+        }
+        val raw = executePost(config, "/api/accounts/edit", payload.toString(), timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun fetchAccountAccess(
+        config: ServerConfig,
+        accountId: String,
+    ): AccountAccessResponse {
+        val encodedId = URLEncoder.encode(accountId.trim(), "UTF-8")
+        val raw = executeGet(config, "/api/accounts/access?id=$encodedId")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun updateAccountAccess(
+        config: ServerConfig,
+        accountId: String,
+        allowedClients: List<String>?,
+        allowedClientGroups: List<String>?,
+    ): AccountAccessResponse {
+        val payload = buildJsonObject {
+            put("id", JsonPrimitive(accountId.trim()))
+            if (allowedClients == null && allowedClientGroups == null) {
+                put("allowedClients", JsonNull)
+                put("allowedClientGroups", JsonNull)
+            } else {
+                put(
+                    "allowedClients",
+                    buildJsonArray {
+                        allowedClients.orEmpty().forEach { add(JsonPrimitive(it.trim())) }
+                    },
+                )
+                put(
+                    "allowedClientGroups",
+                    buildJsonArray {
+                        allowedClientGroups.orEmpty().forEach { add(JsonPrimitive(it.trim())) }
+                    },
+                )
+            }
+        }
+        val raw = executePost(config, "/api/accounts/access", payload.toString(), timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun fetchClientGroups(config: ServerConfig): ClientGroupsResponse {
+        val raw = executeGet(config, "/api/client-groups")
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun saveClientGroup(
+        config: ServerConfig,
+        name: String,
+        previousName: String? = null,
+        clients: List<String>,
+        addAccountIds: List<String> = emptyList(),
+        removeAccountIds: List<String> = emptyList(),
+    ): ClientGroupSaveResponse {
+        val payload = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+            if (!previousName.isNullOrBlank()) put("previousName", JsonPrimitive(previousName.trim()))
+            put(
+                "clients",
+                buildJsonArray {
+                    clients.forEach { add(JsonPrimitive(it.trim())) }
+                },
+            )
+            put(
+                "addAccountIds",
+                buildJsonArray {
+                    addAccountIds.forEach { add(JsonPrimitive(it.trim())) }
+                },
+            )
+            put(
+                "removeAccountIds",
+                buildJsonArray {
+                    removeAccountIds.forEach { add(JsonPrimitive(it.trim())) }
+                },
+            )
+        }
+        val raw = executePost(config, "/api/client-groups", payload.toString(), timeoutSeconds = 30)
+        return json.decodeFromString(raw)
+    }
+
+    suspend fun deleteClientGroup(
+        config: ServerConfig,
+        name: String,
+    ): ClientGroupSaveResponse {
+        val payload = buildJsonObject {
+            put("name", JsonPrimitive(name.trim()))
+        }
+        val raw = executeDelete(
+            config,
+            "/api/client-groups",
+            jsonBody = payload.toString(),
+            timeoutSeconds = 30,
+        )
+        return json.decodeFromString(raw)
     }
 
     suspend fun runFleetHealthCheck(
@@ -667,6 +892,7 @@ class AgentLbApiClient(
     private suspend fun executeDelete(
         config: ServerConfig,
         path: String,
+        jsonBody: String? = null,
         timeoutSeconds: Long = 30,
     ): String = withContext(Dispatchers.IO) {
         val url = buildUrl(config.baseUrl, path)
@@ -678,27 +904,47 @@ class AgentLbApiClient(
         } else {
             httpClient
         }
-        val req = Request.Builder()
+        val builder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .header("x-api-key", config.apiKey.trim())
-            .delete()
-            .build()
-        executeRequest(client, req)
+        if (jsonBody != null) {
+            builder
+                .header("Content-Type", "application/json")
+                .delete(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+        } else {
+            builder.delete()
+        }
+        executeRequest(client, builder.build())
     }
 
     private fun executeRequest(client: OkHttpClient, req: Request, includeRawError: Boolean = true): String {
         client.newCall(req).execute().use { res ->
             val body = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                val parsedErr = runCatching {
-                    json.decodeFromString<BasicActionResponse>(body).error
-                }.getOrNull()
-                val msg = parsedErr?.takeIf { it.isNotBlank() }
-                    ?: when (res.code) {
-                        401, 403 -> "Błąd autoryzacji (HTTP ${res.code}) — sprawdź klucz API"
-                        else -> "HTTP ${res.code}${if (includeRawError && body.isNotBlank()) ": ${body.take(180)}" else ""}"
+                val parsedObj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+                val parsedErr = parsedObj?.get("error")?.jsonPrimitive?.contentOrNull
+                val msg = when {
+                    res.code == 409 && parsedErr == "muse_bridge_busy" -> {
+                        val op = parsedObj["busyOp"]?.jsonPrimitive?.contentOrNull
+                        val acct = parsedObj["busyAccount"]?.jsonPrimitive?.contentOrNull
+                        val opLabel = when (op) {
+                            "check-drive" -> "sprawdzanie Google Drive"
+                            "check-all" -> "sprawdzanie wszystkich kont"
+                            "periodic-check" -> "sprawdzanie w tle"
+                            "renew", "renew-expired", "auto-renew" -> "odnawianie sesji"
+                            else -> "sprawdzanie sesji"
+                        }
+                        if (!acct.isNullOrBlank()) {
+                            "Mostek Muse jest zajęty ($opLabel: $acct) — spróbuj za chwilę"
+                        } else {
+                            "Mostek Muse jest zajęty ($opLabel) — spróbuj za chwilę"
+                        }
                     }
+                    !parsedErr.isNullOrBlank() -> parsedErr
+                    res.code == 401 || res.code == 403 -> "Błąd autoryzacji (HTTP ${res.code}) — sprawdź klucz API"
+                    else -> "HTTP ${res.code}${if (includeRawError && body.isNotBlank()) ": ${body.take(180)}" else ""}"
+                }
                 throw AgentLbApiException(res.code, msg)
             }
             return body

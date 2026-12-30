@@ -50,6 +50,7 @@ private enum class InspectorQuickFilter(val label: String) {
     GROK("Grok"),
     BYOK("BYOK"),
     AGY("AGY"),
+    MUSE("Muse"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -67,14 +68,17 @@ fun InspectorScreen(
     var expandedEventId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val selectedAccount = state.inspectorAccountFilter
-    val accountOptions = remember(state.status, state.agy, selectedAccount) {
+    val accountOptions = remember(state.status, state.agy, state.muse, selectedAccount) {
         val pool = state.status?.accounts.orEmpty().filter { it.stableId.isNotBlank() }.map {
             InspectorAccountFilter(it.id.orEmpty(), it.name, it.provider)
         }
         val agy = state.agy?.accounts.orEmpty().filter { it.id.isNotBlank() }.map {
             InspectorAccountFilter(it.id, it.displayName, "agy")
         }
-        (listOf(null) + pool + agy + listOf(selectedAccount)).distinct()
+        val muse = state.muse?.accounts.orEmpty().filter { it.name.isNotBlank() }.map {
+            InspectorAccountFilter(it.name, it.name, "muse")
+        }
+        (listOf(null) + pool + agy + muse + listOf(selectedAccount)).distinct()
     }
 
     val firingRules = remember(state.serverAlerts) {
@@ -93,6 +97,7 @@ fun InspectorScreen(
                 InspectorQuickFilter.GROK -> ev.provider.equals("grok", ignoreCase = true)
                 InspectorQuickFilter.BYOK -> ev.provider.equals("byok", ignoreCase = true)
                 InspectorQuickFilter.AGY -> ev.provider.equals("agy", ignoreCase = true)
+                InspectorQuickFilter.MUSE -> ev.provider.equals("muse", ignoreCase = true)
             }
             val matchesQuery = needle.isEmpty() ||
                 ev.displayModel.contains(needle, ignoreCase = true) ||
@@ -180,7 +185,9 @@ fun InspectorScreen(
                                     val providerLabel = when (filter.provider) {
                                         "anthropic" -> "Claude"
                                         "codex" -> "Codex"
+                                        "grok" -> "Grok"
                                         "agy" -> "AGY"
+                                        "muse" -> "Muse"
                                         else -> filter.provider
                                     }
                                     "$providerLabel · ${filter.name.ifBlank { filter.id }}"
@@ -310,7 +317,8 @@ private fun InspectorEventCard(
     val providerColor = when (event.provider.lowercase()) {
         "anthropic" -> AgentLbColors.PurpleClaude
         "codex" -> AgentLbColors.HealthyGreen
-        "agy" -> AgentLbColors.AccentBlue
+        "agy", "grok" -> AgentLbColors.AccentBlue
+        "muse" -> AgentLbColors.WarningAmber
         else -> AgentLbColors.TextMuted
     }
     val borderColor = when {

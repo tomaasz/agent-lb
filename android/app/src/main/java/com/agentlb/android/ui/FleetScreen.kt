@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -36,13 +37,13 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,10 +60,19 @@ import kotlin.math.roundToInt
 
 private val CRITICAL_FORECAST_STATUSES = setOf("critical", "exhausted")
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class FleetProviderFilter(val label: String) {
+    ALL("Wszystkie"),
+    CLAUDE("Claude"),
+    CODEX("Codex"),
+    GROK("Grok"),
+    BYOK("BYOK"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FleetScreen(
     state: AgentLbUiState,
+    api: AgentLbApiClient,
     onRefresh: () -> Unit,
     onTestFleet: () -> Unit,
     onTestAccount: (PoolAccount) -> Unit,
@@ -73,11 +83,23 @@ fun FleetScreen(
     onStartRelogin: (PoolAccount) -> Unit,
     onSubmitRelogin: (String) -> Unit,
     onCancelRelogin: () -> Unit,
+    onOpenClientGroups: () -> Unit,
+    onShowMessage: (String) -> Unit,
     onOpenInspector: (accountId: String, name: String, provider: String) -> Unit,
 ) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     var onlyProblems by rememberSaveable { mutableStateOf(false) }
+    var onlyRestricted by rememberSaveable { mutableStateOf(false) }
+    var providerFilterName by rememberSaveable { mutableStateOf(FleetProviderFilter.ALL.name) }
+    val providerFilter = remember(providerFilterName) {
+        FleetProviderFilter.entries.firstOrNull { it.name == providerFilterName } ?: FleetProviderFilter.ALL
+    }
+
+    var showAddApiKeyDialog by rememberSaveable { mutableStateOf(false) }
+    var editApiKeyAccount by remember { mutableStateOf<PoolAccount?>(null) }
+    var accessDialogAccount by remember { mutableStateOf<PoolAccount?>(null) }
+    val isAdmin = state.sessionRole == null || state.sessionRole == "admin"
 
     val reloginSession = state.poolReloginSession
     if (reloginSession != null) {
@@ -137,18 +159,79 @@ fun FleetScreen(
         )
     }
 
+    if (showAddApiKeyDialog) {
+        ApiKeyAccountDialog(
+            existing = null,
+            config = state.config,
+            api = api,
+            onDismiss = { showAddApiKeyDialog = false },
+            onSaved = { msg ->
+                showAddApiKeyDialog = false
+                onShowMessage(msg)
+                onRefresh()
+            },
+        )
+    }
+
+    editApiKeyAccount?.let { target ->
+        ApiKeyAccountDialog(
+            existing = target,
+            config = state.config,
+            api = api,
+            onDismiss = { editApiKeyAccount = null },
+            onSaved = { msg ->
+                editApiKeyAccount = null
+                onShowMessage(msg)
+                onRefresh()
+            },
+        )
+    }
+
+    accessDialogAccount?.let { target ->
+        ProfileAccessDialog(
+            account = target,
+            config = state.config,
+            api = api,
+            onDismiss = { accessDialogAccount = null },
+            onSaved = { msg ->
+                accessDialogAccount = null
+                onShowMessage(msg)
+                onRefresh()
+            },
+            onOpenClientGroups = onOpenClientGroups,
+        )
+    }
+
     val status = state.status
-    val filteredAccounts = status?.accounts.orEmpty().filter { acc ->
+    val allAccounts = status?.accounts.orEmpty()
+    val filteredAccounts = allAccounts.filter { acc ->
         val matchesQuery = query.isBlank() ||
             acc.name.contains(query, ignoreCase = true) ||
-            (acc.email?.contains(query, ignoreCase = true) == true)
+            (acc.email?.contains(query, ignoreCase = true) == true) ||
+            (acc.effectiveUpstreamLabel?.contains(query, ignoreCase = true) == true) ||
+            (acc.preset?.contains(query, ignoreCase = true) == true) ||
+            (acc.defaultModel?.contains(query, ignoreCase = true) == true)
         val hasProblem = !acc.disabled && (acc.unavailable != null || acc.status == "error" || acc.status == "auth" || acc.deadRefreshToken || acc.needsRelogin)
-        matchesQuery && (!onlyProblems || hasProblem)
+        val matchesProvider = when (providerFilter) {
+            FleetProviderFilter.ALL -> true
+            FleetProviderFilter.CLAUDE -> !acc.isGrok && acc.provider == "anthropic"
+            FleetProviderFilter.CODEX -> !acc.isGrok && acc.provider == "codex"
+            FleetProviderFilter.GROK -> acc.isGrok
+            FleetProviderFilter.BYOK -> acc.isByokOrCustom
+        }
+        matchesQuery &&
+            matchesProvider &&
+            (!onlyProblems || hasProblem) &&
+            (!onlyRestricted || acc.restrictedAccess)
     }
-    val claudeAccounts = filteredAccounts.filter { it.provider == "anthropic" }
-    val codexAccounts = filteredAccounts.filter { it.provider == "codex" }
-    val grokAccounts = filteredAccounts.filter { it.provider == "grok" }
-    val byokAccounts = filteredAccounts.filter { it.provider !in setOf("anthropic", "codex", "grok") }
+    val claudeAccounts = filteredAccounts.filter { !it.isGrok && it.provider == "anthropic" }
+    val codexAccounts = filteredAccounts.filter { !it.isGrok && it.provider == "codex" }
+    val grokAccounts = filteredAccounts.filter { it.isGrok }
+    val byokAccounts = filteredAccounts.filter { !it.isGrok && it.provider !in setOf("anthropic", "codex") }
+
+    val hasAnyGrok = allAccounts.any { it.isGrok }
+    val hasAnyByok = allAccounts.any { it.isByokOrCustom }
+    val hasAnyRestricted = allAccounts.any { it.restrictedAccess }
 
     PullToRefreshBox(
         isRefreshing = state.isRefreshing,
@@ -179,85 +262,120 @@ fun FleetScreen(
             item {
                 FleetSummaryCard(
                     state = state,
+                    isAdmin = isAdmin,
                     onTestFleet = onTestFleet,
+                    onAddApiKey = { showAddApiKeyDialog = true },
+                    onOpenClientGroups = onOpenClientGroups,
                 )
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text("Szukaj konta…") },
+                        placeholder = { Text("Szukaj konta, modelu, dostawcy…") },
                         singleLine = true,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    FilterChip(
-                        selected = onlyProblems,
-                        onClick = { onlyProblems = !onlyProblems },
-                        label = { Text("Błędy") },
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FleetProviderFilter.entries.forEach { pf ->
+                            val visible = when (pf) {
+                                FleetProviderFilter.GROK -> hasAnyGrok || providerFilter == FleetProviderFilter.GROK
+                                FleetProviderFilter.BYOK -> hasAnyByok || providerFilter == FleetProviderFilter.BYOK
+                                else -> true
+                            }
+                            if (visible) {
+                                FilterChip(
+                                    selected = providerFilter == pf,
+                                    onClick = { providerFilterName = pf.name },
+                                    label = { Text(pf.label) },
+                                )
+                            }
+                        }
+                        FilterChip(
+                            selected = onlyProblems,
+                            onClick = { onlyProblems = !onlyProblems },
+                            label = { Text("Błędy") },
+                        )
+                        if (hasAnyRestricted || onlyRestricted) {
+                            FilterChip(
+                                selected = onlyRestricted,
+                                onClick = { onlyRestricted = !onlyRestricted },
+                                label = { Text("Ograniczone") },
+                            )
+                        }
+                    }
                 }
             }
 
-            item {
-                SectionHeader("CLAUDE (ANTHROPIC)", claudeAccounts.size, AgentLbColors.PurpleClaude)
-            }
-            if (claudeAccounts.isEmpty()) {
+            if (providerFilter == FleetProviderFilter.ALL || providerFilter == FleetProviderFilter.CLAUDE || claudeAccounts.isNotEmpty()) {
                 item {
-                    Text(
-                        text = if (onlyProblems || query.isNotBlank()) "Brak pasujących kont Claude." else "Brak skonfigurowanych kont Claude.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AgentLbColors.TextMuted,
-                    )
+                    SectionHeader("CLAUDE (ANTHROPIC)", claudeAccounts.size, AgentLbColors.PurpleClaude)
                 }
-            } else {
-                items(claudeAccounts, key = { "claude:${it.stableId}" }) { account ->
-                    PoolAccountCard(
-                        account = account,
-                        isActive = status?.currentByProvider?.anthropic == account.name,
-                        isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
-                        onTest = { onTestAccount(account) },
-                        onProbe = { onProbeAccount(account) },
-                        onToggle = { onToggleAccount(account) },
-                        onPromote = { onPromoteAccount(account) },
-                        onResetCb = { onResetCb(account) },
-                        onRelogin = { onStartRelogin(account) },
-                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
-                    )
+                if (claudeAccounts.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (onlyProblems || onlyRestricted || query.isNotBlank()) "Brak pasujących kont Claude." else "Brak skonfigurowanych kont Claude.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AgentLbColors.TextMuted,
+                        )
+                    }
+                } else {
+                    items(claudeAccounts, key = { "claude:${it.stableId}" }) { account ->
+                        PoolAccountCard(
+                            account = account,
+                            isActive = status?.currentByProvider?.anthropic == account.name,
+                            isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                            isAdmin = isAdmin,
+                            onTest = { onTestAccount(account) },
+                            onProbe = { onProbeAccount(account) },
+                            onToggle = { onToggleAccount(account) },
+                            onPromote = { onPromoteAccount(account) },
+                            onResetCb = { onResetCb(account) },
+                            onRelogin = { onStartRelogin(account) },
+                            onEditApiKey = { editApiKeyAccount = account },
+                            onManageAccess = { accessDialogAccount = account },
+                            onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
+                        )
+                    }
                 }
             }
 
-            item {
-                Spacer(Modifier.height(4.dp))
-                SectionHeader("OPENAI CODEX", codexAccounts.size, AgentLbColors.HealthyGreen)
-            }
-            if (codexAccounts.isEmpty()) {
+            if (providerFilter == FleetProviderFilter.ALL || providerFilter == FleetProviderFilter.CODEX || codexAccounts.isNotEmpty()) {
                 item {
-                    Text(
-                        text = if (onlyProblems || query.isNotBlank()) "Brak pasujących kont Codex." else "Brak skonfigurowanych kont Codex.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AgentLbColors.TextMuted,
-                    )
+                    Spacer(Modifier.height(4.dp))
+                    SectionHeader("OPENAI CODEX", codexAccounts.size, AgentLbColors.HealthyGreen)
                 }
-            } else {
-                items(codexAccounts, key = { "codex:${it.stableId}" }) { account ->
-                    PoolAccountCard(
-                        account = account,
-                        isActive = status?.currentByProvider?.codex == account.name,
-                        isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
-                        onTest = { onTestAccount(account) },
-                        onProbe = { onProbeAccount(account) },
-                        onToggle = { onToggleAccount(account) },
-                        onPromote = { onPromoteAccount(account) },
-                        onResetCb = { onResetCb(account) },
-                        onRelogin = { onStartRelogin(account) },
-                        onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
-                    )
+                if (codexAccounts.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (onlyProblems || onlyRestricted || query.isNotBlank()) "Brak pasujących kont Codex." else "Brak skonfigurowanych kont Codex.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AgentLbColors.TextMuted,
+                        )
+                    }
+                } else {
+                    items(codexAccounts, key = { "codex:${it.stableId}" }) { account ->
+                        PoolAccountCard(
+                            account = account,
+                            isActive = status?.currentByProvider?.codex == account.name,
+                            isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                            isAdmin = isAdmin,
+                            onTest = { onTestAccount(account) },
+                            onProbe = { onProbeAccount(account) },
+                            onToggle = { onToggleAccount(account) },
+                            onPromote = { onPromoteAccount(account) },
+                            onResetCb = { onResetCb(account) },
+                            onRelogin = { onStartRelogin(account) },
+                            onEditApiKey = { editApiKeyAccount = account },
+                            onManageAccess = { accessDialogAccount = account },
+                            onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
+                        )
+                    }
                 }
             }
 
@@ -269,14 +387,17 @@ fun FleetScreen(
                 items(grokAccounts, key = { "grok:${it.stableId}" }) { account ->
                     PoolAccountCard(
                         account = account,
-                        isActive = status?.currentByProvider?.grok == account.name,
+                        isActive = status?.currentByProvider?.grok == account.name || status?.currentByProvider?.codex == account.name,
                         isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                        isAdmin = isAdmin,
                         onTest = { onTestAccount(account) },
                         onProbe = { onProbeAccount(account) },
                         onToggle = { onToggleAccount(account) },
                         onPromote = { onPromoteAccount(account) },
                         onResetCb = { onResetCb(account) },
                         onRelogin = { onStartRelogin(account) },
+                        onEditApiKey = { editApiKeyAccount = account },
+                        onManageAccess = { accessDialogAccount = account },
                         onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
                     )
                 }
@@ -292,12 +413,15 @@ fun FleetScreen(
                         account = account,
                         isActive = status?.currentByProvider?.byok == account.name,
                         isBusy = "pool:${account.stableId}" in state.busyKeys || "test:${account.stableId}" in state.busyKeys,
+                        isAdmin = isAdmin,
                         onTest = { onTestAccount(account) },
                         onProbe = { onProbeAccount(account) },
                         onToggle = { onToggleAccount(account) },
                         onPromote = { onPromoteAccount(account) },
                         onResetCb = { onResetCb(account) },
                         onRelogin = { onStartRelogin(account) },
+                        onEditApiKey = { editApiKeyAccount = account },
+                        onManageAccess = { accessDialogAccount = account },
                         onOpenInspector = { onOpenInspector(account.id.orEmpty(), account.name, account.provider) },
                     )
                 }
@@ -306,10 +430,14 @@ fun FleetScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FleetSummaryCard(
     state: AgentLbUiState,
+    isAdmin: Boolean,
     onTestFleet: () -> Unit,
+    onAddApiKey: () -> Unit,
+    onOpenClientGroups: () -> Unit,
 ) {
     val status = state.status
     val fleetBusy = "fleet:health" in state.busyKeys
@@ -361,11 +489,13 @@ private fun FleetSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = if (status?.currentByProvider?.codex != null) AgentLbColors.HealthyGreen else AgentLbColors.ErrorRed,
             )
-            if (status?.accounts?.any { it.provider == "grok" } == true) {
+            if (status?.accounts?.any { it.isGrok } == true) {
+                val grokActive = status.currentByProvider?.grok
+                    ?: status.accounts.firstOrNull { it.isGrok && !it.disabled && it.unavailable == null }?.name
                 Text(
-                    text = "Grok: ${status.currentByProvider?.grok ?: "brak dostępnego"}",
+                    text = "Grok: ${grokActive ?: "brak dostępnego"}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (status.currentByProvider?.grok != null) AgentLbColors.HealthyGreen else AgentLbColors.WarningAmber,
+                    color = if (grokActive != null) AgentLbColors.HealthyGreen else AgentLbColors.WarningAmber,
                 )
             }
             val museAccounts = if (state.muse?.enabled == true) state.muse.accounts else emptyList()
@@ -390,6 +520,19 @@ private fun FleetSummaryCard(
             }
             if (status?.draining == true) {
                 StatusPill("TRYB OPRÓŻNIANIA (DRAIN)", AgentLbColors.WarningAmber)
+            }
+            if (isAdmin) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    OutlinedButton(onClick = onAddApiKey) {
+                        Text("+ Klucz API / BYOK")
+                    }
+                    OutlinedButton(onClick = onOpenClientGroups) {
+                        Text("Grupy klientów")
+                    }
+                }
             }
         }
     }
@@ -447,14 +590,18 @@ private fun PoolAccountCard(
     account: PoolAccount,
     isActive: Boolean,
     isBusy: Boolean,
+    isAdmin: Boolean,
     onTest: () -> Unit,
     onProbe: () -> Unit,
     onToggle: () -> Unit,
     onPromote: () -> Unit,
     onResetCb: () -> Unit,
     onRelogin: () -> Unit,
+    onEditApiKey: () -> Unit,
+    onManageAccess: () -> Unit,
     onOpenInspector: () -> Unit,
 ) {
+    var moreExpanded by rememberSaveable(account.stableId) { mutableStateOf(false) }
     val hasError = !account.disabled && (account.unavailable != null || account.status == "error" || account.status == "auth" || account.deadRefreshToken)
     val needsOAuthRelogin = account.type == "oauth" && (account.deadRefreshToken || account.needsRelogin || account.status == "error" || account.status == "auth" || account.unavailable == "error")
     val borderColor = when {
@@ -509,12 +656,67 @@ private fun PoolAccountCard(
                 }
             }
 
+            // Upstream, BYOK/Local & Restricted Access badges
+            val upstreamLabel = account.effectiveUpstreamLabel
+            if (upstreamLabel != null || account.isByokOrCustom || account.restrictedAccess) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (upstreamLabel != null) {
+                        StatusPill(upstreamLabel, AgentLbColors.AccentBlue)
+                    }
+                    if (account.isByokOrCustom) {
+                        val isLocal = account.isLocalEndpoint
+                        val existingText = (upstreamLabel ?: account.displayPlan).lowercase()
+                        val alreadyTagged = if (isLocal) "local" in existingText else "byok" in existingText
+                        if (!alreadyTagged) {
+                            StatusPill(
+                                text = if (isLocal) "Lokalne" else "BYOK",
+                                color = if (isLocal) AgentLbColors.HealthyGreen else AgentLbColors.WarningAmber,
+                            )
+                        }
+                    }
+                    if (account.restrictedAccess) {
+                        StatusPill("Ograniczony dostęp", AgentLbColors.PurpleClaude)
+                    }
+                }
+            }
+
+            if (!account.defaultModel.isNullOrBlank()) {
+                val mappedAll = account.modelMap?.containsKey("*") == true
+                Text(
+                    text = "Model: ${account.defaultModel}${if (mappedAll) " (wszystkie *)" else ""}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AgentLbColors.TextMuted,
+                )
+            }
+
             account.quota?.unified5h?.let { q5h ->
                 QuotaBarRow("Okno 5h", q5h.toFloat())
             }
             account.quota?.unified7d?.let { q7d ->
                 QuotaBarRow("Tydzień 7d", q7d.toFloat())
             }
+            account.quota?.backend?.let { backend ->
+                val bLabel = when (backend.label) {
+                    "Balance" -> "Saldo"
+                    null, "" -> "Limit"
+                    else -> backend.label
+                }
+                val util = backend.utilization
+                if (util != null && util.isFinite()) {
+                    val rowLabel = if (!backend.text.isNullOrBlank()) "$bLabel · ${backend.text}" else bLabel
+                    QuotaBarRow(rowLabel, util.toFloat())
+                } else if (!backend.text.isNullOrBlank()) {
+                    Text(
+                        text = "$bLabel: ${backend.text}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AgentLbColors.AccentBlue,
+                    )
+                }
+            }
+
             val forecast = account.quotaForecast
             if (forecast != null && forecast.atRisk) {
                 val etaMs = forecast.soonestEtaMs
@@ -562,17 +764,35 @@ private fun PoolAccountCard(
                     Text("Test")
                 }
                 AssistChip(onClick = onProbe, enabled = !isBusy, label = { Text("Limity") })
-                AssistChip(onClick = onOpenInspector, label = { Text("Inspektor") })
-                AssistChip(
-                    onClick = onToggle,
-                    enabled = !isBusy,
-                    label = { Text(if (account.disabled) "Włącz" else "Wyłącz") },
-                )
-                if (account.priority > 0) {
-                    AssistChip(onClick = onPromote, enabled = !isBusy, label = { Text("Na górę") })
+                if (isAdmin && !account.id.isNullOrBlank()) {
+                    AssistChip(onClick = onManageAccess, enabled = !isBusy, label = { Text("Dostęp") })
                 }
-                if (account.circuitBreaker?.state?.equals("open", ignoreCase = true) == true || account.unavailable == "circuit-breaker") {
-                    AssistChip(onClick = onResetCb, enabled = !isBusy, label = { Text("Reset CB") })
+                if (isAdmin && account.isApiKey) {
+                    AssistChip(onClick = onEditApiKey, enabled = !isBusy, label = { Text("Edytuj") })
+                }
+                AssistChip(
+                    onClick = { moreExpanded = !moreExpanded },
+                    label = { Text(if (moreExpanded) "Mniej ▴" else "Więcej ▾") },
+                )
+            }
+
+            if (moreExpanded) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    AssistChip(onClick = onOpenInspector, label = { Text("Inspektor") })
+                    AssistChip(
+                        onClick = onToggle,
+                        enabled = !isBusy,
+                        label = { Text(if (account.disabled) "Włącz" else "Wyłącz") },
+                    )
+                    if (account.priority > 0) {
+                        AssistChip(onClick = onPromote, enabled = !isBusy, label = { Text("Na górę") })
+                    }
+                    if (account.circuitBreaker?.state?.equals("open", ignoreCase = true) == true || account.unavailable == "circuit-breaker") {
+                        AssistChip(onClick = onResetCb, enabled = !isBusy, label = { Text("Reset CB") })
+                    }
                 }
             }
 
@@ -636,7 +856,14 @@ fun QuotaBarRow(label: String, usedFraction: Float) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = AgentLbColors.TextMuted)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = AgentLbColors.TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
             Text("$pct%", style = MaterialTheme.typography.labelSmall, color = barColor)
         }
         LinearProgressIndicator(

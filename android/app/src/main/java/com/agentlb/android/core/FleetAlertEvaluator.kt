@@ -37,11 +37,11 @@ object FleetAlertEvaluator {
 
         status?.accounts?.forEach { acc ->
             if (acc.disabled) return@forEach
-            val providerLabel = when (acc.provider.lowercase()) {
-                "codex" -> "Codex"
-                "grok" -> "Grok"
-                "byok" -> "BYOK"
-                "anthropic" -> "Claude"
+            val providerLabel = when {
+                acc.isGrok -> "Grok"
+                acc.provider.equals("codex", ignoreCase = true) -> "Codex"
+                acc.provider.equals("byok", ignoreCase = true) -> "BYOK"
+                acc.provider.equals("anthropic", ignoreCase = true) -> "Claude"
                 else -> acc.provider.replaceFirstChar { it.uppercaseChar() }
             }
             val reason = acc.unavailable ?: acc.lastError?.reason

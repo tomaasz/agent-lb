@@ -80,4 +80,16 @@ class TestChatOptionsTest {
         assertEquals(listOf("other"), chatModelsFor(models, "agy", agy, "agy-b").map { it.id })
         assertEquals(listOf("pool-fallback"), chatModelsFor(emptyList(), "agy", agy, null).map { it.id })
     }
+
+    @Test
+    fun prependsSelectedPoolAccountDefaultModelWhenMissingFromCatalog() {
+        val models = listOf(
+            ChatModel("claude-sonnet-4-6", "anthropic", "Claude Sonnet 4.6"),
+        )
+        val withMirai = chatModelsFor(models, "anthropic", null, null, accountDefaultModel = "deepseek-v4.1-flash-1214")
+        assertEquals(listOf("deepseek-v4.1-flash-1214", "claude-sonnet-4-6"), withMirai.map { it.id })
+
+        val noDuplicate = chatModelsFor(models, "anthropic", null, null, accountDefaultModel = "claude-sonnet-4-6")
+        assertEquals(listOf("claude-sonnet-4-6"), noDuplicate.map { it.id })
+    }
 }

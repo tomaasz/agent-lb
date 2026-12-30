@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VpnKey
@@ -65,10 +66,12 @@ fun SettingsScreen(
     onInstallDownloadedUpdate: () -> Unit,
     onExportBilling: (format: String, window: String) -> Unit,
     onOpenUsers: () -> Unit,
+    onOpenClientGroups: () -> Unit,
     onOpenVault: () -> Unit,
     onOpenPhoneAgent: () -> Unit,
 ) {
     val context = LocalContext.current
+    val isAdmin = state.sessionRole == null || state.sessionRole == "admin"
     var exportWindow by remember { mutableStateOf("24h") }
     var alertsEnabled by remember(state.config.backgroundAlertsEnabled) {
         mutableStateOf(state.config.backgroundAlertsEnabled)
@@ -252,19 +255,28 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = AgentLbColors.TextMuted,
                 )
-                OutlinedButton(
-                    onClick = onOpenUsers,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.Group, contentDescription = null)
-                    Text("  Użytkownicy i role (RBAC)")
-                }
-                OutlinedButton(
-                    onClick = onOpenVault,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Rounded.VpnKey, contentDescription = null)
-                    Text("  1Password — sejf i import kont")
+                if (isAdmin) {
+                    OutlinedButton(
+                        onClick = onOpenUsers,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Group, contentDescription = null)
+                        Text("  Użytkownicy i role (RBAC)")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenClientGroups,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Security, contentDescription = null)
+                        Text("  Grupy klientów i dostęp profili")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenVault,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.VpnKey, contentDescription = null)
+                        Text("  1Password — sejf i import kont")
+                    }
                 }
                 OutlinedButton(
                     onClick = onOpenPhoneAgent,
@@ -348,13 +360,15 @@ fun SettingsScreen(
                 ) {
                     Text(if (draining) "Anuluj tryb opróżniania (Drain)" else "Włącz tryb opróżniania (Drain)")
                 }
-                Button(
-                    onClick = { confirmRestart = true },
-                    enabled = "server:restart" !in state.busyKeys,
-                    colors = ButtonDefaults.buttonColors(containerColor = AgentLbColors.ErrorRed),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Restart serwera Agent LB")
+                if (isAdmin) {
+                    Button(
+                        onClick = { confirmRestart = true },
+                        enabled = "server:restart" !in state.busyKeys,
+                        colors = ButtonDefaults.buttonColors(containerColor = AgentLbColors.ErrorRed),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Restart serwera Agent LB")
+                    }
                 }
             }
         }
