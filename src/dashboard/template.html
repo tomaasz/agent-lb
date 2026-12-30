@@ -2221,47 +2221,78 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
         <div class="account-access-icon" aria-hidden="true"><svg class="ico"><use href="#ico-lock"></use></svg></div>
         <div class="account-access-heading">
           <h2 class="modal-title" id="modalAccountAccessTitle" data-i18n="accountAccessTitle">Dostęp do profilu</h2>
-          <p id="accountAccessName"></p>
+          <div class="account-access-subtitle">
+            <p id="accountAccessName"></p>
+            <span id="accountAccessProviderBadge" class="badge is-hidden"></span>
+          </div>
         </div>
         <button class="btn btn-sm modal-close" id="btnCloseAccountAccess" type="button" aria-label="Zamknij" data-i18n-aria-label="btnClose"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
       </div>
       <div class="form-grid account-access-body">
-        <div id="accountAccessModeField" class="account-access-mode is-hidden">
-          <label for="selAccountAccessMode" data-i18n="accountAccessMode">Kto może korzystać</label>
-          <select id="selAccountAccessMode" disabled>
-            <option value="all" data-i18n="accountAccessEveryone">Wszystkie urządzenia i aplikacje</option>
-            <option value="selected" data-i18n="accountAccessSelected">Tylko wybrane</option>
-          </select>
-        </div>
+        <fieldset id="accountAccessModeField" class="account-access-mode is-hidden">
+          <legend class="account-access-legend" data-i18n="accountAccessMode">Kto może korzystać</legend>
+          <div class="account-access-mode-grid">
+            <label class="account-access-mode-card" for="radAccountAccessAll">
+              <input id="radAccountAccessAll" type="radio" name="accountAccessMode" value="all" disabled>
+              <span class="account-access-mode-icon" aria-hidden="true"><svg class="ico ico-sm"><use href="#ico-globe"></use></svg></span>
+              <span class="account-access-mode-copy">
+                <span class="account-access-mode-title" data-i18n="accountAccessEveryone">Wszystkie urządzenia i aplikacje</span>
+                <span class="account-access-mode-desc" data-i18n="accountAccessEveryoneDesc">Każdy aktywny klucz klienta może używać tego profilu.</span>
+              </span>
+            </label>
+            <label class="account-access-mode-card" for="radAccountAccessSelected">
+              <input id="radAccountAccessSelected" type="radio" name="accountAccessMode" value="selected" disabled>
+              <span class="account-access-mode-icon" aria-hidden="true"><svg class="ico ico-sm"><use href="#ico-lock"></use></svg></span>
+              <span class="account-access-mode-copy">
+                <span class="account-access-mode-title" data-i18n="accountAccessSelected">Tylko wybrane</span>
+                <span class="account-access-mode-desc" data-i18n="accountAccessSelectedDesc">Dostęp mają wyłącznie zaznaczone niżej pozycje.</span>
+              </span>
+            </label>
+          </div>
+        </fieldset>
         <section id="accountAccessChoices" class="account-access-choices is-hidden" aria-labelledby="accountAccessChoicesLabel">
-          <h3 id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</h3>
-          <p id="accountAccessEmpty" class="account-access-warning" data-i18n="accountAccessEmpty">Bez zaznaczonych pozycji nikt nie będzie mógł użyć tego profilu.</p>
-          <div class="account-access-tools">
-            <div class="account-access-search">
-              <label for="inAccountAccessSearch" data-i18n="accountAccessSearch">Szukaj po nazwie</label>
-              <input id="inAccountAccessSearch" type="search" autocomplete="off" spellcheck="false">
-            </div>
-            <div>
-              <label for="selAccountAccessFilter" data-i18n="accountAccessFilter">Pokaż</label>
-              <select id="selAccountAccessFilter">
-                <option value="all" data-i18n="accountAccessFilterAll">Wszystkie</option>
-                <option value="selected" data-i18n="accountAccessFilterSelected">Zaznaczone</option>
-                <option value="unselected" data-i18n="accountAccessFilterUnselected">Niezaznaczone</option>
-                <option value="unavailable" data-i18n="accountAccessUnavailable">Poza listą klientów</option>
-              </select>
-            </div>
-            <div>
-              <label for="selAccountAccessSort" data-i18n="accountAccessSort">Sortuj</label>
-              <select id="selAccountAccessSort">
-                <option value="asc" data-i18n="accountAccessSortAsc">Nazwa A–Z</option>
-                <option value="desc" data-i18n="accountAccessSortDesc">Nazwa Z–A</option>
-              </select>
-            </div>
+          <div class="account-access-section-head">
+            <h3 id="accountAccessChoicesLabel" data-i18n="accountAccessChoices">Urządzenia i aplikacje</h3>
+            <p id="accountAccessCount" class="account-access-count" role="status"></p>
           </div>
-          <div class="account-access-summary">
-            <p id="accountAccessCount" role="status"></p>
-            <button id="btnResetAccountAccessFilters" class="btn btn-xs" type="button" data-i18n="accountAccessResetFilters" disabled>Wyczyść filtry</button>
-          </div>
+          <p id="accountAccessEmpty" class="account-access-warning is-hidden">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-alert"></use></svg>
+            <span data-i18n="accountAccessEmpty">Bez zaznaczonych pozycji nikt nie będzie mógł użyć tego profilu.</span>
+          </p>
+          <search class="account-access-toolbar">
+            <div class="account-access-tools">
+              <div class="account-access-search">
+                <label for="inAccountAccessSearch" data-i18n="accountAccessSearch">Szukaj po nazwie</label>
+                <div class="account-access-search-wrap">
+                  <svg class="ico ico-sm account-access-search-ico" aria-hidden="true"><use href="#ico-search"></use></svg>
+                  <input id="inAccountAccessSearch" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="Filtruj po nazwie urządzenia lub aplikacji…" data-i18n-placeholder="accountAccessSearchPlaceholder">
+                  <button id="btnAccountAccessSearchClear" class="btn btn-xs btn-icon account-access-search-clear is-hidden" type="button" aria-label="Wyczyść wyszukiwanie" data-i18n-aria-label="accountAccessSearchClear"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-x"></use></svg></button>
+                </div>
+              </div>
+              <div class="account-access-sort">
+                <label for="selAccountAccessSort" data-i18n="accountAccessSort">Sortowanie</label>
+                <select id="selAccountAccessSort">
+                  <option value="selected" data-i18n="accountAccessSortSelected">Zaznaczone najpierw</option>
+                  <option value="asc" data-i18n="accountAccessSortAsc">Nazwa A–Z</option>
+                  <option value="desc" data-i18n="accountAccessSortDesc">Nazwa Z–A</option>
+                </select>
+              </div>
+            </div>
+            <div class="account-access-filter-row">
+              <div id="accountAccessFilterGroup" class="account-access-chips" role="group" aria-label="Filtr listy" data-i18n-aria-label="accountAccessFilter">
+                <button class="account-access-chip active" type="button" data-filter="all" aria-pressed="true"><span data-i18n="accountAccessFilterAll">Wszystkie</span><span class="account-access-chip-count" data-filter-count="all">0</span></button>
+                <button class="account-access-chip" type="button" data-filter="selected" aria-pressed="false"><span data-i18n="accountAccessFilterSelected">Zaznaczone</span><span class="account-access-chip-count" data-filter-count="selected">0</span></button>
+                <button class="account-access-chip" type="button" data-filter="unselected" aria-pressed="false"><span data-i18n="accountAccessFilterUnselected">Niezaznaczone</span><span class="account-access-chip-count" data-filter-count="unselected">0</span></button>
+                <button class="account-access-chip account-access-chip-warn is-hidden" type="button" data-filter="unavailable" aria-pressed="false"><span data-i18n="accountAccessUnavailable">Poza listą klientów</span><span class="account-access-chip-count" data-filter-count="unavailable">0</span></button>
+              </div>
+              <div class="account-access-bulk-actions">
+                <button id="btnAccountAccessSelectVisible" class="btn btn-xs" type="button" data-i18n="accountAccessSelectVisible" disabled>Zaznacz widoczne</button>
+                <button id="btnAccountAccessClearVisible" class="btn btn-xs" type="button" data-i18n="accountAccessClearVisible" disabled>Odznacz widoczne</button>
+                <button id="btnResetAccountAccessFilters" class="btn btn-xs" type="button" data-i18n="accountAccessResetFilters" disabled>Wyczyść filtry</button>
+              </div>
+            </div>
+          </search>
+          <p id="accountAccessLive" class="visually-hidden" role="status"></p>
           <div class="account-access-results">
             <div id="accountAccessList" class="account-access-list" role="group" aria-labelledby="accountAccessChoicesLabel"></div>
             <p id="accountAccessNoResults" class="account-access-no-results is-hidden"></p>
@@ -2271,7 +2302,7 @@ icacls "$env:USERPROFILE\.local\share\agylb" /reset /T /C</pre>
       <div class="v23-modal-actions account-access-footer">
         <div id="accountAccessStatus" class="account-access-status" role="status"></div>
         <div class="account-access-actions">
-          <button class="btn btn-sm" id="btnCancelAccountAccess" type="button" data-i18n="btnCancelEditApiKey">Anuluj</button>
+          <button class="btn btn-sm" id="btnCancelAccountAccess" type="button" data-i18n="accountAccessCancel">Zamknij bez zmian</button>
           <button class="btn btn-sm btn-accent" id="btnSaveAccountAccess" type="button" data-i18n="btnSaveEditApiKey" disabled>Zapisz zmiany</button>
         </div>
       </div>

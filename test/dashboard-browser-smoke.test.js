@@ -429,32 +429,44 @@ test("dashboard-browser-smoke: all 5 DASH-04 real-browser E2E flows pass against
     await page.click(access);
     await page.waitFor("!document.getElementById('btnSaveAccountAccess').disabled");
     const before = JSON.parse(await fsp.readFile(process.env.AGENT_LB_CONFIG, 'utf8'));
-    const filter = '#selAccountAccessFilter';
     const search = '#inAccountAccessSearch';
+    const chip = (name) => `#accountAccessFilterGroup .account-access-chip[data-filter="${name}"]`;
     const visibleNames = () => page.evaluate(`Array.from(
       document.querySelectorAll('#accountAccessList .account-access-row:not(.is-hidden) input'),
       input => input.value
     )`);
     assert.equal(await page.evaluate("document.getElementById('accountAccessName').textContent"), "codex-profile");
-    await page.fill('#selAccountAccessMode', 'all');
+    assert.equal(await page.evaluate("document.getElementById('accountAccessProviderBadge').textContent"), "Codex");
+    // Default sort when selections exist places selected entries first
+    assert.deepEqual(await visibleNames(), ['retired-station', 'smoke-station', 'Żółw-2', 'Żółw-10']);
+
+    await page.click('#radAccountAccessAll');
     assert.equal(await page.evaluate("document.getElementById('accountAccessChoices').classList.contains('is-hidden')"), true);
-    await page.fill('#selAccountAccessMode', 'selected');
-    await page.fill(filter, 'unavailable');
+    await page.click('#radAccountAccessSelected');
+    await page.click(chip('unavailable'));
     assert.deepEqual(await visibleNames(), ['retired-station']);
     assert.equal(await page.evaluate("document.querySelector('#accountAccessList .badge-warn') !== null"), true);
 
-    await page.fill(filter, 'all');
+    await page.click(chip('all'));
     await page.fill(search, 'ZOLW');
     assert.deepEqual(await visibleNames(), ['Żółw-2', 'Żółw-10']);
+    // Bulk select & clear visible only affects filtered items and preserves hidden selections
+    await page.click('#btnAccountAccessSelectVisible');
+    assert.equal(await page.evaluate("document.querySelector('[data-filter-count=\"selected\"]').textContent"), '3');
+    await page.click('#btnAccountAccessClearVisible');
+    assert.equal(await page.evaluate("document.querySelector('[data-filter-count=\"selected\"]').textContent"), '1');
+
     await page.fill('#selAccountAccessSort', 'desc');
     assert.deepEqual(await visibleNames(), ['Żółw-10', 'Żółw-2']);
+    assert.ok((await page.evaluate("document.getElementById('accountAccessLive').textContent")).length > 0);
 
-    await page.click('#btnResetAccountAccessFilters');
-    await page.fill(filter, 'unselected');
+    await page.click('#btnAccountAccessSearchClear');
+    assert.equal(await page.evaluate("document.getElementById('inAccountAccessSearch').value"), '');
+    await page.click(chip('unselected'));
     await page.click('#accountAccessList input[value="smoke-station"]');
     assert.deepEqual(await visibleNames(), ['Żółw-10', 'Żółw-2']);
-    assert.equal(await page.evaluate("document.activeElement.id"), 'selAccountAccessFilter');
-    await page.fill(filter, 'selected');
+    assert.equal(await page.evaluate("document.activeElement.getAttribute('data-filter')"), 'unselected');
+    await page.click(chip('selected'));
     assert.deepEqual(await visibleNames(), ['smoke-station', 'retired-station']);
 
     await page.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 568, deviceScaleFactor: 1, mobile: false });

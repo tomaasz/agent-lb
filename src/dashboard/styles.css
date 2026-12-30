@@ -3062,16 +3062,32 @@
     border-top: 1px solid var(--line);
   }
 
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .modal-box.account-access-modal {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    max-width: 700px;
-    max-height: min(90vh, 760px);
-    max-height: min(90dvh, 760px);
+    max-width: 720px;
+    max-height: min(92vh, 820px);
+    max-height: min(92dvh, 820px);
     min-width: 0;
+    color-scheme: dark;
   }
-  .account-access-head { justify-content: flex-start; }
+  [data-theme="light"] .modal-box.account-access-modal {
+    color-scheme: light;
+  }
+  .account-access-head { justify-content: flex-start; gap: var(--space-3); }
   .account-access-icon {
     display: grid;
     flex: none;
@@ -3084,74 +3100,290 @@
     border-radius: var(--radius-sm);
   }
   .account-access-heading { flex: 1; min-width: 0; }
+  .account-access-subtitle {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-1);
+  }
   #accountAccessName {
     color: var(--dim);
     font-size: var(--fs-sm);
-    margin: var(--space-1) 0 0;
+    margin: 0;
     overflow-wrap: anywhere;
   }
+  #accountAccessProviderBadge.is-hidden { display: none; }
   .account-access-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: var(--space-1);
+    gap: var(--space-3);
   }
   .account-access-mode {
+    flex: none;
+    min-width: 0;
+    margin: 0;
     padding: var(--space-3);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     background: var(--bg);
   }
-  .account-access-choices {
+  .account-access-mode.is-hidden { display: none; }
+  .account-access-legend {
+    padding: 0 var(--space-1);
+    color: var(--heading);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+  }
+  .account-access-mode-grid {
     display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-2);
+    margin-top: var(--space-2);
+  }
+  .account-access-mode-grid .account-access-mode-card {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2);
+    min-height: 48px;
+    margin: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .account-access-mode-grid .account-access-mode-card:hover {
+    border-color: var(--card-hover-border);
+    background: var(--surface-hover);
+  }
+  .account-access-mode-grid .account-access-mode-card.is-selected,
+  .account-access-mode-grid .account-access-mode-card:has(input:checked) {
+    background: var(--accent-glow);
+    border-color: var(--accent-border);
+  }
+  .account-access-mode-card input {
+    width: 16px;
+    height: 16px;
+    margin: var(--space-1) 0 0;
+    padding: 0;
+    accent-color: var(--accent);
+  }
+  .account-access-mode-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: var(--space-1);
+    color: var(--accent);
+  }
+  .account-access-mode-copy {
+    display: grid;
+    gap: var(--space-1);
     min-width: 0;
   }
+  .account-access-mode-title {
+    color: var(--heading);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-label);
+  }
+  .account-access-mode-desc {
+    color: var(--dim);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-regular);
+    line-height: var(--lh-body);
+  }
+  .account-access-choices {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    gap: var(--space-2);
+    min-width: 0;
+    min-height: 0;
+  }
   .account-access-choices.is-hidden { display: none; }
+  .account-access-section-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
   .account-access-choices h3 {
     color: var(--heading);
     font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
     margin: 0;
+  }
+  .account-access-count, .account-access-status {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--dim);
+  }
+  .account-access-toolbar {
+    display: grid;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
   }
   .account-access-tools {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) repeat(2, minmax(0, max-content));
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
     gap: var(--space-2);
+    align-items: end;
+    min-width: 0;
   }
-  .account-access-tools input, .account-access-tools select, .account-access-mode select {
+  .account-access-search,
+  .account-access-sort {
+    min-width: 0;
+  }
+  .account-access-sort select {
+    width: 100%;
+    min-width: 0;
     min-height: 40px;
   }
-  .account-access-summary, .account-access-footer {
+  .account-access-search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .account-access-search-ico {
+    position: absolute;
+    left: var(--space-2);
+    color: var(--dim);
+    pointer-events: none;
+  }
+  .account-access-search-wrap input {
+    width: 100%;
+    min-height: 40px;
+    padding-left: var(--space-8);
+    padding-right: var(--space-8);
+  }
+  .account-access-search-wrap input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .account-access-search-clear {
+    position: absolute;
+    right: var(--space-1);
+  }
+  .account-access-search-clear.is-hidden { display: none; }
+  .account-access-filter-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .account-access-chips {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .account-access-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    min-height: 32px;
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--dim);
+    font-family: inherit;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-label);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .account-access-chip.is-hidden { display: none; }
+  .account-access-chip:hover {
+    color: var(--heading);
+    background: var(--surface-hover);
+    border-color: var(--card-hover-border);
+  }
+  .account-access-chip.active {
+    color: var(--heading);
+    background: var(--accent-glow);
+    border-color: var(--accent);
+  }
+  .account-access-chip-warn.active {
+    color: var(--warn);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+  .account-access-chip-count {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-regular);
+    line-height: var(--lh-label);
+    padding: 0 var(--space-1);
+    border-radius: var(--radius-pill);
+    background: var(--chip-bg);
+    color: var(--text);
+  }
+  .account-access-chip.active .account-access-chip-count {
+    background: var(--panel);
+    color: var(--heading);
+  }
+  .account-access-bulk-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .account-access-footer {
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
-  }
-  .account-access-summary p, .account-access-status {
-    margin: 0;
-    font-size: var(--fs-xs);
-    color: var(--dim);
+    flex-shrink: 0;
   }
   .account-access-status.has-error { color: var(--bad); }
   .account-access-results {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 160px;
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     background: var(--bg);
+    overflow: hidden;
   }
   .account-access-list {
-    max-height: min(320px, 36vh);
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 320px;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-inline: var(--space-2);
+    padding: var(--space-2);
+    display: grid;
+    align-content: start;
+    gap: var(--space-2);
   }
   .account-access-list .account-access-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--space-2);
-    min-height: 42px;
-    margin: var(--space-2) 0;
+    min-height: 44px;
+    margin: 0;
     padding: var(--space-2) var(--space-3);
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
@@ -3159,36 +3391,67 @@
     color: var(--text);
     font-size: var(--fs-sm);
     cursor: pointer;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 44px;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
   }
   .account-access-list .account-access-row.is-hidden { display: none; }
-  .account-access-row:hover { border-color: var(--input-border); }
+  .account-access-row:hover {
+    border-color: var(--card-hover-border);
+    background: var(--surface-hover);
+  }
+  .account-access-row.is-selected,
   .account-access-row:has(input:checked) {
     background: var(--accent-glow);
     border-color: var(--accent-border);
   }
+  .account-access-row.is-selected .account-access-client-name,
+  .account-access-row:has(input:checked) .account-access-client-name {
+    color: var(--heading);
+    font-weight: var(--fw-semibold);
+  }
   .account-access-row input {
-    width: 1rem;
-    height: 1rem;
+    width: 16px;
+    height: 16px;
     margin: 0;
     padding: 0;
     accent-color: var(--accent);
   }
   .account-access-client-name { overflow-wrap: anywhere; }
+  .account-access-row-badges {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+    justify-content: flex-end;
+  }
+  .account-access-allowed-badge { display: none; }
+  .account-access-row.is-selected .account-access-allowed-badge,
+  .account-access-row:has(input:checked) .account-access-allowed-badge {
+    display: inline-flex;
+  }
   .account-access-no-results, .account-access-warning {
     margin: 0;
     padding: var(--space-3);
     font-size: var(--fs-sm);
   }
-  .account-access-no-results { color: var(--dim); }
+  .account-access-no-results {
+    color: var(--dim);
+    text-align: center;
+  }
   .account-access-warning {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
     color: var(--warn);
     background: var(--warn-bg);
     border: 1px solid var(--warn-border);
     border-radius: var(--radius-sm);
   }
-  .account-access-footer { flex-shrink: 0; }
+  .account-access-warning.is-hidden { display: none; }
   .account-access-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
     margin-inline-start: auto;
   }
@@ -3567,10 +3830,13 @@
     .form-row { flex-direction: column; align-items: stretch; gap: var(--space-2); }
     .form-row > div { width: 100%; }
     .modal-box { padding: var(--space-4); width: 100%; max-height: 94vh; }
-    .account-access-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .account-access-search { grid-column: 1 / -1; }
+    .account-access-mode-grid { grid-template-columns: minmax(0, 1fr); }
+    .account-access-tools { grid-template-columns: minmax(0, 1fr); }
+    .account-access-search-wrap input { padding-right: var(--space-12); }
+    .account-access-chip { min-height: 44px; }
     .account-access-list .account-access-row { grid-template-columns: auto minmax(0, 1fr); }
-    .account-access-row .badge { grid-column: 2; justify-self: start; white-space: normal; }
+    .account-access-row-badges { grid-column: 2; justify-content: flex-start; }
+    .account-access-row .badge { white-space: normal; }
     .tabs-bar { padding-bottom: var(--space-2); flex-wrap: wrap; }
     .tab-btn { padding: var(--space-1) var(--space-2); flex: 1 1 calc(50% - var(--space-1)); text-align: center; }
     #keybox { width: 100%; max-width: 100%; padding: var(--space-4); margin: var(--space-4) auto; }

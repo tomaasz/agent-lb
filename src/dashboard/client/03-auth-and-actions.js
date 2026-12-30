@@ -1129,87 +1129,213 @@
       });
   }
 
-  var accountAccessMode = document.getElementById('selAccountAccessMode');
+  var accountAccessModeField = document.getElementById('accountAccessModeField');
+  var accountAccessModeAll = document.getElementById('radAccountAccessAll');
+  var accountAccessModeSelected = document.getElementById('radAccountAccessSelected');
   var accountAccessList = document.getElementById('accountAccessList');
   var accountAccessChoices = document.getElementById('accountAccessChoices');
   var accountAccessStatus = document.getElementById('accountAccessStatus');
   var accountAccessSave = document.getElementById('btnSaveAccountAccess');
   var accountAccessSearch = document.getElementById('inAccountAccessSearch');
-  var accountAccessFilter = document.getElementById('selAccountAccessFilter');
+  var accountAccessSearchClear = document.getElementById('btnAccountAccessSearchClear');
+  var accountAccessFilterGroup = document.getElementById('accountAccessFilterGroup');
   var accountAccessSort = document.getElementById('selAccountAccessSort');
+  var accountAccessSelectVisible = document.getElementById('btnAccountAccessSelectVisible');
+  var accountAccessClearVisible = document.getElementById('btnAccountAccessClearVisible');
   var accountAccessReset = document.getElementById('btnResetAccountAccessFilters');
+  var accountAccessLive = document.getElementById('accountAccessLive');
+  var accountAccessProviderBadge = document.getElementById('accountAccessProviderBadge');
+  var accountAccessFilterValue = 'all';
+  var accountAccessBusy = false;
+  var accountAccessStatusKey = null;
   var accountAccessRows = [];
   var accountAccessTarget = null;
   var accountAccessUrl = '/agent-lb/api/accounts/access';
+
+  function setAccountAccessStatus(key, isError) {
+    accountAccessStatusKey = key || null;
+    accountAccessStatus.classList.toggle('has-error', Boolean(isError));
+    accountAccessStatus.textContent = accountAccessStatusKey ? t(accountAccessStatusKey) : '';
+  }
+
+  function focusAccountAccessFallback() {
+    var activeFilterChip = accountAccessFilterGroup ? accountAccessFilterGroup.querySelector('.account-access-chip.active') : null;
+    if (activeFilterChip && !activeFilterChip.classList.contains('is-hidden')) {
+      activeFilterChip.focus({ preventScroll: true });
+    } else if (accountAccessSearch) {
+      accountAccessSearch.focus({ preventScroll: true });
+    }
+  }
+
+  function getAccountAccessMode() {
+    return accountAccessModeSelected && accountAccessModeSelected.checked ? 'selected' : 'all';
+  }
+
+  function syncAccountAccessModeCards() {
+    [accountAccessModeAll, accountAccessModeSelected].forEach(function (radio) {
+      if (!radio || !radio.parentElement) return;
+      radio.parentElement.classList.toggle('is-selected', radio.checked);
+    });
+  }
+
+  function setAccountAccessMode(mode) {
+    if (accountAccessModeAll) accountAccessModeAll.checked = mode !== 'selected';
+    if (accountAccessModeSelected) accountAccessModeSelected.checked = mode === 'selected';
+    syncAccountAccessModeCards();
+  }
+
+  function setAccountAccessModeDisabled(disabled) {
+    if (accountAccessModeAll) accountAccessModeAll.disabled = disabled;
+    if (accountAccessModeSelected) accountAccessModeSelected.disabled = disabled;
+  }
+
+  function setAccountAccessFilter(filterValue) {
+    accountAccessFilterValue = filterValue || 'all';
+    if (!accountAccessFilterGroup) return;
+    accountAccessFilterGroup.querySelectorAll('.account-access-chip').forEach(function (btn) {
+      var active = btn.getAttribute('data-filter') === accountAccessFilterValue;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
 
   function foldAccountAccessName(name) {
     return name.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l');
   }
 
-  function sortAccountAccessRows() {
+  function sortAccountAccessRows(announce) {
     var collator = new Intl.Collator(currentLang, { numeric: true, sensitivity: 'base' });
-    var direction = accountAccessSort.value === 'desc' ? -1 : 1;
+    var sortMode = accountAccessSort ? accountAccessSort.value : 'asc';
+    var direction = sortMode === 'desc' ? -1 : 1;
     var sorted = accountAccessRows.slice().sort(function (a, b) {
+      if (sortMode === 'selected') {
+        var selDiff = (b.checkbox.checked ? 1 : 0) - (a.checkbox.checked ? 1 : 0);
+        if (selDiff !== 0) return selDiff;
+      }
       return direction * collator.compare(a.checkbox.value, b.checkbox.value);
     });
+    var useMoveBefore = typeof accountAccessList.moveBefore === 'function';
     sorted.forEach(function (entry) {
-      if (typeof accountAccessList.moveBefore === 'function') accountAccessList.moveBefore(entry.row, null);
-      else accountAccessList.appendChild(entry.row);
+      if (useMoveBefore) accountAccessList.moveBefore(entry.row, null);
+      else accountAccessList.append(entry.row);
     });
     accountAccessList.scrollTop = 0;
+    if (announce && accountAccessLive && accountAccessSort) {
+      var visible = 0;
+      accountAccessRows.forEach(function (entry) {
+        if (!entry.row.classList.contains('is-hidden')) visible++;
+      });
+      var opt = accountAccessSort.options[accountAccessSort.selectedIndex];
+      var sortLabel = opt ? opt.textContent : sortMode;
+      accountAccessLive.textContent = t('accountAccessSortAnnounce', {
+        sort: sortLabel,
+        visible: visible,
+        total: accountAccessRows.length,
+      });
+    }
   }
 
   function updateAccountAccessChoices() {
-    var restricted = accountAccessMode.value === 'selected';
+    syncAccountAccessModeCards();
+    var restricted = getAccountAccessMode() === 'selected';
     accountAccessChoices.classList.toggle('is-hidden', !restricted);
     if (!restricted) return;
 
-    var query = foldAccountAccessName(accountAccessSearch.value.trim());
-    var filter = accountAccessFilter.value;
-    var visible = 0;
+    var rawQuery = accountAccessSearch.value;
+    var query = foldAccountAccessName(rawQuery.trim());
+    if (accountAccessSearchClear) accountAccessSearchClear.classList.toggle('is-hidden', !rawQuery);
+    var total = accountAccessRows.length;
     var selected = 0;
+    var unavailableCount = 0;
+    accountAccessRows.forEach(function (entry) {
+      if (entry.checkbox.checked) selected++;
+      if (entry.unavailable) unavailableCount++;
+    });
+    var unselected = total - selected;
+    if (accountAccessFilterValue === 'unavailable' && unavailableCount === 0) {
+      setAccountAccessFilter('all');
+    }
+    if (accountAccessFilterGroup) {
+      var counts = {
+        all: total,
+        selected: selected,
+        unselected: unselected,
+        unavailable: unavailableCount,
+      };
+      Object.keys(counts).forEach(function (key) {
+        var badge = accountAccessFilterGroup.querySelector('[data-filter-count="' + key + '"]');
+        if (badge) badge.textContent = String(counts[key]);
+      });
+      var unavailChip = accountAccessFilterGroup.querySelector('[data-filter="unavailable"]');
+      if (unavailChip) unavailChip.classList.toggle('is-hidden', unavailableCount === 0 && accountAccessFilterValue !== 'unavailable');
+    }
+
+    var filter = accountAccessFilterValue;
+    var visible = 0;
+    var visibleChecked = 0;
+    var visibleUnchecked = 0;
     var active = document.activeElement;
+    var activeFilterChip = accountAccessFilterGroup ? accountAccessFilterGroup.querySelector('.account-access-chip.active') : null;
     accountAccessRows.forEach(function (entry) {
       var checked = entry.checkbox.checked;
+      entry.row.classList.toggle('is-selected', checked);
       var show = entry.searchName.includes(query) && (
         filter === 'all' ||
         (filter === 'selected' && checked) ||
         (filter === 'unselected' && !checked) ||
         (filter === 'unavailable' && entry.unavailable)
       );
-      if (checked) selected++;
-      if (show) visible++;
+      if (show) {
+        visible++;
+        if (checked) visibleChecked++;
+        else visibleUnchecked++;
+      }
       entry.row.classList.toggle('is-hidden', !show);
-      if (!show && active === entry.checkbox) accountAccessFilter.focus({ preventScroll: true });
+      if (!show && active === entry.checkbox && activeFilterChip) {
+        activeFilterChip.focus({ preventScroll: true });
+      }
     });
 
     var count = document.getElementById('accountAccessCount');
-    var summary = t('accountAccessCount', { visible: visible, total: accountAccessRows.length, selected: selected });
+    var summary = t('accountAccessCount', { visible: visible, total: total, selected: selected });
     if (count.textContent !== summary) count.textContent = summary;
     var empty = document.getElementById('accountAccessNoResults');
     empty.classList.toggle('is-hidden', visible > 0);
-    if (!visible) empty.textContent = t(accountAccessRows.length ? 'accountAccessNoResults' : 'accountAccessNoChoices');
+    if (!visible) empty.textContent = t(total ? 'accountAccessNoResults' : 'accountAccessNoChoices');
     document.getElementById('accountAccessEmpty').classList.toggle('is-hidden', selected !== 0);
-    accountAccessReset.disabled = !accountAccessSearch.value && filter === 'all';
+    if (accountAccessSelectVisible) accountAccessSelectVisible.disabled = accountAccessBusy || visibleUnchecked === 0;
+    if (accountAccessClearVisible) accountAccessClearVisible.disabled = accountAccessBusy || visibleChecked === 0;
+    accountAccessReset.disabled = !rawQuery && filter === 'all';
+  }
+
+  function formatAccountAccessProvider(provider) {
+    if (!provider) return '';
+    var map = { anthropic: 'Claude', codex: 'Codex', agy: 'AGY', muse: 'Muse', grok: 'Grok' };
+    return map[String(provider).toLowerCase()] || String(provider).toUpperCase();
   }
 
   async function openAccountAccessModal(account, trigger) {
-    if (!accountAccessMode || !account.id) return;
+    if (!accountAccessModeField || !account.id) return;
     var target = { id: account.id };
     accountAccessTarget = target;
     document.getElementById('accountAccessName').textContent = account.name;
-    var modeField = document.getElementById('accountAccessModeField');
-    modeField.classList.add('is-hidden');
-    accountAccessMode.value = 'all';
+    if (accountAccessProviderBadge) {
+      var provLabel = formatAccountAccessProvider(account.provider);
+      accountAccessProviderBadge.textContent = provLabel;
+      accountAccessProviderBadge.classList.toggle('is-hidden', !provLabel);
+    }
+    accountAccessModeField.classList.add('is-hidden');
+    setAccountAccessMode('all');
     accountAccessSearch.value = '';
-    accountAccessFilter.value = 'all';
+    setAccountAccessFilter('all');
     accountAccessSort.value = 'asc';
-    accountAccessMode.disabled = true;
+    accountAccessBusy = true;
+    setAccountAccessModeDisabled(true);
     accountAccessSave.disabled = true;
     accountAccessRows = [];
     accountAccessList.textContent = '';
-    accountAccessStatus.classList.remove('has-error');
-    accountAccessStatus.textContent = t('accountAccessLoading');
+    if (accountAccessLive) accountAccessLive.textContent = '';
+    setAccountAccessStatus('accountAccessLoading', false);
     updateAccountAccessChoices();
     openModal('modalAccountAccess', trigger);
 
@@ -1217,8 +1343,7 @@
       .catch(function () { return null; });
     if (accountAccessTarget !== target) return;
     if (!data || !data.ok) {
-      accountAccessStatus.textContent = t('accountAccessError');
-      accountAccessStatus.classList.add('has-error');
+      setAccountAccessStatus('accountAccessError', true);
       return;
     }
 
@@ -1227,36 +1352,108 @@
     var names = new Set([].concat(data.clients, data.allowedClients || []));
     names.forEach(function (name) {
       var unavailable = !available.has(name);
-      var row = el('label', 'account-access-row');
+      var isChecked = selected.has(name);
+      var row = el('label', 'account-access-row' + (isChecked ? ' is-selected' : ''));
       var checkbox = el('input');
       checkbox.type = 'checkbox';
       checkbox.value = name;
-      checkbox.checked = selected.has(name);
+      checkbox.checked = isChecked;
       row.appendChild(checkbox);
       row.appendChild(el('span', 'account-access-client-name', name));
-      if (unavailable) row.appendChild(el('span', 'badge badge-warn', t('accountAccessUnavailable')));
+      var badges = el('span', 'account-access-row-badges');
+      if (unavailable) {
+        var warnBadge = el('span', 'badge badge-warn', t('accountAccessUnavailable'));
+        warnBadge.setAttribute('data-i18n', 'accountAccessUnavailable');
+        badges.appendChild(warnBadge);
+      }
+      var okBadge = el('span', 'badge badge-ok account-access-allowed-badge', t('accountAccessAllowedBadge'));
+      okBadge.setAttribute('data-i18n', 'accountAccessAllowedBadge');
+      badges.appendChild(okBadge);
+      row.appendChild(badges);
       accountAccessList.appendChild(row);
       accountAccessRows.push({ row: row, checkbox: checkbox, searchName: foldAccountAccessName(name), unavailable: unavailable });
     });
-    sortAccountAccessRows();
-    accountAccessMode.value = data.allowedClients === null ? 'all' : 'selected';
-    accountAccessMode.disabled = false;
-    modeField.classList.remove('is-hidden');
+    accountAccessSort.value = selected.size > 0 ? 'selected' : 'asc';
+    sortAccountAccessRows(false);
+    setAccountAccessMode(data.allowedClients === null ? 'all' : 'selected');
+    accountAccessBusy = false;
+    setAccountAccessModeDisabled(false);
+    accountAccessModeField.classList.remove('is-hidden');
     accountAccessSave.disabled = false;
-    accountAccessStatus.textContent = '';
+    setAccountAccessStatus(null, false);
     updateAccountAccessChoices();
   }
 
-  if (accountAccessMode) {
-    registerModalDismissHandler('modalAccountAccess', function () { accountAccessTarget = null; });
-    accountAccessMode.addEventListener('change', updateAccountAccessChoices);
+  if (accountAccessModeField) {
+    registerModalDismissHandler('modalAccountAccess', function () {
+      accountAccessTarget = null;
+      accountAccessBusy = false;
+      accountAccessStatusKey = null;
+    });
+    if (typeof registerDashboardHook === 'function') {
+      registerDashboardHook('langChange', function () {
+        if (!accountAccessTarget) return;
+        if (accountAccessStatusKey) {
+          accountAccessStatus.textContent = t(accountAccessStatusKey);
+        }
+        if (accountAccessRows.length) {
+          sortAccountAccessRows(false);
+          updateAccountAccessChoices();
+        }
+      });
+    }
+    [accountAccessModeAll, accountAccessModeSelected].forEach(function (radio) {
+      if (radio) radio.addEventListener('change', updateAccountAccessChoices);
+    });
     accountAccessList.addEventListener('change', updateAccountAccessChoices);
     accountAccessSearch.addEventListener('input', updateAccountAccessChoices);
-    accountAccessFilter.addEventListener('change', updateAccountAccessChoices);
-    accountAccessSort.addEventListener('change', sortAccountAccessRows);
+    accountAccessSearch.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && accountAccessSearch.value) {
+        e.preventDefault();
+        e.stopPropagation();
+        accountAccessSearch.value = '';
+        updateAccountAccessChoices();
+      }
+    });
+    if (accountAccessSearchClear) {
+      accountAccessSearchClear.addEventListener('click', function () {
+        accountAccessSearch.value = '';
+        accountAccessSearch.focus();
+        updateAccountAccessChoices();
+      });
+    }
+    if (accountAccessFilterGroup) {
+      accountAccessFilterGroup.addEventListener('click', function (e) {
+        var btn = e.target && e.target.closest ? e.target.closest('.account-access-chip') : null;
+        if (!btn) return;
+        setAccountAccessFilter(btn.getAttribute('data-filter'));
+        updateAccountAccessChoices();
+      });
+    }
+    accountAccessSort.addEventListener('change', function () { sortAccountAccessRows(true); });
+    if (accountAccessSelectVisible) {
+      accountAccessSelectVisible.addEventListener('click', function () {
+        if (accountAccessBusy) return;
+        accountAccessRows.forEach(function (entry) {
+          if (!entry.row.classList.contains('is-hidden')) entry.checkbox.checked = true;
+        });
+        updateAccountAccessChoices();
+        if (accountAccessSelectVisible.disabled) focusAccountAccessFallback();
+      });
+    }
+    if (accountAccessClearVisible) {
+      accountAccessClearVisible.addEventListener('click', function () {
+        if (accountAccessBusy) return;
+        accountAccessRows.forEach(function (entry) {
+          if (!entry.row.classList.contains('is-hidden')) entry.checkbox.checked = false;
+        });
+        updateAccountAccessChoices();
+        if (accountAccessClearVisible.disabled) focusAccountAccessFallback();
+      });
+    }
     accountAccessReset.addEventListener('click', function () {
       accountAccessSearch.value = '';
-      accountAccessFilter.value = 'all';
+      setAccountAccessFilter('all');
       accountAccessSearch.focus();
       updateAccountAccessChoices();
     });
@@ -1265,12 +1462,14 @@
     });
     accountAccessSave.addEventListener('click', async function () {
       var account = accountAccessTarget;
-      if (!account || accountAccessSave.disabled) return;
-      accountAccessMode.disabled = true;
+      if (!account || accountAccessSave.disabled || accountAccessBusy) return;
+      accountAccessBusy = true;
+      setAccountAccessModeDisabled(true);
       accountAccessSave.disabled = true;
-      accountAccessStatus.classList.remove('has-error');
-      accountAccessStatus.textContent = t('accountAccessSaving');
-      var selected = accountAccessMode.value === 'all' ? null :
+      if (accountAccessSelectVisible) accountAccessSelectVisible.disabled = true;
+      if (accountAccessClearVisible) accountAccessClearVisible.disabled = true;
+      setAccountAccessStatus('accountAccessSaving', false);
+      var selected = getAccountAccessMode() === 'all' ? null :
         accountAccessRows.filter(function (entry) { return entry.checkbox.checked; })
           .map(function (entry) { return entry.checkbox.value; });
       accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = true; });
@@ -1278,14 +1477,17 @@
         .catch(function () { return null; });
       if (accountAccessTarget !== account) return;
       if (!data || !data.ok) {
-        accountAccessMode.disabled = false;
+        accountAccessBusy = false;
+        setAccountAccessModeDisabled(false);
         accountAccessSave.disabled = false;
         accountAccessRows.forEach(function (entry) { entry.checkbox.disabled = false; });
-        accountAccessStatus.textContent = t('accountAccessError');
-        accountAccessStatus.classList.add('has-error');
+        setAccountAccessStatus('accountAccessError', true);
+        updateAccountAccessChoices();
         return;
       }
       accountAccessTarget = null;
+      accountAccessBusy = false;
+      accountAccessStatusKey = null;
       closeModal('modalAccountAccess');
       note('ok', t('accountAccessSaved'));
       poll(true);
