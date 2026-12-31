@@ -1725,6 +1725,84 @@ class Phase10AgylbTests(unittest.TestCase):
             self.assertEqual(migrated["providerInstances"]["antigravity"]["config"]["binaryPath"], str(new_exe))
             self.assertEqual(migrated["providerInstances"]["custom-agy"]["config"]["binaryPath"], "/opt/custom/agy")
 
+    def test_seed_profile_heals_corrupt_rotated_and_unified_tokens_while_preserving_agy_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            profile_home = Path(directory) / "profile-home"
+            token_path = profile_home / agylb.TOKEN_REL
+            unified_path = token_path.parent / "antigravity-oauth-token-unified"
+            session_path = token_path.parent / "antigravity-oauth-token-unified-session"
+
+            acct_v1 = {
+                "token": {
+                    "token": {"refresh_token": "r1", "access_token": "a1"},
+                    "auth_method": "consumer",
+                    "unified": False,
+                }
+            }
+            agylb.seed_profile(profile_home, acct_v1)
+            self.assertEqual(json.loads(token_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "r1")
+
+            # Simulate AGY refreshing the access/refresh token locally while pool seed is unchanged.
+            token_path.write_text(json.dumps({"token": {"refresh_token": "r1-refreshed", "access_token": "a2"}, "auth_method": "consumer"}), encoding="utf-8")
+            unified_path.write_text('{"token":{"refresh_token":"r1-refreshed"}}', encoding="utf-8")
+            agylb.seed_profile(profile_home, acct_v1)
+            self.assertEqual(json.loads(token_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "r1-refreshed")
+            self.assertTrue(unified_path.exists())
+
+            # Pool account re-authenticated (new refresh_token + unified=True) -> re-seed and clear stale unified siblings.
+            session_path.write_text("", encoding="utf-8")
+            acct_v2 = {
+                "token": {
+                    "token": {"refresh_token": "r2", "access_token": "a3"},
+                    "auth_method": "consumer",
+                    "unified": True,
+                }
+            }
+            agylb.seed_profile(profile_home, acct_v2)
+            self.assertEqual(json.loads(token_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "r2")
+            self.assertTrue(json.loads(token_path.read_text(encoding="utf-8"))["unified"])
+            self.assertFalse(unified_path.exists())
+            self.assertFalse(session_path.exists())
+
+            # Corrupt/truncated local token file -> automatically healed from pool.
+            token_path.write_text("{broken", encoding="utf-8")
+            unified_path.write_text("stale", encoding="utf-8")
+            agylb.seed_profile(profile_home, acct_v2)
+            self.assertEqual(json.loads(token_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "r2")
+            self.assertFalse(unified_path.exists())
+
+            # Legacy profile (without .agylb-seed.json) lacking unified=True upgrades cleanly.
+            (token_path.parent / ".agylb-seed.json").unlink()
+            token_path.write_text(json.dumps({"token": {"refresh_token": "r2"}, "auth_method": "consumer"}), encoding="utf-8")
+            unified_path.write_text("old-unified", encoding="utf-8")
+            agylb.seed_profile(profile_home, acct_v2)
+            self.assertTrue(json.loads(token_path.read_text(encoding="utf-8"))["unified"])
+            self.assertFalse(unified_path.exists())
+
+    def test_seed_acp_token_clears_stale_unified_siblings_on_rotation_and_reauth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app_dir = Path(directory) / "antigravity-acp"
+            tok_path = app_dir / "antigravity-oauth-token"
+            unified_path = app_dir / "antigravity-oauth-token-unified"
+            session_path = app_dir / "antigravity-oauth-token-unified-session"
+
+            cred_a1 = {"account": {"id": "acc-a"}, "token": {"token": {"refresh_token": "ra1"}, "auth_method": "consumer", "unified": True}}
+            agylb._seed_acp_token(app_dir, cred_a1)
+            unified_path.write_text('{"token":{"refresh_token":"ra1"}}', encoding="utf-8")
+            session_path.write_text("", encoding="utf-8")
+            # Local refresh preserved when pool credential unchanged
+            tok_path.write_text(json.dumps({"token": {"refresh_token": "ra1-local"}, "auth_method": "consumer", "unified": True}), encoding="utf-8")
+            agylb._seed_acp_token(app_dir, cred_a1)
+            self.assertEqual(json.loads(tok_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "ra1-local")
+            self.assertTrue(unified_path.exists())
+
+            # Pool re-auth for same account -> re-seeds and clears unified siblings
+            cred_a2 = {"account": {"id": "acc-a"}, "token": {"token": {"refresh_token": "ra2"}, "auth_method": "consumer", "unified": True}}
+            agylb._seed_acp_token(app_dir, cred_a2)
+            self.assertEqual(json.loads(tok_path.read_text(encoding="utf-8"))["token"]["refresh_token"], "ra2")
+            self.assertFalse(unified_path.exists())
+            self.assertFalse(session_path.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

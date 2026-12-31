@@ -1668,6 +1668,23 @@ function installAgyBridge() {
   }
 }
 
+function hasExistingAgylb() {
+  const home = os.homedir();
+  const candidates = isWin
+    ? [
+        path.join(home, ".local", "bin", "agylb.py"),
+        path.join(home, ".local", "bin", "agylb.cmd"),
+        path.join(home, ".local", "bin", "agylb-yolo.cmd"),
+        path.join(home, ".config", "agylb", "config.json"),
+      ]
+    : [
+        path.join(home, ".local", "bin", "agylb"),
+        path.join(home, ".local", "bin", "agylb-yolo"),
+        path.join(home, ".config", "agylb", "config.json"),
+      ];
+  return candidates.some((p) => fs.existsSync(p));
+}
+
 function installAgylb() {
   const env = { ...process.env, AGENT_LB_URL: targetUrl, AGENT_LB_API_KEY: apiKey };
   if (isWin) {
@@ -2135,7 +2152,21 @@ async function main() {
 
   // 8. Opcjonalnie: prawdziwy AGY lokalnie przez agybridge oraz agylb
   if (withAgy) installAgyBridge();
-  if (withAgylb) installAgylb();
+  let agylbConfigured = false;
+  if (withAgylb) {
+    installAgylb();
+    agylbConfigured = true;
+  } else if (hasExistingAgylb()) {
+    console.log("\nWykryto istniejące agylb — aktualizuję agylb i agylb-yolo...");
+    try {
+      installAgylb();
+      agylbConfigured = true;
+    } catch (err) {
+      console.warn(
+        `[Ostrzeżenie] Aktualizacja istniejącego agylb nie powiodła się (reszta konfiguracji jest gotowa): ${err.message}`,
+      );
+    }
+  }
 
   // 9. Auto-wykryte popularne narzędzia (tylko gdy zainstalowane na tym hoście)
   const remoteModels = await fetchRemoteModels(targetUrl, apiKey);
@@ -2210,7 +2241,7 @@ async function main() {
         "/backend-api/codex) — 'codex' lub 'codex --profile codexlb'; klucz z CODEX_LB_API_KEY w nowym terminalu.",
     );
   }
-  if (withAgylb) {
+  if (agylbConfigured) {
     console.log(
       "4. AGY (pula Google): 'agylb' (standardowe uprawnienia) lub 'agylb-yolo' (bez pytań o akceptację).",
     );

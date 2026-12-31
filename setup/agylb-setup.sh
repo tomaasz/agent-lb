@@ -42,7 +42,7 @@ import urllib.parse
 import urllib.request
 
 EXPECTED_SHA256 = {
-    'agylb.py': 'd3575ec05ce44198db9a74093b40a92e90215ee1546577e05e4a27bd260bc09b',
+    'agylb.py': '43e1a01074795cc649863953a215149f304191dd3bcdbdbc901cb7b4a23ae7da',
     'install_agylb.py': 'd9297cf0d19f12cafcc1e218f9c8b9824216bd69448fbcad530c397759244c5f',
 }
 

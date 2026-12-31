@@ -66,6 +66,7 @@ test('dashboard setup UI exposes agylb and agylb-yolo for POSIX and Windows Powe
   assert.equal((html.match(/\bsetupPsTroubleshootSummary:/g) || []).length, 2, 'setupPsTroubleshootSummary in PL and EN');
   assert.equal((html.match(/\bsetupPsQuickHint:/g) || []).length, 2, 'setupPsQuickHint in PL and EN');
   assert.match(html, /workstationSetupCommand\(hostUrl, '\/setup\.ps1', 'ps', includeAgylb\)/);
+  assert.match(html, /var includeQuickAgylb = \(currentQuickTool \|\| 'all'\) === 'all' && quickCanUseAgylb;/);
   assert.match(html, /if \(setupAgylbUserChoice === null\) agylbCheckbox\.checked = true;/);
 });
 
@@ -102,6 +103,8 @@ test('public agylb routes serve only whitelisted code and refuse other platforms
     const setupPsRes = await fetch(base + '/setup.ps1');
     const setupPsBody = await setupPsRes.text();
     assert.match(setupPsBody, /\$agylbOk = \$false/);
+    assert.match(setupPsBody, /\$runAgylb = \[bool\]\$WithAgylb -or \[bool\]\$existingAgylb/);
+    assert.match(setupPsBody, /Wykryto istniejące agylb — aktualizuję agylb i agylb-yolo/);
     assert.match(setupPsBody, /Wykonaj kroki naprawcze powyżej/);
     assert.equal((await fetch(base + '/agylb-setup.js')).status, 404);
     assert.notEqual((await fetch(base + '/clients/config.json')).status, 200);
@@ -170,6 +173,23 @@ test('agylb installer checks access before writing and never exposes keys', asyn
       });
       assert.doesNotMatch(installed.stdout + installed.stderr, /tc-private-test|fake-google-secret/);
       assert.equal(JSON.parse(await fs.readFile(path.join(home, '.config/agylb/config.json'), 'utf8')).key, 'tc-private-test');
+
+      // Re-running setup.sh / setup.js WITHOUT --with-agylb auto-updates an already-installed agylb
+      await fs.writeFile(path.join(home, '.local/bin/agylb'), '#!/usr/bin/env python3\n# outdated\n', { mode: 0o700 });
+      const refreshed = await run(command, [...args, '--url', env.AGENT_LB_URL, '--no-install'], {
+        env: { ...env, HOME: home, SETUP_FORCE_BASH: '1', AGENT_LB_TEST: '1' }, timeout: 30000,
+      });
+      assert.doesNotMatch(refreshed.stdout + refreshed.stderr, /tc-private-test|fake-google-secret/);
+      assert.equal(await fs.readFile(path.join(home, '.local/bin/agylb'), 'utf8'), await fs.readFile('clients/agylb.py', 'utf8'));
+
+      // Auto-update degrades gracefully (warns, does not abort setup) if the station key lacks AGY relay access
+      status = 403;
+      const degraded = await run(command, [...args, '--url', env.AGENT_LB_URL, '--no-install'], {
+        env: { ...env, HOME: home, SETUP_FORCE_BASH: '1', AGENT_LB_TEST: '1' }, timeout: 30000,
+      });
+      assert.match(degraded.stdout + degraded.stderr, /Aktualizacja istniejącego agylb nie powiodła się/);
+      assert.equal(JSON.parse(await fs.readFile(path.join(home, '.config/agylb/config.json'), 'utf8')).key, 'tc-private-test');
+      status = 200;
     }
   } finally {
     await new Promise(resolve => server.close(resolve));

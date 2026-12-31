@@ -867,13 +867,30 @@ if [ "$RUN_TEST" -eq 1 ] && command -v claude >/dev/null 2>&1; then
 	fi
 fi
 
-if [ "$WITH_AGYLB" -eq 1 ]; then
+AGYLB_EXISTING=0
+if [ -f "$HOME/.local/bin/agylb" ] || [ -f "$HOME/.local/bin/agylb-yolo" ] || [ -f "$HOME/.config/agylb/config.json" ]; then
+	AGYLB_EXISTING=1
+fi
+AGYLB_OK=0
+if [ "$WITH_AGYLB" -eq 1 ] || [ "$AGYLB_EXISTING" -eq 1 ]; then
+	if [ "$WITH_AGYLB" -eq 0 ]; then
+		say ""
+		say "Wykryto istniejące agylb — aktualizuję agylb i agylb-yolo..."
+	fi
 	AGYLB_SETUP=''
 	if [ -f "${BASH_SOURCE[0]:-}" ]; then AGYLB_SETUP="$(dirname "${BASH_SOURCE[0]}")/agylb-setup.sh"; fi
+	agylb_rc=0
 	if [ -n "$AGYLB_SETUP" ] && [ -f "$AGYLB_SETUP" ]; then
-		AGENT_LB_URL="$URL" AGENT_LB_API_KEY="$KEY" bash "$AGYLB_SETUP"
+		AGENT_LB_URL="$URL" AGENT_LB_API_KEY="$KEY" bash "$AGYLB_SETUP" || agylb_rc=$?
 	else
-		(set -o pipefail; curl -fsSL "$URL/agylb-setup.sh" | AGENT_LB_URL="$URL" AGENT_LB_API_KEY="$KEY" bash)
+		(set -o pipefail; curl -fsSL "$URL/agylb-setup.sh" | AGENT_LB_URL="$URL" AGENT_LB_API_KEY="$KEY" bash) || agylb_rc=$?
+	fi
+	if [ "$agylb_rc" -eq 0 ]; then
+		AGYLB_OK=1
+	elif [ "$WITH_AGYLB" -eq 1 ]; then
+		exit "$agylb_rc"
+	else
+		say "[Ostrzeżenie] Aktualizacja istniejącego agylb nie powiodła się (reszta konfiguracji jest gotowa; dotychczasowy config agylb bez zmian)."
 	fi
 fi
 
@@ -1611,7 +1628,7 @@ if [ -n "$CONFIGURED_IDES" ]; then
 elif [ -d "$HOME/.config/Code" ] || [ -d "$HOME/.vscode-server" ] || command -v code >/dev/null 2>&1; then
 	say "✔ VS Code: oficjalne rozszerzenie Claude Code skonfigurowane pod proxy"
 fi
-if [ "$WITH_AGYLB" -eq 1 ]; then
+if [ "$AGYLB_OK" -eq 1 ]; then
 	say "✔ AGY (pula Google): uruchom 'agylb' (standardowo) lub 'agylb-yolo' (bez pytań o akceptację)"
 fi
 if [ -n "$EXTRA_APPS" ]; then

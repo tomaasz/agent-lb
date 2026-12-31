@@ -35,10 +35,14 @@ else:
     ctypes = None
     msvcrt = None
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 MAX_RESPONSE_BYTES = 1_048_576
 QUOTA = re.compile(r"RESOURCE_EXHAUSTED \(code 429\):\s*([^()\r\n]*quota[^()\r\n]*)", re.IGNORECASE)
 TOKEN_REL = Path(".gemini/antigravity-cli/antigravity-oauth-token")
+UNIFIED_TOKEN_SIBLINGS = (
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+)
 NON_SESSION_SUBCOMMANDS = {
     "acp", "agent", "agents", "changelog", "conversations", "doctor", "help",
     "install", "mcp", "mic-serve", "models", "plugin", "plugins", "quota",
@@ -1004,21 +1008,85 @@ def _parse_acp_paths(args: list[str], real_home: Path) -> tuple[Path, Path]:
     return gemini_dir, app_data_dir
 
 
+def _token_parts(token_obj: object) -> tuple[str, bool, str]:
+    if not isinstance(token_obj, dict):
+        return "", False, ""
+    inner = token_obj.get("token")
+    refresh = inner.get("refresh_token") if isinstance(inner, dict) else None
+    refresh_str = refresh if isinstance(refresh, str) and refresh else ""
+    unified = bool(token_obj.get("unified"))
+    auth_method = token_obj.get("auth_method")
+    auth_str = auth_method if isinstance(auth_method, str) and auth_method else ""
+    return refresh_str, unified, auth_str
+
+
+def _token_seed_hash(token_obj: object) -> str:
+    refresh_str, unified, auth_str = _token_parts(token_obj)
+    payload = f"{refresh_str}|{int(unified)}|{auth_str}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _read_existing_token(token_path: Path) -> tuple[bool, str, bool, str]:
+    if token_path.is_symlink():
+        raise LauncherError("Niebezpieczny plik tokenu profilu.")
+    if not token_path.is_file():
+        return False, "", False, ""
+    try:
+        data = json.loads(token_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False, "", False, ""
+    refresh_str, unified, auth_str = _token_parts(data)
+    return bool(refresh_str), refresh_str, unified, auth_str
+
+
+def _clear_unified_token_siblings(token_path: Path) -> None:
+    for name in UNIFIED_TOKEN_SIBLINGS:
+        sibling = token_path.parent / name
+        with contextlib.suppress(OSError):
+            if sibling.exists() and not sibling.is_symlink():
+                sibling.unlink()
+
+
+def _matches_existing_seed(
+    prev_hash: str | None,
+    incoming_hash: str,
+    incoming_parts: tuple[str, bool, str],
+    existing_parts: tuple[str, bool, str],
+) -> bool:
+    if prev_hash is not None:
+        return prev_hash == incoming_hash
+    incoming_refresh, incoming_unified, incoming_auth = incoming_parts
+    existing_refresh, existing_unified, existing_auth = existing_parts
+    return (
+        existing_refresh == incoming_refresh
+        and (not incoming_unified or existing_unified)
+        and (not incoming_auth or bool(existing_auth))
+    )
+
+
 def _seed_acp_token(app_data_dir: Path, credential: dict, *, force: bool = False) -> Path:
     token_path = app_data_dir / "antigravity-oauth-token"
     state_path = app_data_dir / ".agylb-acp-state.json"
     account_id = credential["account"]["id"]
+    incoming = credential["token"]
+    incoming_parts = _token_parts(incoming)
+    incoming_hash = _token_seed_hash(incoming)
     if not force:
-        prev_account_id = None
+        prev_state: dict = {}
         with contextlib.suppress(LauncherError, OSError, ValueError):
-            prev_account_id = load_json(state_path).get("accountId")
+            prev_state = load_json(state_path)
+        prev_account_id = prev_state.get("accountId")
+        prev_hash = prev_state.get("tokenHash") if isinstance(prev_state.get("tokenHash"), str) else None
         if prev_account_id == account_id:
-            with contextlib.suppress(OSError):
-                if not token_path.is_symlink() and token_path.is_file() and token_path.stat().st_size > 0:
-                    return token_path
+            valid, *existing_parts = _read_existing_token(token_path)
+            if valid and _matches_existing_seed(prev_hash, incoming_hash, incoming_parts, tuple(existing_parts)):
+                if prev_hash is None:
+                    save_json(state_path, {"accountId": account_id, "tokenHash": incoming_hash})
+                return token_path
     private_dir(app_data_dir)
-    save_json(token_path, credential["token"])
-    save_json(state_path, {"accountId": account_id})
+    _clear_unified_token_siblings(token_path)
+    save_json(token_path, incoming)
+    save_json(state_path, {"accountId": account_id, "tokenHash": incoming_hash})
     return token_path
 
 
@@ -1439,11 +1507,28 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
 
 def seed_profile(profile_home: Path, account: dict, real_home: Path | None = None) -> None:
     token_path = profile_home / TOKEN_REL
-    if not token_path.exists():
-        # Each account has its own permanent home; never overwrite tokens
-        # refreshed by AGY, and never associate another account with this home.
+    seed_meta_path = token_path.parent / ".agylb-seed.json"
+    incoming = account["token"]
+    incoming_parts = _token_parts(incoming)
+    incoming_hash = _token_seed_hash(incoming)
+    valid, *existing_parts = _read_existing_token(token_path)
+    prev_hash = None
+    if valid:
+        with contextlib.suppress(LauncherError, OSError, ValueError):
+            raw_hash = load_json(seed_meta_path).get("tokenHash")
+            if isinstance(raw_hash, str) and raw_hash:
+                prev_hash = raw_hash
+    needs_seed = not valid or not _matches_existing_seed(prev_hash, incoming_hash, incoming_parts, tuple(existing_parts))
+    if needs_seed:
+        # Each account has its own permanent home; preserve tokens refreshed by AGY
+        # unless the local file is missing/corrupt or AgentLB rotated the seed token.
         private_dir(token_path.parent.parent)
-        save_json(token_path, account["token"])
+        private_dir(token_path.parent)
+        _clear_unified_token_siblings(token_path)
+        save_json(token_path, incoming)
+        save_json(seed_meta_path, {"tokenHash": incoming_hash})
+    elif prev_hash is None:
+        save_json(seed_meta_path, {"tokenHash": incoming_hash})
     if real_home:
         user_hooks = real_home / ".gemini/config/hooks.json"
         profile_hooks = profile_home / ".gemini/config/hooks.json"

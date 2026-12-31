@@ -825,10 +825,22 @@ if (Test-IsWindowsAdmin) {
 	Say "[Uwaga] Wykryto uruchomienie PowerShell jako Administrator. Zalecane jest zwykłe okno PowerShell; po instalacji agylb skrypt automatycznie zresetuje uprawnienia katalogów .config\agylb i .local\share\agylb dla bieżącego użytkownika."
 }
 
+$existingAgylb = @(
+	(Join-Path $homeDir '.local\bin\agylb.py'),
+	(Join-Path $homeDir '.local\bin\agylb.cmd'),
+	(Join-Path $homeDir '.local\bin\agylb-yolo.cmd'),
+	(Join-Path $homeDir '.config\agylb\config.json')
+) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+$runAgylb = [bool]$WithAgylb -or [bool]$existingAgylb
+$agylbAutoUpdated = (-not $WithAgylb) -and [bool]$existingAgylb
 $agylbOk = $false
-if ($WithAgylb) {
+if ($runAgylb) {
 	Say ""
-	Say "Instaluję agylb i agylb-yolo (wspólna pula kont Google)..."
+	if ($agylbAutoUpdated) {
+		Say "Wykryto istniejące agylb — aktualizuję agylb i agylb-yolo (wspólna pula kont Google)..."
+	} else {
+		Say "Instaluję agylb i agylb-yolo (wspólna pula kont Google)..."
+	}
 	$prevAgylbKey = $env:AGENT_LB_API_KEY
 	$prevAgylbUrl = $env:AGENT_LB_URL
 	try {
@@ -845,9 +857,15 @@ if ($WithAgylb) {
 	} catch {
 		$agylbOk = $false
 		Say ""
-		Say "[Uwaga] Instalacja agylb nie powiodła się. Wykonaj kroki naprawcze powyżej,"
-		if ($_.Exception.Message) { Say "        Powód: $($_.Exception.Message)" }
-		Say "        a następnie zainstaluj samo agylb z panelu $Url/dashboard/setup."
+		if ($agylbAutoUpdated) {
+			Say "[Uwaga] Wykryto istniejące agylb, ale aktualizacja nie powiodła się (np. klucz bez dostępu do puli Google lub brak uprawnień)."
+			if ($_.Exception.Message) { Say "        Powód: $($_.Exception.Message)" }
+			Say "        Dotychczasowa konfiguracja agylb pozostała bez zmian. Aby zaktualizować agylb, użyj instalatora agylb z panelu $Url/dashboard/setup."
+		} else {
+			Say "[Uwaga] Instalacja agylb nie powiodła się. Wykonaj kroki naprawcze powyżej,"
+			if ($_.Exception.Message) { Say "        Powód: $($_.Exception.Message)" }
+			Say "        a następnie zainstaluj samo agylb z panelu $Url/dashboard/setup."
+		}
 		Say "        Kontynuuję konfigurację pozostałych narzędzi..."
 	} finally {
 		$env:AGENT_LB_API_KEY = $prevAgylbKey
@@ -1156,7 +1174,7 @@ if ($oldTsBackups.Count -gt 0) {
 }
 
 Say ""
-if ($WithAgylb -and -not $agylbOk) {
+if ($runAgylb -and -not $agylbOk) {
 	Say "=== Konfiguracja zakończona z uwagami (agylb wymaga naprawy — zobacz kroki powyżej) ==="
 } else {
 	Say "=== Wdrożenie i konfiguracja zakończona sukcesem! ==="
@@ -1169,9 +1187,11 @@ if (Get-Command codex -ErrorAction SilentlyContinue) {
 	$cxv = try { & codex --version 2>$null } catch { "gotowy" }
 	Say "✔ OpenAI Codex CLI: $cxv -> uruchom 'codex --profile codexlb' lub 'codex'"
 }
-if ($WithAgylb) {
+if ($runAgylb) {
 	if ($agylbOk) {
 		Say "✔ AGY (pula Google): uruchom 'agylb' (standardowo) lub 'agylb-yolo' (bez pytań o akceptację)"
+	} elseif ($agylbAutoUpdated) {
+		Say "✖ AGY (pula Google): aktualizacja istniejącego agylb nie powiodła się — zobacz uwagi powyżej"
 	} else {
 		Say "✖ AGY (pula Google): nie zainstalowano — wykonaj kroki naprawcze powyżej i uruchom instalator agylb ponownie"
 	}

@@ -3380,10 +3380,13 @@
     var codeEl = document.getElementById('quickCmdText');
     var quickScripts = { all: '/setup', claude: '/claude-setup', codex: '/codex-setup', hermes: '/hermes-setup', opencode: '/opencode-setup', claw: '/claw-setup', orca: '/orca-setup', t3code: '/t3code-setup', agy: '/agylb-setup' };
     var selectedScript = quickScripts[currentQuickTool || 'all'];
-    var agyDenied = currentQuickTool === 'agy' && !stationCanUseAgylb(setupStationPolicies.find(function (entry) { return entry.name === selectedStationName; }));
+    var selectedStation = setupStationPolicies.find(function (entry) { return entry.name === selectedStationName; });
+    var quickCanUseAgylb = stationCanUseAgylb(selectedStation);
+    var agyDenied = currentQuickTool === 'agy' && !quickCanUseAgylb;
+    var includeQuickAgylb = (currentQuickTool || 'all') === 'all' && quickCanUseAgylb;
     var unsupportedPs = currentQuickTab === 'ps' && ['hermes', 'opencode', 'claw', 'orca'].includes(currentQuickTool);
     if (selectedScript && !unsupportedPs) {
-      cmd = workstationSetupCommand(hostUrl, selectedScript + (currentQuickTab === 'ps' ? '.ps1' : '.sh'), currentQuickTab === 'ps' ? 'ps' : 'bash');
+      cmd = workstationSetupCommand(hostUrl, selectedScript + (currentQuickTab === 'ps' ? '.ps1' : '.sh'), currentQuickTab === 'ps' ? 'ps' : 'bash', includeQuickAgylb);
     }
     if (unsupportedPs) cmd = '# To narzędzie: wybierz Linux / macOS / WSL i uruchom instalator w WSL.';
     if (agyDenied) cmd = '# agylb: ta stacja nie ma dostępu do puli Google.';
