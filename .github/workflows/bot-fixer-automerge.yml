@@ -1,0 +1,135 @@
+name: Auto-merge small bot-fixer PRs
+
+# Auto-promotes and squash-merges verified bot-fixer / sonar-fix PRs once
+# every CI check on the head commit finishes green.
+#
+# Guardrails:
+#   - same-repository branch only (never forks)
+#   - branch prefix in allowlist (sonar-fix/* or trusted bot-fixer prefixes)
+#   - size cap: <= 5 files & <= 150 lines for sonar-fix/* (<= 2 files & <= 50 lines for others)
+#   - PR not labeled needs-review / blocked / major-upgrade
+#   - diff must not add NOSONAR or nosemgrep suppressions
+#   - every check run on head_sha completed with success/skipped/neutral
+
+on:
+  workflow_run:
+    workflows: ["Verify", "Security"]
+    types: [completed]
+
+permissions:
+  pull-requests: write
+  contents: write
+
+jobs:
+  small-bot-fix:
+    name: Promote & merge small bot fix
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Identify candidate PR
+        id: pr
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          REPO_FULL_NAME: ${{ github.repository }}
+        with:
+          script: |
+            const SELF = 'Promote & merge small bot fix';
+            const PASSING = ['success', 'skipped', 'neutral'];
+
+            const run = context.payload.workflow_run;
+            const skip = (reason) => {
+              core.notice(reason);
+              core.setOutput('skip', 'true');
+            };
+
+            const { data: candidates } = await github.rest.pulls.list({
+              ...context.repo,
+              state: 'open',
+              head: `${context.repo.owner}:${run.head_branch}`,
+            });
+            const candidate = candidates.find((p) => p.head.sha === run.head_sha);
+            if (!candidate) {
+              return skip(`No open pull request at ${run.head_sha} — skip.`);
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: candidate.number,
+            });
+
+            if (!pr.head.repo || pr.head.repo.full_name !== process.env.REPO_FULL_NAME) {
+              return skip(`Head ${pr.head.repo ? pr.head.repo.full_name : 'unknown'} is a fork — skip.`);
+            }
+
+            const botPrefix = /^(sonar-fix\/|claude\/|auditor-|sentinel-|architect-|palette-|janitor-|bolt-|doctor-|jules-)/;
+            if (!botPrefix.test(pr.head.ref)) {
+              return skip(`Branch ${pr.head.ref} is not a bot-fixer branch — skip.`);
+            }
+
+            const labels = pr.labels.map((l) => l.name);
+            if (labels.includes('needs-review') || labels.includes('blocked') || labels.includes('major-upgrade')) {
+              return skip('PR carries human-review label — skip.');
+            }
+
+            const isSonarFix = pr.head.ref.startsWith('sonar-fix/');
+            const maxFiles = isSonarFix ? 5 : 2;
+            const maxLines = isSonarFix ? 150 : 50;
+            const totalLines = (pr.additions || 0) + (pr.deletions || 0);
+            const filesChanged = pr.changed_files || 0;
+            if (filesChanged > maxFiles || totalLines > maxLines) {
+              return skip(`Too large for auto-merge: ${filesChanged} files, ${totalLines} lines (limit ${maxFiles}/${maxLines}).`);
+            }
+
+            const { data: files } = await github.rest.pulls.listFiles({
+              ...context.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const suppressionRe = /^\+(?!\+\+).*?(NOSONAR|nosemgrep)/m;
+            const suppressed = files.find((f) => f.patch && suppressionRe.test(f.patch));
+            if (suppressed) {
+              return skip(`PR adds NOSONAR/nosemgrep in ${suppressed.filename} — requires human review.`);
+            }
+
+            const { data: checks } = await github.rest.checks.listForRef({
+              ...context.repo,
+              ref: pr.head.sha,
+              per_page: 100,
+            });
+            const others = checks.check_runs.filter((c) => c.name !== SELF);
+            if (others.length === 0) {
+              return skip('No completed check runs found on head commit — skip.');
+            }
+
+            const failed = others.filter(
+              (c) => c.status === 'completed' && !PASSING.includes(c.conclusion),
+            );
+            if (failed.length > 0) {
+              return skip(`Checks not passing: ${failed.map((c) => c.name).join(', ')} — skip.`);
+            }
+
+            const running = others.filter((c) => c.status !== 'completed');
+            if (running.length > 0) {
+              return skip(`Checks still running: ${running.map((c) => c.name).join(', ')} — re-evaluated when they finish.`);
+            }
+
+            core.info(`All ${others.length} checks on ${pr.head.sha} passed.`);
+            core.setOutput('skip', 'false');
+            core.setOutput('number', pr.number.toString());
+            core.setOutput('is_draft', pr.draft.toString());
+
+      - name: Mark ready and merge
+        if: steps.pr.outputs.skip == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          IS_DRAFT: ${{ steps.pr.outputs.is_draft }}
+        run: |
+          set -eu
+          if [ "$IS_DRAFT" = "true" ]; then
+            gh pr ready "$PR_NUMBER"
+          fi
+          gh pr merge "$PR_NUMBER" --squash --delete-branch
